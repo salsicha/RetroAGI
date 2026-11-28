@@ -73,8 +73,8 @@ by frames ahead. [How general is it?](generalization.md) has the results.
 | `observed_dynamics.py` | A dynamics model identified from what is seen, for worlds of boxes moving among solid boxes: any domain of that shape can use it. |
 | `registry.py` | Domains by name, and their parts' alternatives (`--use`). |
 | `outcome_network.py` | A transformer over the state's tokens with a head per thing: every candidate's outcome in one pass. Its shape comes from the domain's `ChoiceSpec`; a saved network carries that spec and is checked against the domain when loaded. |
-| `sampling.py` | Training data, measured: in practice worlds every candidate is played from a saved state by the domain's controller, and the state it leaves the agent in kept, small: only the things present in it, and its candidates as one bit for each of the network's outputs (a few such states for every decision point; about 85 bytes for each choice sampled). |
-| `training.py` | Trains the outcome network on sampled outcomes, the task's end bootstrapped from those kept states, and measures it on fresh ones. |
+| `sampling.py` | Training data, measured: in practice worlds every candidate is played from a saved state by the domain's controller, then play goes on for 8 more choices by the chooser whose play is sampled (what they come to recorded), and the state they reach kept, small: only the things present in it, and its candidates as one bit for each of the network's outputs (a few such states for every decision point; about 85 bytes for each choice sampled). |
+| `training.py` | Trains the outcome network on sampled outcomes, the task's end from the choices played on after each and, bootstrapped, from the kept states they reach, and measures it on fresh ones. |
 | `practice.py` | Plays a domain's practice worlds and counts how they end. |
 | `bench.py` | Scores an agent on each obstacle of a real level from saved states. |
 | `play.py` | Plays a real level from its start. |

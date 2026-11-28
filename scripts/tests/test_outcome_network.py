@@ -136,7 +136,7 @@ def test_a_network_saved_before_the_ends_were_added_gives_none(tmp_path):
     assert np.isnan(p[0, FIRST_PREDICTIONS:]).all() and np.isfinite(p[0, :FIRST_PREDICTIONS]).all()
 
 
-def test_ends_are_bootstrapped_from_where_each_choice_left_mario(tmp_path):
+def test_ends_are_learned_from_the_choices_played_on_and_bootstrapped_from_where_they_left_mario(tmp_path):
     from retroagi.framework.outcome_network import SCALES
     from retroagi.framework.sampling import sample
     from retroagi.framework.training import LOST, REACH, Data
@@ -154,11 +154,13 @@ def test_ends_are_bootstrapped_from_where_each_choice_left_mario(tmp_path):
     assert (plain[died, REACH] == 0).all() and not left[died].any()
     assert torch.isnan(plain[left, REACH]).all() and torch.isfinite(aimed[left, REACH]).all()
     assert ((0 <= aimed[left, REACH]) & (aimed[left, REACH] <= 1)).all()
-    # the frames lost after it: the next choice's own, and those after that
+    # the frames lost after it: those of the choices played on after it,
+    # then the next choice's own from where they stopped, and those after that
     reach_next, lost_next = data.ends_from(model, data.left_in[left])
     assert torch.allclose(aimed[left, REACH], reach_next)
     ok = torch.isfinite(lost_next)
-    assert torch.allclose(aimed[left, LOST][ok] * SCALES[3], lost_next[ok], atol=1e-3)
+    assert (data.then_lost[left] != 0).all()
+    assert torch.allclose(aimed[left, LOST][ok] * SCALES[3], data.then_lost[left][ok] + lost_next[ok], atol=1e-2)
     # The choice after is picked by the network trained, and judged by the copy.
     other = OutcomeNetwork(SPEC, SMALL).eval()
     states = data.left_in[left]
@@ -182,6 +184,27 @@ def test_a_finished_choice_loses_nothing_after_it():
     o[0, f["finished"]] = 1
     t = targets(o, DOMAIN.ends)
     assert t[0, LOST] == 0 and np.isnan(t[1, LOST])
+
+
+def test_the_choices_played_on_after_a_choice_settle_its_end_where_they_die_or_finish():
+    from retroagi.framework.outcome_network import SCALES
+    from retroagi.framework.training import LOST, REACH
+
+    o = np.zeros((4, len(OUTCOME_FIELDS)), np.float32)
+    f = {name: k for k, name in enumerate(OUTCOME_FIELDS)}
+    o[:, f["frames"]], o[:, f["progress"]], o[:, f["end"]] = 40, 96, DOMAIN.ends.index("landed")
+    o[:, f["then_choices"]], o[:, f["then_frames"]], o[:, f["then_progress"]] = 8, 300, 400
+    o[0, f["then_died"]] = 1
+    o[1, f["then_finished"]] = 1
+    o[2, f["died"]], o[2, f["then_finished"]] = 1, 1  # (a choice that killed is not played on)
+    t = targets(o, DOMAIN.ends, 1.6)
+    assert t[0, REACH] == 0 and np.isnan(t[0, LOST])
+    assert t[1, REACH] == 1 and np.isclose(t[1, LOST] * SCALES[3], 300 - 400 / 1.6)
+    assert t[2, REACH] == 0 and np.isnan(t[2, LOST])
+    assert np.isnan(t[3, REACH]) and np.isnan(t[3, LOST])  # (bootstrapped from where they stopped)
+    # outcomes sampled before choices were played on: none were
+    old = targets(o[:, :f["then_choices"]], DOMAIN.ends, 1.6)
+    assert np.isnan(old[:2, REACH]).all() and np.isnan(old[:2, LOST]).all()
 
 
 def test_a_choice_s_own_frames_lost_are_its_frames_less_its_progress_at_the_pace(tmp_path):

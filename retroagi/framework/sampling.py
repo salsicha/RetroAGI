@@ -14,11 +14,17 @@ whether it left the agent stuck: no probe choice from where it ended (the
 domain's probes, the agent's speed kept) feasible, safe and getting it on
 (one choice at a time, the chooser walked Mario into a valley between
 staircases and waited there), and the frames it took to settle after it
-ended. Where a choice leaves the agent alive, settled and not done, that
-state is kept too, with the candidates open from it: what the network's
-guess of how the task ends is learned from (training.py bootstraps a
-choice's end from the network's own guess there; docs/requirements.md,
-section 7).
+ended. Where a choice leaves the agent alive, settled and not done, the
+play goes on from there for THEN more choices, made by the chooser whose
+play visits the states (below), and what they come to is kept: the choices
+made, their frames and progress, and whether the agent died or finished in
+them. Where they end at a decision, alive and not done, that state is kept
+too, with the candidates open from it. How the task ends after the choice
+(docs/requirements.md, section 7) is learned from both: what those choices
+really came to, and from the state they reached, the network's own guess
+(training.py). (Learned from the network's guess at the very next state
+alone, the guesses came out some 800 frames too hopeful, and hardly told a
+decision's choices apart: docs/generalization.md, 2026-11-27.)
 
 The states come from play by the domain's behaviour chooser, which takes
 the domain's own exploration when it offers one (in Super Mario Bros: a
@@ -27,8 +33,9 @@ of choice at random, then one of that kind) EXPLORE of the time, so that
 the states include what a careful player would not get into. Every decision
 point is kept: the state as the choice space's tokens, each candidate as
 (kind, the slot of its thing, modifier), each outcome as numbers
-(OUTCOME_FIELDS), and for each choice the index of the state it left the
-agent in (-1: none kept, dead, done or not carried out), those states'
+(OUTCOME_FIELDS), and for each choice the index of the state the THEN
+choices after it reached (-1: none kept: dead, done, not carried out, or
+not at a decision by THEN_FRAMES), those states'
 tokens and their candidates. The kept states are many (a few for every
 decision point's choices) and are stored small: each token group's tokens
 as half-precision numbers, only those not all zero (next_<group>, with each
@@ -40,6 +47,7 @@ state's candidates as the network outputs they are read from, one bit each
     python -m retroagi.framework.sampling --domain smb --levels 2000 --output FOLDER
 """
 
+import copy
 import random
 from typing import Callable, Optional, Sequence
 
@@ -69,7 +77,13 @@ STUCK_PROGRESS = 16
 # nothing new (a play of a level where the hand-written chooser stalls took
 # over four minutes to sample).
 STALLED = 900
-OUTCOME_FIELDS = ("died", "died_after", "frames", "progress", "points", "finished", "stuck", "end", "falling")
+# Choices played on after a sampled choice before the network's guess of
+# how the task ends takes over (a whole screen is crossed in about six:
+# docs/requirements.md, section 7), and the frames they may take.
+THEN = 8
+THEN_FRAMES = THEN * LONGEST
+OUTCOME_FIELDS = ("died", "died_after", "frames", "progress", "points", "finished", "stuck", "end", "falling",
+                  "then_choices", "then_frames", "then_progress", "then_died", "then_finished")
 END = OUTCOME_FIELDS.index("end")
 # A choice whose shard was sampled before the states choices leave the
 # agent in were kept (its "choice_next"; -1 is none kept).
@@ -162,6 +176,26 @@ def outcome(world, source, domain, choice, probe: bool = True, controller=None) 
             float(finished), float(stuck), float(ends.index(end)), float(falling))
 
 
+class _Stop(Exception):
+    pass
+
+
+class _Counted:
+    """``inner``, stopping the play (_Stop) at the decision after its
+    ``limit``-th. A choice refused as it starts is answered within the same
+    frame (agent.Agent): one decision."""
+
+    def __init__(self, inner, limit: int):
+        self.inner, self.limit, self.calls, self.frame, self.last_frame = inner, limit, 0, 0, None
+
+    def decide(self, state, last_event=None, last=None):
+        if self.frame != self.last_frame:
+            if self.calls >= self.limit:
+                raise _Stop
+            self.calls, self.last_frame = self.calls + 1, self.frame
+        return self.inner.decide(state, last_event, last)
+
+
 class Sampler:
     """The chooser of a sampling play: at each decision it plays every
     candidate from the saved state and keeps the outcomes, then explores or
@@ -191,10 +225,14 @@ class Sampler:
             kept.append(token)
         for c in options:
             r = outcome(world, self.source, domain, c.choice, controller=self.agent.controller.another())
-            self.outcomes.append(r)
+            then, left = (0.0,) * 5, -1
+            if not (r[0] or r[1] or r[5] or r[2] == 0 or domain.ends[int(r[END])] == "infeasible"):
+                *then, at_decision = self.then(THEN)
+                if at_decision:
+                    left = self._left_in()
+            self.outcomes.append(tuple(r) + tuple(float(v) for v in then))
             self.rows.append((index, c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier))
-            self.choice_next.append(self._left_in() if not (r[0] or r[1] or r[5] or r[2] == 0
-                                                           or domain.ends[int(r[END])] == "infeasible") else -1)
+            self.choice_next.append(left)
             world.restore(saved)
         explored = domain.explore(state, options, self.rng)
         if explored is not None:
@@ -206,6 +244,30 @@ class Sampler:
             kind = self.rng.choice(sorted({c.kind for c in options}))
             return self.rng.choice([c for c in options if c.kind == kind]).choice
         return self.behaviour.decide(state, last_event, last_choice)
+
+    def then(self, choices: int) -> tuple:
+        """The play gone on from the world's present state for ``choices``
+        choices by a copy of the behaviour chooser, as it stands now, and a
+        controller that knows what the playing agent's has learned: the
+        choices made, the frames and progress, whether the agent died or
+        finished, and whether the play stopped at a decision (alive, not
+        done, within THEN_FRAMES). The world is left where it stopped."""
+        world = self.world
+        shared = getattr(self.behaviour, "predictor", None)
+        chooser = _Counted(copy.deepcopy(self.behaviour, {id(shared): shared} if shared is not None else None), choices)
+        agent = Agent(self.source, lambda _: chooser, self.agent.controller.another, self.domain.idle)
+        agent.chooser, agent.controller = chooser, self.agent.controller.another()
+        start = world.progress
+        for frame in range(THEN_FRAMES):
+            chooser.frame = frame
+            try:
+                action = agent.act(world)
+            except _Stop:
+                return chooser.calls, frame, world.progress - start, False, False, True
+            step = world.step(action)
+            if step.over:
+                return chooser.calls, frame + 1, world.progress - start, step.died, step.finished, False
+        return chooser.calls, THEN_FRAMES, world.progress - start, False, False, False
 
     def _left_in(self) -> int:
         """The state a choice just played left the agent in (the world is

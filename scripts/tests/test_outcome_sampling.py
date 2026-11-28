@@ -115,18 +115,26 @@ def test_outcomes_sampled_before_a_kind_was_added_are_filled_out_with_zeros(tmp_
     assert len(joined["mario"]) == 2 * len(shard["mario"]) and not joined["enemies"][len(shard["mario"]):, :, -1].any()
 
 
-def test_each_choice_leaving_mario_alive_keeps_the_state_it_left_him_in():
+def test_each_choice_leaving_mario_alive_is_played_on_and_keeps_the_state_that_left_him_in():
     import numpy as np
 
-    from retroagi.framework.sampling import END
+    from retroagi.framework.sampling import END, THEN
 
     shard = sample(DOMAIN, 5, "speed_run", kind="pit", explore=0.0)
     o, left = shard["outcomes"], shard["choice_next"]
-    done = (o[:, DIED] > 0) | (o[:, DIED_AFTER] > 0) | (o[:, OUTCOME_FIELDS.index("finished")] > 0) \
+    f = {name: o[:, k] for k, name in enumerate(OUTCOME_FIELDS)}
+    done = (o[:, DIED] > 0) | (o[:, DIED_AFTER] > 0) | (f["finished"] > 0) \
         | (o[:, FRAMES] == 0) | (o[:, END] == ENDS.index("infeasible"))
-    assert ((left >= 0) == ~done).all() and (left[~done] == np.arange((~done).sum())).all()
+    # a choice that settles nothing is played on; one that does, not
+    assert (f["then_choices"][~done] >= 1).all() and (f["then_choices"][done] == 0).all()
+    assert (f["then_frames"][done] == 0).all() and (f["then_choices"] <= THEN).all()
+    # where the choices played on stop at a decision, alive and not done,
+    # after THEN of them, that state is kept
+    stopped = ~done & (f["then_died"] == 0) & (f["then_finished"] == 0) & (f["then_choices"] == THEN)
+    assert stopped.any() and (left[stopped] >= 0).all() and (left[~stopped] == -1).all()
+    assert (left[left >= 0] == np.arange((left >= 0).sum())).all()
     kept = len(shard["next_cells"])
-    assert kept == (~done).sum() == len(shard["next_mario"]) == len(shard["next_surfaces_count"])
+    assert kept == (left >= 0).sum() == len(shard["next_mario"]) == len(shard["next_surfaces_count"])
     assert len(shard["next_surfaces"]) == shard["next_surfaces_count"].sum() == len(shard["next_surfaces_slot"])
     # every kept state has candidates
     assert np.unpackbits(shard["next_cells"], axis=1).any(axis=1).all()
@@ -193,3 +201,33 @@ def test_kept_states_join_across_shards_and_older_shards_have_none(tmp_path):
     assert (left[n:2 * n][shard["choice_next"] >= 0] == shard["choice_next"][shard["choice_next"] >= 0] + kept).all()
     assert (left[2 * n:] == UNRECORDED).all() and len(joined["next_cells"]) == 2 * kept
     assert len(joined["next_surfaces"]) == 2 * len(shard["next_surfaces"]) == joined["next_surfaces_count"].sum()
+
+
+def test_playing_on_after_each_choice_leaves_the_sampling_play_as_it_was(monkeypatch):
+    import numpy as np
+
+    from retroagi.framework import sampling
+
+    shard = sample(DOMAIN, 5, "speed_run", kind="pit", explore=0.0)
+    monkeypatch.setattr(sampling, "THEN", 0)
+    plain = sample(DOMAIN, 5, "speed_run", kind="pit", explore=0.0)
+    assert np.array_equal(shard["mario"], plain["mario"]) and np.array_equal(shard["choices"], plain["choices"])
+    n = len(sampling.OUTCOME_FIELDS) - 5
+    assert np.array_equal(shard["outcomes"][:, :n], plain["outcomes"][:, :n])
+
+
+def test_the_play_goes_on_for_the_choices_asked_and_stops_at_a_decision():
+    import random
+
+    from retroagi.framework.agent import Agent
+    from retroagi.framework.sampling import Sampler
+
+    world = scene([[0, FLOOR, 1024, 32]])
+    source = SimSource()
+    sampler = Sampler(DOMAIN, world, source, "speed_run", random.Random(0))
+    sampler.agent = Agent(source, lambda _: sampler, DOMAIN.controller, DOMAIN.idle)
+    start = world.progress
+    choices, frames, progress, died, finished, at_decision = sampler.then(3)
+    assert (choices, died, finished, at_decision) == (3, False, False, True)
+    assert frames > 0 and progress == world.progress - start > 0
+    assert source.read(world).decidable

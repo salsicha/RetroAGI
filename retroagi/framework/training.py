@@ -10,16 +10,21 @@ out.
 
 How the task ends after each choice (the chance it is finished, "reach",
 and the frames lost after it on the way, "lost": docs/requirements.md,
-section 7, and chooser's module notes) is learned by bootstrapping. A
-choice that killed ends the task unfinished; one that finished it,
-finished, with nothing lost after it. Any other left the agent in a state
-the sampling kept, with the candidates open there: from it the network
+section 7, and chooser's module notes) is learned from what the choices
+played on after it really came to (sampling.THEN of them) and, from the
+state they reached, by bootstrapping. A choice that killed, or after which
+the agent died in those choices, ends the task unfinished; one that
+finished it, finished, with nothing lost after it; one after which those
+choices finished it, finished, with their frames lost. Any other left the
+agent, after those choices, in a state the sampling kept, with the
+candidates open there; its frames lost are those of the choices played on,
+and those after them: from that state the network
 being trained picks the candidate the chooser's rule would take
 (chooser.best_ends, in the speed run's way, on each candidate's own frames
 lost, from its predicted frames and progress at the domain's pace, and
 those after it), a copy of the network (refreshed every TARGET_EVERY
 steps) says how that one ends, and the choice's end is that: its chance,
-and its frames lost, its own and those after it. Each refresh carries the guess one choice further ahead,
+and its frames lost, its own and those after it. Each refresh carries the guess THEN + 1 choices further ahead,
 until it reaches the task's end. (Picked and judged by the same network,
 the best of many guesses came out too hopeful: nearly every choice was
 given a 98 to 99% chance of finishing, 2026-11-23.) Outcomes sampled
@@ -71,19 +76,22 @@ DEATH_, INFEASIBLE_, FINISHED_, STUCK_, PROGRESS_, FRAMES_ = range(6)
 REACH, LOST = PREDICTIONS.index("reach"), PREDICTIONS.index("lost")
 
 
-def targets(outcomes: np.ndarray, ends: tuple) -> np.ndarray:
+def targets(outcomes: np.ndarray, ends: tuple, pace: float = 1.0) -> np.ndarray:
     """[N, PREDICTIONS] from the sampled OUTCOME_FIELDS: death (during or
     after), infeasible (the controller ended it before its first frame:
     found infeasible, or blocked at once; a blocked run counted as feasible
     was picked again and again against a wall), finished, stuck, then
     progress, frames and points at the network's SCALES; then the task's end
-    where the choice itself settles it (reach: 0 if it killed, 1 if it
-    finished; lost after it: 0 if it finished), NaN where it is
-    bootstrapped (Data.aim)."""
-    f = {name: outcomes[:, k] for k, name in enumerate(OUTCOME_FIELDS)}
+    where the choice, or the choices played on after it, settle it (reach:
+    0 if the agent died, 1 if it finished; lost after it: 0 if the choice
+    finished it, the frames those choices lost at ``pace`` if they did), NaN
+    where it is bootstrapped (Data.aim)."""
+    f = fields(outcomes)
     nothing = (f["frames"] == 0) & (f["died"] == 0) & (f["finished"] == 0)
     died = np.maximum(f["died"], f["died_after"])
     done = (died == 0) & (f["finished"] > 0)
+    dead = np.maximum(died, f["then_died"]) > 0
+    then = ~dead & ~done & (f["then_finished"] > 0)
     return np.stack([
         died,
         ((f["end"] == ends.index("infeasible")) | nothing).astype(np.float32),
@@ -92,9 +100,22 @@ def targets(outcomes: np.ndarray, ends: tuple) -> np.ndarray:
         f["progress"] / SCALES[0],
         f["frames"] / SCALES[1],
         f["points"] / SCALES[2],
-        np.where(died > 0, 0.0, np.where(done, 1.0, np.nan)),
-        np.where(done, 0.0, np.nan),
+        np.where(dead, 0.0, np.where(done | then, 1.0, np.nan)),
+        np.where(done, 0.0, np.where(then, then_lost(f, pace), np.nan)) / SCALES[3],
     ], axis=1).astype(np.float32)
+
+
+def fields(outcomes: np.ndarray) -> dict:
+    """The sampled OUTCOME_FIELDS by name; those sampled before a field was
+    added are zeros (no choices were played on after each choice)."""
+    outcomes = np.pad(outcomes, [(0, 0), (0, len(OUTCOME_FIELDS) - outcomes.shape[1])])
+    return {name: outcomes[:, k] for k, name in enumerate(OUTCOME_FIELDS)}
+
+
+def then_lost(f: dict, pace: float) -> np.ndarray:
+    """The frames lost by the choices played on after each choice (the
+    OUTCOME_FIELDS ``f``): their frames less their progress at ``pace``."""
+    return f["then_frames"] - f["then_progress"] / pace
 
 
 class Data:
@@ -113,8 +134,9 @@ class Data:
                                               + [(0, g.width - d[g.name].shape[-1])]), device=device)
                        for g in spec.groups]
         self.choices = torch.as_tensor(d["choices"].astype(np.int64), device=device)
-        self.targets = torch.as_tensor(targets(d["outcomes"], ends), device=device)
+        self.targets = torch.as_tensor(targets(d["outcomes"], ends, pace), device=device)
         self.pace = pace
+        self.then_lost = torch.as_tensor(then_lost(fields(d["outcomes"]), pace), device=device)
         # The states choices left the agent in, stored small (sampling's
         # module notes): each group's tokens not all zero, their slots, and
         # each state's count of them, from next_start; each state's
@@ -167,7 +189,7 @@ class Data:
         target = target.clone()
         aimed = target[has]
         aimed[:, REACH] = reach
-        aimed[:, LOST] = lost / SCALES[3]
+        aimed[:, LOST] = (self.then_lost[rows][has] + lost) / SCALES[3]
         target[has] = aimed
         return target
 

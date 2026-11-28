@@ -115,14 +115,20 @@ reaches in Block SMB, every candidate choice is played out from a saved
 copy of the world by the controller, and what happened is recorded.
 
 How the level ends after a choice cannot be played out for every
-candidate: that would mean playing each to the flag. It is learned by
-bootstrapping. Where a candidate leaves Mario alive, the state it left him
-in is kept, with the candidates open there; in training, the network
-picks from each of those the one the chooser's rule would take, a copy of
-the network says how the level ends after it, and the candidate's end is
-that (its chance of the flag, and the frames lost after the candidate). A
-candidate that killed never reaches the flag; one that reached it loses
-nothing after it. Time is counted as frames lost against a steady pace
+candidate: that would mean playing each to the flag. Where a candidate
+leaves Mario alive, play goes on from there for 8 more choices, made by
+the chooser whose play is being sampled, and what they come to is
+recorded; the state they reach is kept, with the candidates open there. In
+training, the network picks from each of those the one the chooser's rule
+would take, a copy of the network says how the level ends after it, and
+the candidate's end is that: its chance of the flag, and the frames lost
+after the candidate, those of the 8 choices and those after them. A
+candidate after which Mario dies, by it or in the 8 choices, never reaches
+the flag; one that reached it loses nothing after it. (Bootstrapped from
+the very next state alone, the guesses came out some 800 frames too
+hopeful and hardly told a decision's choices apart: the best-looking of
+some thirty guessed next choices is too good, and each refresh of the
+copy carried that error one choice further.) Time is counted as frames lost against a steady pace
 because how far the flag is cannot be seen: asked for the frames to the
 flag, the network guessed about the same everywhere, and the shortest
 choice, a wait, won again and again. A candidate's own frames lost come
@@ -131,8 +137,8 @@ after it, as one part for the screen, the same for every candidate, and a
 small part for each candidate. Asked for each candidate's whole frames
 lost, some 500 guessed some 50 wrong, it could not tell a run ahead from a
 run back, which differ by a few tens, and Mario stepped back and forth
-until the time ran out. Each refresh of the copy carries the guess one
-choice further ahead. The levels are random, so what is learned is how a level
+until the time ran out. Each refresh of the copy carries the guess nine
+choices further ahead. The levels are random, so what is learned is how a level
 goes on from such a place, never a real level's layout.
 
 ```mermaid
