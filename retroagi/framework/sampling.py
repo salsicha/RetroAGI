@@ -19,12 +19,15 @@ play goes on from there for THEN more choices, made by the chooser whose
 play visits the states (below), and what they come to is kept: the choices
 made, their frames and progress, and whether the agent died or finished in
 them. Where they end at a decision, alive and not done, that state is kept
-too, with the candidates open from it. How the task ends after the choice
-(docs/requirements.md, section 7) is learned from both: what those choices
-really came to, and from the state they reached, the network's own guess
-(training.py). (Learned from the network's guess at the very next state
-alone, the guesses came out some 800 frames too hopeful, and hardly told a
-decision's choices apart: docs/generalization.md, 2026-11-27.)
+too, with the candidates open from it and the one the same chooser takes
+there. How the task ends after the choice (docs/requirements.md, section 7)
+is learned from both: what those choices really came to, and from the
+state they reached, the network's own guess for the choice taken there
+(training.py). (Learned from the network's guess for the best-looking
+choice there, of some thirty, the guesses came out ever more hopeful: some
+800 frames too hopeful at the very next state, docs/generalization.md,
+2026-11-27, and running away when eight choices were played on first,
+2026-11-29.)
 
 The states come from play by the domain's behaviour chooser, which takes
 the domain's own exploration when it offers one (in Super Mario Bros: a
@@ -42,7 +45,9 @@ as half-precision numbers, only those not all zero (next_<group>, with each
 one's slot next_<group>_slot and each state's count of them
 next_<group>_count; a group of one token per state: all of them), and each
 state's candidates as the network outputs they are read from, one bit each
-(next_cells, outcome_network.cells_of).
+(next_cells, outcome_network.cells_of), with the output of the
+candidate the chooser took there (next_taken; -1: its choice was none of
+the candidates, as the hand-written chooser's mostly are).
 
     python -m retroagi.framework.sampling --domain smb --levels 2000 --output FOLDER
 """
@@ -182,15 +187,18 @@ class _Stop(Exception):
 
 class _Counted:
     """``inner``, stopping the play (_Stop) at the decision after its
-    ``limit``-th. A choice refused as it starts is answered within the same
-    frame (agent.Agent): one decision."""
+    ``limit``-th, with the choice ``inner`` takes there (taken). A choice
+    refused as it starts is answered within the same frame (agent.Agent):
+    one decision."""
 
     def __init__(self, inner, limit: int):
         self.inner, self.limit, self.calls, self.frame, self.last_frame = inner, limit, 0, 0, None
+        self.taken = None
 
     def decide(self, state, last_event=None, last=None):
         if self.frame != self.last_frame:
             if self.calls >= self.limit:
+                self.taken = self.inner.decide(state, last_event, last)
                 raise _Stop
             self.calls, self.last_frame = self.calls + 1, self.frame
         return self.inner.decide(state, last_event, last)
@@ -213,7 +221,7 @@ class Sampler:
         self.next_tokens = [[] for _ in domain.space.spec.groups]
         self.next_slots = [[] for _ in domain.space.spec.groups]
         self.next_counts = [[] for _ in domain.space.spec.groups]
-        self.next_cells, self.choice_next = [], []
+        self.next_cells, self.next_taken, self.choice_next = [], [], []
 
     def decide(self, state, last_event, last_choice):
         domain, space, world = self.domain, self.domain.space, self.world
@@ -227,9 +235,9 @@ class Sampler:
             r = outcome(world, self.source, domain, c.choice, controller=self.agent.controller.another())
             then, left = (0.0,) * 5, -1
             if not (r[0] or r[1] or r[5] or r[2] == 0 or domain.ends[int(r[END])] == "infeasible"):
-                *then, at_decision = self.then(THEN)
+                *then, at_decision, taken = self.then(THEN)
                 if at_decision:
-                    left = self._left_in()
+                    left = self._left_in(taken)
             self.outcomes.append(tuple(r) + tuple(float(v) for v in then))
             self.rows.append((index, c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier))
             self.choice_next.append(left)
@@ -250,8 +258,9 @@ class Sampler:
         choices by a copy of the behaviour chooser, as it stands now, and a
         controller that knows what the playing agent's has learned: the
         choices made, the frames and progress, whether the agent died or
-        finished, and whether the play stopped at a decision (alive, not
-        done, within THEN_FRAMES). The world is left where it stopped."""
+        finished, whether the play stopped at a decision (alive, not done,
+        within THEN_FRAMES) and the choice the chooser took there (else
+        None). The world is left where it stopped."""
         world = self.world
         shared = getattr(self.behaviour, "predictor", None)
         chooser = _Counted(copy.deepcopy(self.behaviour, {id(shared): shared} if shared is not None else None), choices)
@@ -263,15 +272,16 @@ class Sampler:
             try:
                 action = agent.act(world)
             except _Stop:
-                return chooser.calls, frame, world.progress - start, False, False, True
+                return chooser.calls, frame, world.progress - start, False, False, True, chooser.taken
             step = world.step(action)
             if step.over:
-                return chooser.calls, frame + 1, world.progress - start, step.died, step.finished, False
-        return chooser.calls, THEN_FRAMES, world.progress - start, False, False, False
+                return chooser.calls, frame + 1, world.progress - start, step.died, step.finished, False, None
+        return chooser.calls, THEN_FRAMES, world.progress - start, False, False, False, None
 
-    def _left_in(self) -> int:
+    def _left_in(self, taken=None) -> int:
         """The state a choice just played left the agent in (the world is
-        there) kept, with its candidates: its index."""
+        there) kept, with its candidates and which of them is ``taken``
+        (the network output it is read from; -1: none is): its index."""
         space = self.domain.space
         spec = space.spec
         state = self.source.read(self.world)
@@ -286,11 +296,17 @@ class Sampler:
             self.next_tokens[g].extend(token[used])
             self.next_slots[g].extend(used)
             self.next_counts[g].append(len(used))
-        rows = [(c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier) for c in space.candidates(state)]
+        options = space.candidates(state)
+        rows = [(c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier) for c in options]
         cells = np.zeros(cell_count(spec), bool)
+        taken_at = -1
         if rows:
-            cells[cells_of(spec, *np.array(rows).T)] = True
+            at = cells_of(spec, *np.array(rows).T)
+            cells[at] = True
+            hit = [k for k, c in enumerate(options) if taken is not None and c.choice == taken]
+            taken_at = int(at[hit[0]]) if hit else -1
         self.next_cells.append(np.packbits(cells))
+        self.next_taken.append(taken_at)
         return index
 
 
@@ -333,6 +349,7 @@ def sample(domain, seed: int, mode: str, *, kind: str = "level", driver: Optiona
             shard[f"next_{g.name}_slot"] = np.array(at, np.uint8)
             shard[f"next_{g.name}_count"] = np.array(count, np.uint8)
     shard["next_cells"] = np.array(sampler.next_cells, np.uint8).reshape(-1, (cell_count(domain.space.spec) + 7) // 8)
+    shard["next_taken"] = np.array(sampler.next_taken, np.int32)
     shard["choice_next"] = np.array(sampler.choice_next, np.int32)
     shard["seed"] = np.full(states, seed, np.int32)
     shard["mode"] = np.full(states, domain.modes.index(mode), np.int8)
@@ -400,6 +417,10 @@ def _joined(shards: list) -> dict:
     the shards were sampled with (kinds_of; "" for a shard from before they
     were recorded)."""
     spaces = sorted({str(s.pop("kinds", [""])[0]) for s in shards})
+    for s in shards:
+        # (sampled before the choice taken at a kept state was: none known)
+        if "next_cells" in s and "next_taken" not in s:
+            s["next_taken"] = np.full(len(s["next_cells"]), -1, np.int32)
     kept = {k: v for s in shards for k, v in s.items() if k.startswith("next_")}
     for s in shards:
         # (a shard sampled before the states choices leave the agent in were

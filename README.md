@@ -118,17 +118,19 @@ How the level ends after a choice cannot be played out for every
 candidate: that would mean playing each to the flag. Where a candidate
 leaves Mario alive, play goes on from there for 8 more choices, made by
 the chooser whose play is being sampled, and what they come to is
-recorded; the state they reach is kept, with the candidates open there. In
-training, the network picks from each of those the one the chooser's rule
-would take, a copy of the network says how the level ends after it, and
-the candidate's end is that: its chance of the flag, and the frames lost
-after the candidate, those of the 8 choices and those after them. A
-candidate after which Mario dies, by it or in the 8 choices, never reaches
-the flag; one that reached it loses nothing after it. (Bootstrapped from
-the very next state alone, the guesses came out some 800 frames too
-hopeful and hardly told a decision's choices apart: the best-looking of
-some thirty guessed next choices is too good, and each refresh of the
-copy carried that error one choice further.) Time is counted as frames lost against a steady pace
+recorded; the state they reach is kept, with the candidates open there and
+the one the same chooser takes there. In training, a copy of the network
+says how the level ends after that choice, and the candidate's end is
+that: its chance of the flag, and the frames lost after the candidate,
+those of the 8 choices and those after them. Where the choice taken there
+is none of the candidates (the hand-written chooser's mostly are not),
+only what the 8 choices really came to teaches the end. A candidate after
+which Mario dies, by it or in the 8 choices, never reaches the flag; one
+that reached it loses nothing after it. (Bootstrapped from the
+best-looking of the some thirty candidates there instead, the guesses ran
+ever more hopeful: the best of thirty uncertain guesses is too good,
+nothing bounds it, and each refresh of the copy added to it, by thousands
+of frames once the 8 choices were played on first.) Time is counted as frames lost against a steady pace
 because how far the flag is cannot be seen: asked for the frames to the
 flag, the network guessed about the same everywhere, and the shortest
 choice, a wait, won again and again. A candidate's own frames lost come

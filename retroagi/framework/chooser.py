@@ -26,8 +26,7 @@ section 7) is chosen by that instead of rules 1 and 2: of the choices the
 controller can carry out, those whose chance of finishing the task is
 within REACH_SLACK (a share of it) of the best; of those, the one that
 loses the fewest frames on the way to the end, a point worth
-``point_value`` times TIME_UNIT frames (best_ends; training uses the same
-rule for the choice after each one). The time to the end is given as
+``point_value`` times TIME_UNIT frames (best_ends). The time to the end is given as
 frames lost: the frames to the end less the progress still to make at the
 domain's pace. What is still to make is the same whatever is chosen now,
 so the fewest frames lost is the fewest frames to the end; but how far the

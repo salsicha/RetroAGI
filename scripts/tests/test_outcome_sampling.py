@@ -135,6 +135,7 @@ def test_each_choice_leaving_mario_alive_is_played_on_and_keeps_the_state_that_l
     assert (left[left >= 0] == np.arange((left >= 0).sum())).all()
     kept = len(shard["next_cells"])
     assert kept == (left >= 0).sum() == len(shard["next_mario"]) == len(shard["next_surfaces_count"])
+    assert len(shard["next_taken"]) == kept
     assert len(shard["next_surfaces"]) == shard["next_surfaces_count"].sum() == len(shard["next_surfaces_slot"])
     # every kept state has candidates
     assert np.unpackbits(shard["next_cells"], axis=1).any(axis=1).all()
@@ -170,6 +171,13 @@ def test_a_kept_state_is_kept_whole_its_tokens_and_its_candidates():
     rows = np.array([(c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier) for c in candidates]).T
     cells = np.unpackbits(sampler.next_cells[0])[:cell_count(SPACE.spec)]
     assert set(np.flatnonzero(cells)) == set(cells_of(SPACE.spec, *rows))
+    # which candidate the chooser took there: the output it is read from,
+    # -1 when none was taken or the choice is none of the candidates
+    assert sampler.next_taken == [-1]
+    k = len(candidates) // 2
+    sampler._left_in(candidates[k].choice)
+    sampler._left_in(Choice("run", x=12345.0))
+    assert sampler.next_taken[1:] == [cells_of(SPACE.spec, *rows)[k], -1]
 
 
 def test_a_kept_state_is_where_the_choice_left_mario():
@@ -191,10 +199,17 @@ def test_kept_states_join_across_shards_and_older_shards_have_none(tmp_path):
 
     shard = sample(DOMAIN, 5, "speed_run", kind="pit", explore=0.0)
     older = {k: v for k, v in shard.items() if not k.startswith("next_") and k != "choice_next"}
+    untaken = {k: v for k, v in shard.items() if k != "next_taken"}
     np.savez(tmp_path / "a.npz", **shard)
     np.savez(tmp_path / "b.npz", **shard)
     np.savez(tmp_path / "c.npz", **older)
     joined = load(tmp_path)
+    # (a shard sampled before the choice taken was recorded: none known)
+    np.savez(tmp_path / "d.npz", **untaken)
+    taken = load(tmp_path)["next_taken"]
+    assert len(taken) == 3 * len(shard["next_cells"])
+    assert (taken[:-len(shard["next_cells"])] == np.tile(shard["next_taken"], 2)).all()
+    assert (taken[-len(shard["next_cells"]):] == -1).all()
     n, kept = len(shard["choices"]), len(shard["next_cells"])
     left = joined["choice_next"]
     assert (left[:n] == shard["choice_next"]).all()
@@ -227,7 +242,8 @@ def test_the_play_goes_on_for_the_choices_asked_and_stops_at_a_decision():
     sampler = Sampler(DOMAIN, world, source, "speed_run", random.Random(0))
     sampler.agent = Agent(source, lambda _: sampler, DOMAIN.controller, DOMAIN.idle)
     start = world.progress
-    choices, frames, progress, died, finished, at_decision = sampler.then(3)
+    choices, frames, progress, died, finished, at_decision, taken = sampler.then(3)
     assert (choices, died, finished, at_decision) == (3, False, False, True)
     assert frames > 0 and progress == world.progress - start > 0
     assert source.read(world).decidable
+    assert isinstance(taken, Choice)  # (the choice the chooser takes where the play stopped)

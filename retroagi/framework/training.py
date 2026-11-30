@@ -17,18 +17,19 @@ the agent died in those choices, ends the task unfinished; one that
 finished it, finished, with nothing lost after it; one after which those
 choices finished it, finished, with their frames lost. Any other left the
 agent, after those choices, in a state the sampling kept, with the
-candidates open there; its frames lost are those of the choices played on,
-and those after them: from that state the network
-being trained picks the candidate the chooser's rule would take
-(chooser.best_ends, in the speed run's way, on each candidate's own frames
-lost, from its predicted frames and progress at the domain's pace, and
-those after it), a copy of the network (refreshed every TARGET_EVERY
-steps) says how that one ends, and the choice's end is that: its chance,
-and its frames lost, its own and those after it. Each refresh carries the guess THEN + 1 choices further ahead,
-until it reaches the task's end. (Picked and judged by the same network,
-the best of many guesses came out too hopeful: nearly every choice was
-given a 98 to 99% chance of finishing, 2026-11-23.) Outcomes sampled
-before such states were kept teach no end.
+candidates open there and the one the same chooser took there; its frames
+lost are those of the choices played on, and those after them: a copy of
+the network (refreshed every TARGET_EVERY steps) says how the choice taken
+there ends, and the choice's end is that: its chance, and its frames lost,
+its own (from its predicted frames and progress at the domain's pace) and
+those after it. Each refresh carries the guess THEN + 1 choices further
+ahead, until it reaches the task's end. Where the choice taken there is
+none of the candidates (the hand-written chooser's mostly are not), the
+end is not bootstrapped. (Bootstrapped from the best-looking candidate
+there instead, by the chooser's rule, the best of some thirty uncertain
+guesses is too good and nothing bounds it: the guesses of frames lost ran
+ever more hopeful, by thousands of frames, docs/generalization.md,
+2026-11-29.) Outcomes sampled before such states were kept teach no end.
 
 The measures, per kind of choice: how well the death chance ranks deaths
 first (the area under the ROC curve), its mean error, how often
@@ -62,7 +63,7 @@ from .outcome_network import (
     pick,
     save,
 )
-from .chooser import best_ends, frames_lost
+from .chooser import frames_lost
 from .sampling import OUTCOME_FIELDS, kinds_of, load
 
 BATCH = 2048
@@ -144,6 +145,8 @@ class Data:
         self.left_in = torch.as_tensor(d["choice_next"].astype(np.int64), device=device)
         self.next_cells = torch.as_tensor(d.get("next_cells", np.zeros((0, (cell_count(spec) + 7) // 8), np.uint8)),
                                           device=device)
+        self.next_taken = torch.as_tensor(d.get("next_taken", np.full(len(self.next_cells), -1)).astype(np.int64),
+                                          device=device)
         self.next_tokens, self.next_slot, self.next_start, self.next_count = [], [], [], []
         for g in spec.groups:
             k = d.get(f"next_{g.name}", np.zeros((0, g.width), np.float16))
@@ -159,7 +162,6 @@ class Data:
                 self.next_count.append(None)
                 self.next_start.append(None)
                 self.next_slot.append(None)
-        self.bits = 2 ** torch.arange(7, -1, -1, device=device, dtype=torch.uint8)
 
     def __len__(self):
         return len(self.choices)
@@ -167,25 +169,23 @@ class Data:
     def outputs(self, model, rows, ahead=None):
         """The predictions for the choices ``rows`` and their targets, the
         ends bootstrapped from the network ``ahead`` (none: those not
-        settled by the choice itself are NaN), the choice after each picked
-        by ``model``."""
+        settled by the choice itself are NaN)."""
         c = self.choices[rows]
         out = model(*(t[c[:, 0]] for t in self.tokens))
         target = self.targets[rows]
         if ahead is not None:
-            target = self.aim(ahead, rows, target, model)
+            target = self.aim(ahead, rows, target)
         return pick(self.spec, out, c[:, 1], c[:, 2], c[:, 3]), target
 
-    def aim(self, ahead, rows, target, chooser=None):
+    def aim(self, ahead, rows, target):
         """``target`` with the ends of the choices ``rows`` that left the
-        agent in a kept state bootstrapped from the network ``ahead``, the
-        choice after picked by ``chooser`` (None: ``ahead``; module
-        notes)."""
+        agent in a kept state bootstrapped from the network ``ahead``, by
+        the choice taken there (module notes)."""
         left = self.left_in[rows]
         has = left >= 0
         if not has.any():
             return target
-        reach, lost = self.ends_from(ahead, left[has], chooser)
+        reach, lost = self.ends_from(ahead, left[has])
         target = target.clone()
         aimed = target[has]
         aimed[:, REACH] = reach
@@ -216,28 +216,19 @@ class Data:
             tokens.append(dense)
         return tokens
 
-    def ends_from(self, ahead, states, chooser=None):
-        """From each kept state ``states`` [B]: the choice the chooser's
-        rule takes there on the network ``chooser``'s predictions (None:
-        ``ahead``'s), and the chance the network ``ahead`` gives of
-        finishing the task by it and the frames it loses to the end, its
-        own and after it (0 and NaN where no candidate there can be carried
-        out)."""
+    def ends_from(self, ahead, states):
+        """From each kept state ``states`` [B]: the chance the network
+        ``ahead`` gives the choice taken there of finishing the task, and
+        the frames it loses to the end, its own and after it (NaN both
+        where the choice taken there is none of the candidates)."""
         with torch.no_grad():
-            tokens = self.end_tokens(states)
-            p = all_cells(ahead(*tokens))
-            cells = p.shape[1]
-            candidate = ((self.next_cells[states][:, :, None] & self.bits) > 0).reshape(len(states), -1)[:, :cells]
-            p = p.reshape(-1, p.shape[-1])
-            q = p if chooser is None or chooser is ahead else all_cells(chooser(*tokens)).reshape(-1, p.shape[-1])
-            owner = torch.arange(len(states), device=states.device).repeat_interleave(cells)
-            allowed = candidate.reshape(-1) & (torch.sigmoid(q[:, INFEASIBLE_]) < 0.5)
-            best = best_ends(torch.sigmoid(q[:, REACH]), self.frames_lost(q), allowed, owner, len(states))
-            found = best >= 0
-            at = best.clamp(min=0)
-            reach, lost = torch.sigmoid(p[at, REACH]), self.frames_lost(p[at])
-            return (torch.where(found, reach, torch.zeros_like(reach)),
-                    torch.where(found, lost, torch.full_like(lost, float("nan"))))
+            p = all_cells(ahead(*self.end_tokens(states)))
+            taken = self.next_taken[states]
+            found = taken >= 0
+            p = p[torch.arange(len(states), device=states.device), taken.clamp(min=0)]
+            reach, lost = torch.sigmoid(p[:, REACH]), self.frames_lost(p)
+            nan = torch.full_like(reach, float("nan"))
+            return torch.where(found, reach, nan), torch.where(found, lost, nan)
 
 
 def loss_of(predicted, target):

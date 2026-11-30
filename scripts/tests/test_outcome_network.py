@@ -136,13 +136,19 @@ def test_a_network_saved_before_the_ends_were_added_gives_none(tmp_path):
     assert np.isnan(p[0, FIRST_PREDICTIONS:]).all() and np.isfinite(p[0, :FIRST_PREDICTIONS]).all()
 
 
-def test_ends_are_learned_from_the_choices_played_on_and_bootstrapped_from_where_they_left_mario(tmp_path):
-    from retroagi.framework.outcome_network import SCALES
+def test_ends_are_learned_from_the_choices_played_on_and_bootstrapped_by_the_choice_taken_where_they_stopped(
+        tmp_path):
+    from retroagi.framework.outcome_network import SCALES, all_cells
     from retroagi.framework.sampling import sample
     from retroagi.framework.training import LOST, REACH, Data
 
     np.savez(tmp_path / "a.npz", **sample(DOMAIN, 5, "speed_run", kind="pit", explore=0.0))
-    data = Data(str(tmp_path), SPEC, DOMAIN.ends, "cpu")
+    data = Data(str(tmp_path), SPEC, DOMAIN.ends, "cpu", DOMAIN.pace)
+    # (the hand-written chooser's choices are mostly none of the candidates:
+    # here each kept state's last candidate is the one taken, as a network's
+    # choice always is one)
+    bits = np.unpackbits(data.next_cells.numpy(), axis=1)
+    data.next_taken = torch.as_tensor([np.flatnonzero(b).max() for b in bits])
     model = OutcomeNetwork(SPEC, SMALL).eval()
     rows = torch.arange(len(data))
     _, plain = data.outputs(model, rows)
@@ -154,19 +160,24 @@ def test_ends_are_learned_from_the_choices_played_on_and_bootstrapped_from_where
     assert (plain[died, REACH] == 0).all() and not left[died].any()
     assert torch.isnan(plain[left, REACH]).all() and torch.isfinite(aimed[left, REACH]).all()
     assert ((0 <= aimed[left, REACH]) & (aimed[left, REACH] <= 1)).all()
-    # the frames lost after it: those of the choices played on after it,
-    # then the next choice's own from where they stopped, and those after that
-    reach_next, lost_next = data.ends_from(model, data.left_in[left])
-    assert torch.allclose(aimed[left, REACH], reach_next)
-    ok = torch.isfinite(lost_next)
-    assert (data.then_lost[left] != 0).all()
-    assert torch.allclose(aimed[left, LOST][ok] * SCALES[3], data.then_lost[left][ok] + lost_next[ok], atol=1e-2)
-    # The choice after is picked by the network trained, and judged by the copy.
-    other = OutcomeNetwork(SPEC, SMALL).eval()
+    # the choice taken there is the one read: the copy's guess for it, its
+    # frames lost added to those of the choices played on
     states = data.left_in[left]
-    by_self, by_other = data.ends_from(other, states), data.ends_from(other, states, chooser=model)
-    assert torch.equal(data.ends_from(other, states, chooser=other)[0], by_self[0])
-    assert not torch.equal(by_other[0], by_self[0])
+    taken = data.next_taken[states]
+    other = OutcomeNetwork(SPEC, SMALL).eval()
+    reach_next, lost_next = data.ends_from(other, states)
+    p = all_cells(other(*data.end_tokens(states)))[torch.arange(len(states)), taken]
+    assert torch.allclose(reach_next, torch.sigmoid(p[:, REACH]))
+    assert torch.allclose(lost_next, data.frames_lost(p))
+    reach_next, lost_next = data.ends_from(model, states)
+    assert torch.allclose(aimed[left, REACH], reach_next)
+    assert (data.then_lost[left] != 0).all()
+    assert torch.allclose(aimed[left, LOST] * SCALES[3], data.then_lost[left] + lost_next, atol=1e-2)
+    # where the choice taken is none of the candidates, nothing is bootstrapped
+    data.next_taken[states[0]] = -1
+    _, unknown = data.outputs(model, rows, ahead=model)
+    first = torch.nonzero(left)[0, 0]
+    assert torch.isnan(unknown[first, REACH]) and torch.isnan(unknown[first, LOST])
     same = ~left
     assert torch.equal(torch.nan_to_num(aimed[same], -9), torch.nan_to_num(plain[same], -9))
     # (the kept states' tokens back whole, each thing in its slot)
