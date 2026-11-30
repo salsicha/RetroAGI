@@ -1915,6 +1915,40 @@ choices of a level. Choosing by the level's end therefore chooses among
 choices of nearly equal true worth on guesses that mostly do not tell them
 apart, and the turning back and forth that runs plays out of time follows.
 
+### Eight choices played on after each choice (2026-11-28 to 2026-11-29)
+
+To learn the level's end less from its own guesses, sampling now plays on
+after each choice that leaves Mario alive, for eight more choices by the
+same chooser, and keeps the frames those choices really lose and whether
+they die or finish; only the rest of the level, from where they stop, is
+the network's guess. One round was learned so from nothing
+(`then8_20261128`, 26.8 hours: sampling took 24 of them, whole levels
+alone 12) and is not kept. Its practice exam, on the same 200 fresh plays
+as the first round before it:
+
+| | Eight played on | First round before |
+|---|---|---|
+| Fresh plays finished (of 200) | 51 | 159 |
+| ... died | 73 | 39 |
+| ... out of time | 76 | 2 |
+| Skill scenes passed | 91% | 98% |
+| Frames lost to the level's end, guess against its own target on fresh plays: mean error | 421 (108 after the first 4,000 steps) | 38 |
+
+The guess of the frames lost to the level's end ran away as it learned.
+On the fresh plays its median is 2,034 frames below nothing; the most a
+level can give back, run at Mario's top speed (2.5 pixels a frame
+against the pace of 1.6) all the way to its flag, is some 560 frames at
+the median level's 2,500 pixels and 840 at the longest twentieth's 3,700.
+Where the eight choices played on reach the flag, so that the frames lost
+are known, they lose 55 frames (median) and the network guesses 115 below
+nothing. The first round before ran away the same way, less far (a median
+of 362 below nothing). The cause is the one found above: the target is
+the eight choices' real frames plus the best-looking next choice of some
+thirty, and that best is too hopeful; nothing bounds how hopeful, so each
+refresh of the judging copy adds to it. Playing on did not help because
+the next choice is still picked as the best-looking one. Chosen by those
+guesses, Mario dithers until the play runs out of time.
+
 ## Tried and not kept, 2026-11-11
 
 Measured with exact positions, against 0.97 on the tuned levels and 0.77
