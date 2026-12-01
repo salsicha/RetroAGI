@@ -1949,7 +1949,50 @@ refresh of the judging copy adds to it. Playing on did not help because
 the next choice is still picked as the best-looking one. Chosen by those
 guesses, Mario dithers until the play runs out of time.
 
-## Tried and not kept, 2026-11-11
+### Bootstrapped by the choice taken there, and why the guess runs away (2026-11-29 to 2026-12-01)
+
+Sampling was made to record, where the eight choices played on stop, the
+candidate the same chooser takes there, and training to read the guess
+for that choice instead of the best-looking one (`taken_20261129`). Its
+first round is no better (55 of 200 fresh plays finished in the practice
+exam, 67 out of time; 83% of skill scenes) and its guess of the frames lost
+to the level's end ran away as before, upward this time (error against its
+own targets 155 after 4,000 steps, 557 at the end). The run was stopped
+in its second round's sampling.
+
+Taking the choice really made did help the chance of the flag: where the
+choices played on settle it, the flag was reached 51% of the time and the
+network guesses 59%, against 82% with the best-looking choice and 72% for
+the first network that chose by the level's end (whose own choices
+reached it 15% of the time there).
+
+Why the frames lost run away, measured on the round's fresh plays (195,206
+choices with the choice taken where the played-on ones stop known): the
+target is the eight choices' real frames lost (77 on average) plus the
+next choice's own, guessed (10), plus the guess after it (1,891); the
+guess at the choice itself is 1,891 too. The network cannot tell how much
+of the level is left: nothing it sees says how far Mario is into it
+(every position it is given is measured from Mario), so the guess nine
+choices on is about the guess here (correlation 0.78, the same mean). Each
+refresh of the judging copy therefore adds the stretch's average frames
+lost, some 86 frames, and nothing stops it: there is no guess at which a
+stretch's cost and the guess after it add up to the guess before it. The
+frames are counted against a pace (1.6 pixels a frame) so that the
+average stretch costs nothing, but on these plays Mario makes 1.44 pixels
+a frame, and the choices whose next choice is known are slower still. With
+the best-looking choice the same happens downward, the best of thirty
+guesses being some tens of frames too hopeful each time; from the very
+next state alone the error per refresh is a single choice's (some 5
+frames), slow enough to look settled in a run of 80 refreshes, which is
+why the first network's guesses were some 800 frames off (above) and not
+thousands.
+
+What would give the guess a settling point: telling the network how far
+Mario is into the level (so how much is left can be guessed: the random
+levels' flags are 1,950 to 3,700 pixels from the start); counting later
+frames for a little less the further ahead they are; or counting the
+frames against the pace really made, learned as the network learns, so
+that a stretch costs nothing on average.
 
 Measured with exact positions, against 0.97 on the tuned levels and 0.77
 on the untouched ones:
