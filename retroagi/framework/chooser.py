@@ -62,6 +62,9 @@ import numpy as np
 
 from .outcome_network import PREDICTIONS, NetworkPredictor, check, load_model
 
+# The settings below were searched in Block SMB (seeds from 120000, the
+# 800 plays to confirm: docs/generalization.md, 2026-12-02): none of the
+# values tried did better than these.
 SAFE = 0.05
 # Waits at one spot after which waiting there counts as tried until new
 # ground: before 1-1's second pipe every way on was a few points riskier

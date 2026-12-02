@@ -1994,6 +1994,42 @@ frames for a little less the further ahead they are; or counting the
 frames against the pace really made, learned as the network learns, so
 that a stretch costs nothing on average.
 
+## The chooser's settings searched in Block SMB (2026-12-01 to 2026-12-02)
+
+The first of the hand-written parts set from Block SMB alone
+([requirements.md](requirements.md), section 9). The kept network
+(`outcome_sided_20261117.pt`) chooses by the priority rules, whose
+settings had been set by hand: how small a chance of death counts as safe
+(5%), how much riskier than the safest choice is still allowed when none
+is that safe (2 points), the fewest frames a choice's progress is divided
+by (8), the waits at one spot after which waiting there counts as tried
+(4), the size of a spot (8 pixels), how far past his furthest Mario must
+get for what was tried to be forgotten (16 pixels), and in points runs
+what a point is worth (0.2 of a pixel a frame). Each was tried at several
+values, the others as they were, on 2,000 plays of fresh Block SMB levels
+(seeds 120000 to 120999, both ways of playing; the usual settings finish
+1,598), then from the best on 4,000 (seeds to 121999):
+
+| Setting (as it was) | Values tried | Finished, best against as it was |
+|---|---|---|
+| Safe (5%) | 1% to 30% | 2% or less: 1,630 against 1,598 (then the rule is "within the allowance of the safest"); 10% and over: 1,568 to 1,585 |
+| Allowance over the safest (2 points), with safe at 0 | 0 to 5 points | none: 186 of 4,000 (Mario waits, the safest, until his time is out); half a point: 3,130; 1: 3,220; **2: 3,265**; 3: 3,217; 5: 3,197 |
+| Fewest frames (8) | 1 to 64 | no clear difference (3,233 to 3,283 of 4,000; fewer frames are faster with more, slower with fewer) |
+| Waits at a spot (4) | 1 to 16 | no clear difference (3,271 and 3,275 of 4,000 for 1 and 2) |
+| Spot (8 pixels) | 4 to 32 | no clear difference (32: 1,579 of 2,000) |
+| New ground (16 pixels) | 8 to 128 | no difference |
+| A point's worth (0.2) | 0 to 3.2 | more points the more it is worth (9 a points run at 0, 36 at 0.2, 45 at 3.2), and fewer finished from 0.8 on (3,155 of 4,000 at 3.2) |
+
+The one change that looked better, safe at nothing (the safest choices
+within 2 points), is no better on the 800 plays by which a network is
+kept: 669 finished against 675 (59 plays gained, 65 lost: within the
+noise of some 11), and speed runs some 200 frames slower. The settings
+stay as they are, now found by search in Block SMB: none tried does
+better. A point stays worth 0.2: worth more, it costs plays finished, and
+progress comes before points in the priorities.
+
+## Tried and not kept, 2026-11-11
+
 Measured with exact positions, against 0.97 on the tuned levels and 0.77
 on the untouched ones:
 
