@@ -2028,6 +2028,70 @@ stay as they are, now found by search in Block SMB: none tried does
 better. A point stays worth 0.2: worth more, it costs plays finished, and
 progress comes before points in the priorities.
 
+## The controller's and planner's settings, and the list of candidates, searched in Block SMB (2026-12-02)
+
+The next of the hand-written parts. Settings that are judgement, not
+measurements of the game, were searched in the same way as the chooser's:
+each tried a step either side of its value, the others as they were, on
+the same 2,000 plays (seeds 120000 to 120999; the usual settings finish
+1,598), with the kept network unchanged. They were (in brackets, the
+setting's value):
+
+- **The controller:** how often a jump is planned again before takeoff
+  (every 4 frames), how near its mark a run ends (2 pixels), how many
+  frames Mario must stand for a jump to count as landed (2), how close a
+  coming enemy ends a wait (24 pixels), how far before a pit a run stops
+  (4 pixels), how near Mario's level an enemy ahead must be to end a run
+  (24 pixels).
+- **The planner:** how far ahead in frames a jump is played out (96), how
+  far inside a thing's ends a landing is kept (8 pixels; 3 on a narrow
+  one), how much of Mario's feet must be on the solid (4 pixels), how much
+  floor must still be ahead of him for a jump to start (4 pixels), how far
+  back a plan must still work to be preferred (3 pixels), how much a stomp
+  must overlap the enemy (4 pixels) and how far clear of it a pass lands
+  (4 pixels).
+- **The list of candidates:** how far ahead and behind Mario a surface is
+  a landing candidate (176 and 64 pixels), at most how many surfaces,
+  enemies and blocks to bump are candidates (8, 4, 4), how high a block
+  may be bumped (96 pixels).
+
+| | Finished of 2,000 (usual: 1,598) |
+|---|---|
+| Planned again every frame, every 2 | 1,433, 1,569 |
+| Landed after 4 frames standing | 1,489 |
+| A jump started only with 8 pixels of floor still ahead | 1,503 |
+| Jumps played out 72 frames | 1,564 |
+| Landings kept 4 or 12 pixels inside a thing's ends | 1,574, 1,566 |
+| At most 4 surfaces as candidates | 1,422 (167 out of time: no landing on the way on is offered) |
+| Surfaces looked for only 128 pixels ahead | 1,567 |
+| Every other value tried | 1,581 to 1,616 |
+
+The settings that only matter for what vision gets wrong (how a floor
+hidden behind an enemy is told, how far a landing may sink into what
+vision drew, how long a plan may overrun) made no difference in Block SMB,
+where the state is exact: they are seeing's, to be set with seeing's data.
+
+The values that did best were played again on 2,000 other plays (seeds
+121000 to 121999; usual: 1,601), and those that held on the 800 plays by
+which a network is kept (usual: 675):
+
+| Change | Seeds 120000 on | Seeds 121000 on | The 800 plays |
+|---|---|---|---|
+| Landed after 1 frame standing | +16 | +24 | 650 |
+| A run ends 4 pixels from its mark | +18 | +17 | 663 |
+| Both | | | 672 |
+| All five that did best, together (the two above, 2 pixels of feet on the solid, a wait ended 32 pixels from an enemy, a run stopped 2 pixels before a pit) | | −13 | |
+| Surfaces looked for only 32 pixels behind | +12 | +13 | 663 |
+| At most 12 surfaces as candidates | +12 | −1 | 661 |
+
+None is better on the 800 plays: the gains of some 20 in 2,000 were
+chance (two sets of plays differ by about as much). The settings stay as
+they are, now searched in Block SMB: none tried does better. Fewer
+candidates, or a nearer horizon, are clearly worse; more make no
+difference. One thing holds this search back: the network learned with
+these settings, so its predictions are of what they lead to, and any
+other value is judged by a network that did not learn it.
+
 ## Tried and not kept, 2026-11-11
 
 Measured with exact positions, against 0.97 on the tuned levels and 0.77
