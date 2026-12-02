@@ -47,13 +47,20 @@ controller can make another that knows what its model has learned
 ## Parts with alternatives
 
 A domain names the parts it has more than one of (`Domain.parts`), and
-every tool takes `--use PART=NAME` to play with another. Super Mario Bros
-has two dynamics models:
+every tool takes `--use PART=NAME` to play with another. A part an outcome
+network is made for (`Domain.network_parts`: its choice space's) is kept
+with the network, and the network is always played with it. Super Mario
+Bros has two dynamics models and two menus of choices:
 
 | `--use dynamics=` | What it is |
 |---|---|
 | `rules` (the default) | The simulator's own rule for each kind of enemy (`domains/smb/planner.py`): Block SMB's behaviour, measured from the game. |
 | `observed` | `framework/observed_dynamics.py`: told nothing of what a thing is, it fits each thing's motion to its own track and remembers by type what things have been seen to do (how they fall, bounce, come out of solids, pace). Its memory starts empty at each play. An experiment: it was shaped against recordings of the real game, which no part of the policy may be, and plays fresh Block SMB levels no better than the rules. |
+
+| `--use menu=` | What the candidate choices are made of (`domains/smb/choices.py`) |
+|---|---|
+| `usual` (the default) | Each jump and run in three ways of carrying it out (bold, usual, careful); runs 32 or 96 pixels on, or 48 back; waits of 8 or 24 frames: the values set by hand. |
+| `wide` | Five ways (the three, one bolder and one more careful than any); runs 16, 32, 64, 96 or 128 pixels on, or 24 or 48 back; waits of 4, 8, 16 or 32 frames: the network, not a hand-set value, picks how carefully and how far. |
 
 ```bash
 python -m retroagi.framework.practice --domain smb --use dynamics=observed --levels 100 --first-seed 100000 --model data/outcome/outcome_20261111m.pt
@@ -73,8 +80,8 @@ by frames ahead. [How general is it?](generalization.md) has the results.
 | `observed_dynamics.py` | A dynamics model identified from what is seen, for worlds of boxes moving among solid boxes: any domain of that shape can use it. |
 | `registry.py` | Domains by name, and their parts' alternatives (`--use`). |
 | `outcome_network.py` | A transformer over the state's tokens with a head per thing: every candidate's outcome in one pass. Its shape comes from the domain's `ChoiceSpec`; a saved network carries that spec and is checked against the domain when loaded. |
-| `sampling.py` | Training data, measured: in practice worlds every candidate is played from a saved state by the domain's controller, then play goes on for 8 more choices by the chooser whose play is sampled (what they come to recorded), and the state they reach kept, small: only the things present in it, and its candidates as one bit for each of the network's outputs (a few such states for every decision point; about 85 bytes for each choice sampled). |
-| `training.py` | Trains the outcome network on sampled outcomes, the task's end from the choices played on after each and, bootstrapped, from the kept states they reach, and measures it on fresh ones. |
+| `sampling.py` | Training data, measured: in practice worlds every candidate is played from a saved state by the domain's controller, then play goes on for 8 more choices (`--then`; none with 0, for a network that does not learn how the task ends) by the chooser whose play is sampled (what they come to recorded), and the state they reach kept, small: only the things present in it, and its candidates as one bit for each of the network's outputs (a few such states for every decision point; about 85 bytes for each choice sampled). |
+| `training.py` | Trains the outcome network on sampled outcomes, the task's end from the choices played on after each and, bootstrapped, from the kept states they reach (not with `--no-ends`: the network is then chosen by the priorities), and measures it on fresh ones. |
 | `practice.py` | Plays a domain's practice worlds and counts how they end. |
 | `bench.py` | Scores an agent on each obstacle of a real level from saved states. |
 | `play.py` | Plays a real level from its start. |
@@ -132,10 +139,11 @@ benches from game memory and from vision.
   (It is not meant to have the game's graphics or its levels:
   [requirements.md](requirements.md).) The agent finishes about three
   quarters of fresh Block SMB levels and one real level.
-- **The controller's settings are chosen among three hand-made sets**
-  (bold, usual, careful; `controller.CARE`): each choice comes in each,
-  and the outcome network's predictions pick one per situation. The sets
-  themselves, and the controller's other constants, are still set by hand.
+- **The controller's settings are chosen among hand-made sets** (the
+  menu's cares: bold, usual, careful, and in the wide menu two more): each
+  choice comes in each, and the outcome network's predictions pick one per
+  situation. The sets themselves are set by hand; the controller's other
+  constants were searched in Block SMB, and none tried did better.
 - **Mario's own motion is transcribed from the game**
   (`domains/smb/physics.py`) and compiled into the planner: nothing about
   the agent's own body is identified.

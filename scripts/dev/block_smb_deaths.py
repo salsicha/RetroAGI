@@ -54,7 +54,7 @@ def play(seed: int, mode: str, make_chooser) -> dict:
             row = {"seed": seed, "mode": mode, "end": end, "frame": frame + 1, "x": round(world.progress)}
             if step.died:
                 row.update(killer=killer(world.env), verb=picked.verb if picked else None,
-                           care=getattr(picked, "care", None), into=frame - started,
+                           care=getattr(getattr(picked, "care", None), "name", None), into=frame - started,
                            event=agent.controller.event, risk=risk,
                            grounded=bool(world.env.mario.get("on_ground")))
             world.close()

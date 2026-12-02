@@ -74,7 +74,7 @@ flowchart LR
 | Part | What it reads | What it gives |
 |---|---|---|
 | **State source** | the world | where Mario, the solids, the enemies and the items are. In Block SMB a lookup in the simulator; in the real game from the vision network (`domains/smb/perception/`) |
-| **Choice space** (`domains/smb/choices.py`) | the state | what can be done now: jump onto a thing, stomp or pass an enemy, run to a place, wait, bump a block, collect an item. Each comes in three ways of being carried out (bold, usual, careful: how wide a berth enemies get, how long a landing must stay clear of them, how soon a coming enemy ends a run) |
+| **Choice space** (`domains/smb/choices.py`) | the state | what can be done now: jump onto a thing, stomp or pass an enemy, run to a place, wait, bump a block, collect an item. Each comes in several ways of being carried out (bold, usual, careful, and in the wide menu two more: how wide a berth enemies get, how long a landing must stay clear of them, how soon a coming enemy ends a run). The menu of choices is kept with the network learned on it (`--use menu=wide`) |
 | **Outcome network** (`framework/outcome_network.py`) | the state and every candidate | in one pass, for every candidate: the chance of dying, of being infeasible, of getting stuck, of reaching the flag with it; the progress, frames and points; and, given the candidate, how the level ends: the chance the flag is reached and the frames lost after it on the way (frames to the flag less the distance at a steady 1.6 pixels a frame), as a part for the screen and a part for the candidate |
 | **Chooser** (`framework/chooser.py`) | the predictions | one choice: the best chance of reaching the flag (within 2% of it), then the fewest frames lost on the way to it, the candidate's own (its frames less its progress at the pace) and after it (the fewest frames to it: the distance left is the same whatever is chosen), a point worth some frames when points count. For a network trained before it gave the level's end, fixed priorities: don't die, progress to the right, get coins and power-ups |
 | **Controller** (`domains/smb/controller.py`, `planner.py`) | the choice, and the state every frame | the buttons each frame. It plans the jump (run-up, how long the button is held) with Mario's motion as the game computes it, plans again before takeoff, corrects in the air, and says how the choice ended |
@@ -229,6 +229,8 @@ checkout to a trained and scored agent. The main commands:
 ```bash
 # learn the deciding network from nothing in Block SMB, round after round (hours)
 scripts/learn_in_block_smb.sh NAME
+# the same on the wide menu of choices, chosen by the priorities (no end of the level learned)
+USE=menu=wide ENDS=no scripts/learn_in_block_smb.sh NAME
 # play fresh random Block SMB levels with a network choosing
 python -m retroagi.framework.practice --domain smb --levels 100 --first-seed 100000 --model data/outcome/outcome_sided_20261117.pt
 # score it on each obstacle of a real level, from the screen

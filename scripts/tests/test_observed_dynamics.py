@@ -145,11 +145,11 @@ def test_a_thing_in_the_air_that_does_not_fall_flies_through_everything():
 
 def test_super_mario_bros_takes_either_dynamics_model_by_name():
     rules = registry.load("smb")
-    assert rules.controller().dynamics is RULES and rules.chosen == {"dynamics": "rules"}
+    assert rules.controller().dynamics is RULES and rules.chosen == {"dynamics": "rules", "menu": "usual"}
     observed = registry.load("smb", ("dynamics=observed",))
     assert isinstance(observed.controller().dynamics, ObservedDynamics)
     assert observed.controller().dynamics is not observed.controller().dynamics  # (a new one each play)
-    assert registry.used(observed) == ("dynamics=observed",)
+    assert registry.used(observed) == ("dynamics=observed", "menu=usual")
     with pytest.raises(ValueError):
         registry.load("smb", ("dynamics=guessed",))
     # A controller made from another's knows what that one's model has learned, and learns apart from it.

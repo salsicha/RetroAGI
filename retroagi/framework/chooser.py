@@ -182,11 +182,15 @@ class OutcomeChooser:
 
 def network_choosers(domain, path: str, device=None) -> Callable:
     """``make_chooser(mode)`` for ``domain`` on the outcome network saved at
-    ``path``: the domain's chooser on that network's predictions."""
+    ``path``: the domain's chooser on that network's predictions, with the
+    parts the network was made for (its choice space's: Domain.
+    network_parts)."""
     from .devices import select_device
 
     device = device or select_device("auto")
     model = load_model(path, device)
+    if model.parts:
+        domain = domain.using(**model.parts)
     check(model, domain.space.spec)
     predictor = NetworkPredictor(model, domain.space, device)
     return lambda mode: domain.chooser(predictor, mode)

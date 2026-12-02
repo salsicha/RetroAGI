@@ -30,6 +30,10 @@ there instead, by the chooser's rule, the best of some thirty uncertain
 guesses is too good and nothing bounds it: the guesses of frames lost ran
 ever more hopeful, by thousands of frames, docs/generalization.md,
 2026-11-29.) Outcomes sampled before such states were kept teach no end.
+A network trained with --no-ends gives only the predictions before the
+end's (outcome_network.FIRST_PREDICTIONS), and the chooser picks among its
+choices by the priorities (chooser.py): for outcomes sampled with no
+choices played on (sampling --then 0).
 
 The measures, per kind of choice: how well the death chance ranks deaths
 first (the area under the ROC curve), its mean error, how often
@@ -54,6 +58,7 @@ from .outcome_network import (
     AMOUNTS,
     CHANCES,
     SCALES,
+    FIRST_PREDICTIONS,
     ChoiceSpec,
     OutcomeConfig,
     PREDICTIONS,
@@ -242,6 +247,8 @@ def loss_of(predicted, target):
         loss = loss + nn.functional.smooth_l1_loss(predicted[feasible][:, amounts_now],
                                                    target[feasible][:, amounts_now])
     for k, chance in ((REACH, True), (LOST, False)):
+        if k >= predicted.shape[1]:  # (a network that does not give the end)
+            break
         known = feasible & torch.isfinite(target[:, k])
         if known.any():
             loss = loss + (nn.functional.binary_cross_entropy_with_logits if chance else nn.functional.smooth_l1_loss)(
@@ -265,13 +272,13 @@ def measure(model, data: Data, batch: int = 8192) -> dict:
     with torch.no_grad():
         for start in range(0, len(data), batch):
             rows = torch.arange(start, min(start + batch, len(data)), device=data.choices.device)
-            p, t = data.outputs(model, rows, ahead=model)
+            p, t = data.outputs(model, rows, ahead=model if model.n > REACH else None)
             predicted.append(p.cpu())
             target.append(t.cpu())
     model.train()
     p, t = torch.cat(predicted).numpy(), torch.cat(target).numpy()
     kinds = data.choices[:, 1].cpu().numpy()
-    chance = 1 / (1 + np.exp(-p[:, list(CHANCES)]))
+    chance = 1 / (1 + np.exp(-p[:, [k for k in CHANCES if k < p.shape[1]]]))
     out = {}
     names = data.spec.kind_names()
     for name, sel in [("all", np.ones(len(p), bool))] + [(k, kinds == i) for i, k in enumerate(names)]:
@@ -287,6 +294,8 @@ def measure(model, data: Data, batch: int = 8192) -> dict:
             "stuck_right": float(((chance[sel, 3] > 0.5) == (t[sel, 3] > 0.5)).mean()),
             "progress_error": float(np.abs(p[feasible, 4] - t[feasible, 4]).mean() * SCALES[0]) if feasible.any() else None,
         }
+        if p.shape[1] <= REACH:
+            continue
         known = feasible & np.isfinite(t[:, REACH])
         if known.any():
             out[name]["reach_error"] = float(np.abs(1 / (1 + np.exp(-p[known, REACH])) - t[known, REACH]).mean())
@@ -313,7 +322,7 @@ def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = 
         if step % TARGET_EVERY == 0:
             ahead.load_state_dict(model.state_dict())
         rows = torch.randint(0, len(data), (batch,), device=device)
-        predicted, target = data.outputs(model, rows, ahead=ahead)
+        predicted, target = data.outputs(model, rows, ahead=ahead if model.n > REACH else None)
         loss = loss_of(predicted, target)
         optimizer.zero_grad()
         loss.backward()
@@ -328,7 +337,7 @@ def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = 
                   f"stuck right {a['stuck_right']:.3f} "
                   f"progress {a['progress_error']:.1f} reach error {a.get('reach_error', float('nan')):.3f} "
                   f"lost {a.get('lost_error', float('nan')):.0f}", flush=True)
-    save(model, f"{output}/outcome.pt", log)
+    save(model, f"{output}/outcome.pt", log, {part: domain.chosen[part] for part in domain.network_parts})
     Path(f"{output}/measures.json").write_text(json.dumps(log[-1], indent=1))
     return log[-1]
 
@@ -337,7 +346,7 @@ def main(argv=None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(description="Train the outcome network on sampled outcomes")
-    parser.add_argument("--domain", default="smb")
+    registry.arguments(parser)
     parser.add_argument("--data", required=True, nargs="+",
                         help="one or more folders of sampled outcomes (trained on together)")
     parser.add_argument("--fresh", required=True, help="outcomes sampled in practice worlds not trained on")
@@ -348,9 +357,12 @@ def main(argv=None) -> int:
     parser.add_argument("--width", type=int, default=defaults.width, help="numbers per token inside the network")
     parser.add_argument("--layers", type=int, default=defaults.layers, help="transformer layers")
     parser.add_argument("--heads", type=int, default=defaults.heads, help="attention heads a layer")
+    parser.add_argument("--no-ends", action="store_true",
+                        help="do not learn how the task ends (outcomes sampled with --then 0)")
     args = parser.parse_args(argv)
-    config = OutcomeConfig(width=args.width, layers=args.layers, heads=args.heads)
-    final = train(registry.load(args.domain), args.data, args.fresh, args.output, args.steps, args.batch,
+    config = OutcomeConfig(width=args.width, layers=args.layers, heads=args.heads,
+                           outputs=FIRST_PREDICTIONS if args.no_ends else 0)
+    final = train(registry.chosen(args), args.data, args.fresh, args.output, args.steps, args.batch,
                   config=config)
     print(json.dumps(final["fresh"], indent=1))
     return 0

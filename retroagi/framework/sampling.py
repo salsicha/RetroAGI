@@ -38,7 +38,7 @@ point is kept: the state as the choice space's tokens, each candidate as
 (kind, the slot of its thing, modifier), each outcome as numbers
 (OUTCOME_FIELDS), and for each choice the index of the state the THEN
 choices after it reached (-1: none kept: dead, done, not carried out, or
-not at a decision by THEN_FRAMES), those states'
+not at a decision within LONGEST frames a choice), those states'
 tokens and their candidates. The kept states are many (a few for every
 decision point's choices) and are stored small: each token group's tokens
 as half-precision numbers, only those not all zero (next_<group>, with each
@@ -84,9 +84,10 @@ STUCK_PROGRESS = 16
 STALLED = 900
 # Choices played on after a sampled choice before the network's guess of
 # how the task ends takes over (a whole screen is crossed in about six:
-# docs/requirements.md, section 7), and the frames they may take.
+# docs/requirements.md, section 7; each may take LONGEST frames). None for a
+# network that does not learn how the task ends (--then 0): the play-on is
+# then half the cost of sampling, for nothing.
 THEN = 8
-THEN_FRAMES = THEN * LONGEST
 OUTCOME_FIELDS = ("died", "died_after", "frames", "progress", "points", "finished", "stuck", "end", "falling",
                   "then_choices", "then_frames", "then_progress", "then_died", "then_finished")
 END = OUTCOME_FIELDS.index("end")
@@ -212,8 +213,9 @@ class Sampler:
     (set by sample: a controller's model may adapt to what it sees)."""
 
     def __init__(self, domain, world, source, mode: str, rng: random.Random, explore: float = EXPLORE,
-                 driver: Optional[Callable] = None):
+                 driver: Optional[Callable] = None, then: int = THEN):
         self.domain, self.world, self.source, self.rng, self.explore = domain, world, source, rng, explore
+        self.then_choices = then
         self.agent = None
         self.behaviour = (driver or domain.behaviour)(mode)
         self.tokens = [[] for _ in domain.space.spec.groups]
@@ -234,8 +236,9 @@ class Sampler:
         for c in options:
             r = outcome(world, self.source, domain, c.choice, controller=self.agent.controller.another())
             then, left = (0.0,) * 5, -1
-            if not (r[0] or r[1] or r[5] or r[2] == 0 or domain.ends[int(r[END])] == "infeasible"):
-                *then, at_decision, taken = self.then(THEN)
+            if self.then_choices and not (r[0] or r[1] or r[5] or r[2] == 0
+                                          or domain.ends[int(r[END])] == "infeasible"):
+                *then, at_decision, taken = self.then(self.then_choices)
                 if at_decision:
                     left = self._left_in(taken)
             self.outcomes.append(tuple(r) + tuple(float(v) for v in then))
@@ -259,15 +262,15 @@ class Sampler:
         controller that knows what the playing agent's has learned: the
         choices made, the frames and progress, whether the agent died or
         finished, whether the play stopped at a decision (alive, not done,
-        within THEN_FRAMES) and the choice the chooser took there (else
+        within LONGEST frames a choice) and the choice the chooser took there (else
         None). The world is left where it stopped."""
         world = self.world
         shared = getattr(self.behaviour, "predictor", None)
         chooser = _Counted(copy.deepcopy(self.behaviour, {id(shared): shared} if shared is not None else None), choices)
         agent = Agent(self.source, lambda _: chooser, self.agent.controller.another, self.domain.idle)
         agent.chooser, agent.controller = chooser, self.agent.controller.another()
-        start = world.progress
-        for frame in range(THEN_FRAMES):
+        start, frames = world.progress, choices * LONGEST
+        for frame in range(frames):
             chooser.frame = frame
             try:
                 action = agent.act(world)
@@ -276,7 +279,7 @@ class Sampler:
             step = world.step(action)
             if step.over:
                 return chooser.calls, frame + 1, world.progress - start, step.died, step.finished, False, None
-        return chooser.calls, THEN_FRAMES, world.progress - start, False, False, False, None
+        return chooser.calls, frames, world.progress - start, False, False, False, None
 
     def _left_in(self, taken=None) -> int:
         """The state a choice just played left the agent in (the world is
@@ -311,7 +314,8 @@ class Sampler:
 
 
 def sample(domain, seed: int, mode: str, *, kind: str = "level", driver: Optional[Callable] = None,
-           explore: float = EXPLORE, rng: Optional[random.Random] = None, stalled: int = STALLED) -> dict:
+           explore: float = EXPLORE, rng: Optional[random.Random] = None, stalled: int = STALLED,
+           then: int = THEN) -> dict:
     """Play the domain's practice world of ``kind`` and ``seed`` in ``mode``
     (a whole level, or a skill scene until it is passed), sampling every
     candidate's outcome at every decision point: a shard of arrays (see
@@ -319,11 +323,12 @@ def sample(domain, seed: int, mode: str, *, kind: str = "level", driver: Optiona
     ``explore`` of its decisions made at random, visits the states (the
     domain's behaviour chooser if None; an outcome network's, so that a
     policy learns from where its own play takes it). The play is given up
-    after ``stalled`` frames without progress beyond its furthest."""
+    after ``stalled`` frames without progress beyond its furthest; after
+    each sampled choice ``then`` more are played on (module notes)."""
     world = domain.practice(seed, kind)
     world.reset()
     source = domain.truth_source()
-    sampler = Sampler(domain, world, source, mode, rng or random.Random(seed), explore, driver)
+    sampler = Sampler(domain, world, source, mode, rng or random.Random(seed), explore, driver, then)
     agent = Agent(source, lambda _: sampler, domain.controller, domain.idle)
     agent.reset(seed, mode)
     sampler.agent = agent
@@ -382,28 +387,29 @@ def _driver(domain, driver: Optional[str]):
 
 
 def _sample_one(job: tuple) -> tuple:
-    name, use, kind, seed, mode, folder, driver, explore = job
+    name, use, kind, seed, mode, folder, driver, explore, then = job
     domain = registry.load(name, use)
-    shard = sample(domain, seed, mode, kind=kind, driver=_driver(domain, driver), explore=explore)
+    shard = sample(domain, seed, mode, kind=kind, driver=_driver(domain, driver), explore=explore, then=then)
     np.savez_compressed(f"{folder}/{kind}_{seed:06d}_{mode}.npz", **shard)
     return seed, mode, len(shard["seed"]), len(shard["choices"])
 
 
 def collect(domain, seeds, folder: str, workers: int = 8, scenes: Sequence[int] = (), driver: Optional[str] = None,
-            explore: float = EXPLORE) -> list:
+            explore: float = EXPLORE, then: int = THEN) -> list:
     """sample on ``workers`` processes, one shard file each in ``folder``:
     a whole level for every seed of ``seeds`` in every mode, and a skill
     scene of every kind for every seed of ``scenes`` (in one mode, by
     turns: a scene's outcomes do not depend on it). (seed, mode, states,
     choices) per shard. ``driver``: the path of the outcome network whose
-    play visits the states (the domain's behaviour chooser if None)."""
+    play visits the states (the domain's behaviour chooser if None);
+    ``then``: the choices played on after each sampled one."""
     import multiprocessing
     from pathlib import Path
 
     Path(folder).mkdir(parents=True, exist_ok=True)
     used, modes = registry.used(domain), domain.modes
-    jobs = [(domain.name, used, "level", seed, mode, folder, driver, explore) for seed in seeds for mode in modes]
-    jobs += [(domain.name, used, kind, seed, modes[(seed + k) % len(modes)], folder, driver, explore)
+    jobs = [(domain.name, used, "level", seed, mode, folder, driver, explore, then) for seed in seeds for mode in modes]
+    jobs += [(domain.name, used, kind, seed, modes[(seed + k) % len(modes)], folder, driver, explore, then)
              for seed in scenes for k, kind in enumerate(domain.practices) if kind != "level"]
     with multiprocessing.get_context("spawn").Pool(workers) as pool:
         return list(pool.imap_unordered(_sample_one, jobs, chunksize=4))
@@ -491,13 +497,23 @@ def main(argv=None) -> int:
     parser.add_argument("--driver", help="an outcome network whose play visits the states "
                                          "(the domain's behaviour chooser if not given)")
     parser.add_argument("--explore", type=float, default=EXPLORE, help="the share of decisions made at random")
+    parser.add_argument("--then", type=int, default=THEN,
+                        help="choices played on after each sampled one, for how the task ends (0: none)")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--output", required=True, help="folder for the shard files")
     args = parser.parse_args(argv)
+    domain = registry.chosen(args)
+    if args.driver:
+        from .outcome_network import parts_of
+
+        wrong = {p: n for p, n in parts_of(args.driver).items() if domain.chosen.get(p) != n}
+        if wrong:  # its choices would not be the ones recorded
+            parser.error(f"the driver was made for {wrong}: sample with --use "
+                         + " ".join(f"{p}={n}" for p, n in wrong.items()))
     start = time.time()
-    rows = collect(registry.chosen(args), range(args.first_seed, args.first_seed + args.levels), args.output,
+    rows = collect(domain, range(args.first_seed, args.first_seed + args.levels), args.output,
                    args.workers, scenes=range(args.first_seed, args.first_seed + args.scenes), driver=args.driver,
-                   explore=args.explore)
+                   explore=args.explore, then=args.then)
     pack(args.output)
     seconds = time.time() - start
     states, choices = sum(r[2] for r in rows), sum(r[3] for r in rows)

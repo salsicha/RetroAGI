@@ -8,38 +8,79 @@ controller (controller.Controller):
 - "land" on a surface on screen, near, in the middle or far along it;
 - "stomp" an enemy on screen, or "pass" it, beyond it or back on Mario's
   side;
-- "run" RUN_SHORT or RUN_LONG pixels forward keeping speed, or RUN_BACK back;
-- "wait" WAITS frames;
+- "run" forward keeping speed, or back, as far as the menu's runs and backs;
+- "wait" as long as one of the menu's waits;
 - "bump" a block over Mario's reach from below (a question block gives a coin
   or a mushroom; big Mario breaks a brick);
 - "collect" an item on screen (a mushroom).
-Every jump and run comes in each of the controller's ways of carrying it
-out (controller.CARE: bold, usual, careful), so that how carefully is
-chosen, by the outcome network's predictions, as the choice itself is
-(user, 2026-11-12). A modifier is variant * len(CARE) + care, the variant
-being the placement, the side or the run (0 where a choice has none).
-SPACE.candidates lists them for a state; SPACE.tokens turns the state into
-the network's tokens and says which slot each thing took; the rest of
-SPACE tells the chooser what it needs to remember what it tried where.
+Every jump and run comes in each of the menu's ways of carrying it out
+(its cares: controller.Care), so that how carefully is chosen, by the
+outcome network's predictions, as the choice itself is (user, 2026-11-12).
+A modifier is variant * len(cares) + care, the variant being the placement,
+the side or the run (0 where a choice has none).
+
+The menu (Menu: the cares, the runs, the waits) is one of the domain's
+parts (domain.py, --use menu=NAME) and is kept with every network learned
+on it, which is played with it again (framework/chooser.network_choosers).
+"usual" is the menu set by hand; "wide" spans more of each, so that the
+network, not a hand-set value, picks how carefully and how far
+(docs/requirements.md, sections 6 and 9). A menu a network has learned on
+is not changed: a new one is added.
+
+Choices(menu).candidates lists the choices for a state; .tokens turns the
+state into the network's tokens and says which slot each thing took; the
+rest tells the chooser what it needs to remember what it tried where.
 """
+
+from dataclasses import dataclass
 
 import numpy as np
 
 from retroagi.framework.interfaces import Candidate
 from retroagi.framework.outcome_network import ChoiceSpec, Kind, TokenGroup
 
-from .controller import CARE, Choice, State
+from .controller import CARE, Care, Choice, State
 from .planner import ENEMY_KINDS, Goal
 
 KINDS = ("land", "stomp", "pass", "run", "wait", "bump", "collect")
 PREFERS = ("near", "middle", "far")
 RUN_SHORT, RUN_LONG, RUN_BACK = 32, 96, 48
 WAITS = (8, 24)
-# The ways of carrying a choice out (controller.CARE), each a variant.
-CARES = len(CARE)
-# The choices about no thing, in the order the network's general head gives
-# them: (kind, modifier): the three runs in each care, then the two waits.
-GENERAL = tuple((3, m) for m in range(3 * CARES)) + ((4, 0), (4, 1))
+
+
+@dataclass(frozen=True)
+class Menu:
+    """What the candidate choices are made of: the ways of carrying each
+    jump and run out (``cares``), how far a run goes forward keeping speed
+    (``runs``, pixels) and back (``backs``), and how long a wait lasts
+    (``waits``, frames)."""
+
+    cares: tuple
+    runs: tuple
+    backs: tuple
+    waits: tuple
+
+    def general(self) -> tuple:
+        """The choices about no thing, in the order the network's general
+        head gives them: (kind, modifier): each run in each care, then the
+        waits."""
+        runs = len(self.runs) + len(self.backs)
+        return tuple((3, m) for m in range(runs * len(self.cares))) + tuple((4, m) for m in range(len(self.waits)))
+
+
+# The menus by name. "wide": the usual three cares and one bolder (no berth,
+# a landing clear for 3 frames, a run ended by an enemy 16 frames away) and
+# one more careful (8 pixels, 32 frames, 96 frames) than any; runs from 16
+# to 128 pixels on and 24 or 48 back; waits from 4 to 32 frames.
+MENUS = {
+    "usual": Menu(CARE, (RUN_SHORT, RUN_LONG), (RUN_BACK,), WAITS),
+    "wide": Menu((Care("boldest", 0.0, 3, 16), CARE[0], CARE[1], CARE[2], Care("most careful", 8.0, 32, 96)),
+                 (16, 32, 64, 96, 128), (24, 48), (4, 8, 16, 32)),
+}
+USUAL_MENU = MENUS["usual"]
+# The usual menu's: the ways of carrying a choice out, and the choices about no thing.
+CARES = len(USUAL_MENU.cares)
+GENERAL = USUAL_MENU.general()
 # How far ahead and behind Mario a surface is a landing candidate (pixels),
 # and at most how many of each kind of thing are candidates (the nearest).
 AHEAD, BEHIND = 176, 64
@@ -61,30 +102,38 @@ MARIO_WIDTH, SURFACE_WIDTH, ENEMY_WIDTH, ITEM_WIDTH = 7, 4 + len(SURFACE_KINDS) 
 # The network's inputs are scaled to about one: x by the screen's width, y
 # by its height, speeds by 4 pixels a frame.
 X, Y, SPEED = 256.0, 240.0, 4.0
-# The token groups (Mario's own token gives the choices about no thing:
-# GENERAL) and the kinds of choice, in KINDS' order: each kind's variants on
-# its group's heads (a surface's: the three landings, then the bump; an
-# enemy's: the stomp, then the two passes).
-SPEC = ChoiceSpec(
-    groups=(
-        TokenGroup("mario", 0, MARIO_WIDTH, len(GENERAL), (X, Y, X, Y, SPEED, SPEED, 1.0)),
-        TokenGroup("surfaces", SURFACE_SLOTS, SURFACE_WIDTH, 4 * CARES,
-                   (X, Y, X, Y) + (1.0,) * len(SURFACE_KINDS) + (float(LAVA_UNSEEN), 1.0),
-                   present=(4, SURFACE_WIDTH)),
-        TokenGroup("enemies", ENEMY_SLOTS, ENEMY_WIDTH, 3 * CARES,
-                   (X, Y, X, Y, SPEED, SPEED, 1.0) + (1.0,) * len(ENEMY_KINDS), present=(0, ENEMY_WIDTH)),
-        TokenGroup("items", ITEM_SLOTS, ITEM_WIDTH, CARES, (X, Y, X, Y, SPEED, SPEED), present=(0, ITEM_WIDTH)),
-    ),
-    kinds=(
-        Kind("land", 1, 0, 3 * CARES),
-        Kind("stomp", 2, 0, CARES),
-        Kind("pass", 2, CARES, 2 * CARES),
-        Kind("run", 0, 0, 3 * CARES),
-        Kind("wait", 0, 3 * CARES, 2),
-        Kind("bump", 1, 3 * CARES, CARES),
-        Kind("collect", 3, 0, CARES),
-    ),
-)
+
+
+def spec_of(menu: Menu) -> ChoiceSpec:
+    """The token groups (Mario's own token gives the choices about no
+    thing: Menu.general) and the kinds of choice, in KINDS' order: each
+    kind's variants on its group's heads (a surface's: the three landings,
+    then the bump; an enemy's: the stomp, then the two passes), each in
+    every care of ``menu``."""
+    cares, runs = len(menu.cares), len(menu.runs) + len(menu.backs)
+    return ChoiceSpec(
+        groups=(
+            TokenGroup("mario", 0, MARIO_WIDTH, len(menu.general()), (X, Y, X, Y, SPEED, SPEED, 1.0)),
+            TokenGroup("surfaces", SURFACE_SLOTS, SURFACE_WIDTH, (len(PREFERS) + 1) * cares,
+                       (X, Y, X, Y) + (1.0,) * len(SURFACE_KINDS) + (float(LAVA_UNSEEN), 1.0),
+                       present=(4, SURFACE_WIDTH)),
+            TokenGroup("enemies", ENEMY_SLOTS, ENEMY_WIDTH, 3 * cares,
+                       (X, Y, X, Y, SPEED, SPEED, 1.0) + (1.0,) * len(ENEMY_KINDS), present=(0, ENEMY_WIDTH)),
+            TokenGroup("items", ITEM_SLOTS, ITEM_WIDTH, cares, (X, Y, X, Y, SPEED, SPEED), present=(0, ITEM_WIDTH)),
+        ),
+        kinds=(
+            Kind("land", 1, 0, len(PREFERS) * cares),
+            Kind("stomp", 2, 0, cares),
+            Kind("pass", 2, cares, 2 * cares),
+            Kind("run", 0, 0, runs * cares),
+            Kind("wait", 0, runs * cares, len(menu.waits)),
+            Kind("bump", 1, len(PREFERS) * cares, cares),
+            Kind("collect", 3, 0, cares),
+        ),
+    )
+
+
+SPEC = spec_of(USUAL_MENU)
 # The chooser's memory of what it tried where: a spot is SPOT pixels square;
 # NEW_GROUND pixels beyond Mario's furthest so far everything is forgotten.
 SPOT = 8
@@ -128,9 +177,10 @@ def tokens(state: State) -> tuple:
     return [mario, surfaces, enemies, items], slots
 
 
-def candidates(state: State) -> list:
-    """Every candidate choice from ``state`` (framework Candidates: the
-    Choice, its kind, the ref of its thing or None, its modifier)."""
+def candidates(state: State, menu: Menu = USUAL_MENU) -> list:
+    """Every candidate choice of ``menu`` from ``state`` (framework
+    Candidates: the Choice, its kind, the ref of its thing or None, its
+    modifier)."""
     body = state.body
     mx = (body[0] + body[2]) / 2
     out = []
@@ -138,9 +188,11 @@ def candidates(state: State) -> list:
              and s.x1 > mx - BEHIND and s.x0 < mx + AHEAD]
     reach.sort(key=lambda s: max(s.x0 - mx, mx - s.x1, 0.0))
 
+    cares = menu.cares
+
     def each_care(kind, ref, variant, **choice):
-        for care in range(CARES):
-            out.append(Candidate(Choice(**choice, care=care), kind, ref, variant * CARES + care))
+        for k, care in enumerate(cares):
+            out.append(Candidate(Choice(**choice, care=care), kind, ref, variant * len(cares) + k))
 
     for s in reach[:MAX_SURFACES]:
         for m, prefer in enumerate(PREFERS):
@@ -150,10 +202,11 @@ def candidates(state: State) -> list:
         each_care(1, e.ref, 0, verb="jump", goal=Goal("stomp", e.ref))
         each_care(2, e.ref, 0, verb="jump", goal=Goal("pass", e.ref, side=beyond))
         each_care(2, e.ref, 1, verb="jump", goal=Goal("pass", e.ref, side=-beyond))
-    each_care(3, None, 0, verb="run", x=mx + RUN_SHORT, keep_speed=True)
-    each_care(3, None, 1, verb="run", x=mx + RUN_LONG, keep_speed=True)
-    each_care(3, None, 2, verb="run", x=mx - RUN_BACK)
-    for m, frames in enumerate(WAITS):
+    for m, run in enumerate(menu.runs):
+        each_care(3, None, m, verb="run", x=mx + run, keep_speed=True)
+    for m, run in enumerate(menu.backs, len(menu.runs)):
+        each_care(3, None, m, verb="run", x=mx - run)
+    for m, frames in enumerate(menu.waits):
         out.append(Candidate(Choice("wait", frames=frames), 4, None, m))
     above = [s for s in state.solids if s.kind in ("block", "question") and s.bottom <= body[1]
              and s.bottom >= body[3] - BUMP_REACH and s.x1 > mx - BEHIND and s.x0 < mx + AHEAD]
@@ -166,12 +219,17 @@ def candidates(state: State) -> list:
 
 
 class Choices:
-    """Super Mario Bros' choice space (framework/interfaces.ChoiceSpace)."""
+    """Super Mario Bros' choice space (framework/interfaces.ChoiceSpace) on
+    a menu of choices."""
 
-    spec = SPEC
     new_ground = NEW_GROUND
-    candidates = staticmethod(candidates)
     tokens = staticmethod(tokens)
+
+    def __init__(self, menu: Menu = USUAL_MENU):
+        self.menu, self.spec = menu, spec_of(menu)
+
+    def candidates(self, state: State) -> list:
+        return candidates(state, self.menu)
 
     @staticmethod
     def place(state: State) -> tuple:
@@ -204,4 +262,4 @@ class Choices:
         return bool(state.enemies)
 
 
-SPACE = Choices()
+SPACE = Choices(USUAL_MENU)

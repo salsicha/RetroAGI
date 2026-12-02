@@ -38,6 +38,7 @@ class Pong:
     sources = ("memory", "vision")
     parts: dict = {}
     chosen: dict = {}
+    network_parts = ()
 
     def using(self, **choices) -> "Pong":
         for part in choices:

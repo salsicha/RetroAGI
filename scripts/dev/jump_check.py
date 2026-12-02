@@ -48,7 +48,7 @@ def play(seed: int, mode: str, make_chooser) -> list:
                 and c.choice.verb == "jump" and c.plan is not None:
             o = c.plan.outcome
             flying = {"seed": seed, "mode": mode, "frame": frame, "goal": c.choice.goal.kind,
-                      "care": c.choice.care, "planned": o.end, "planned_x": o.body[0], "planned_top": o.body[3],
+                      "care": c.choice.care.name, "planned": o.end, "planned_x": o.body[0], "planned_top": o.body[3],
                       "planned_solid": _ref(o.solid), "planned_frames": o.frame - c.plan.pre_run,
                       "planned_stomp": o.stomped is not None, "from_x": m["x"]}
         elif flying is not None and (m["on_ground"] or step.over):

@@ -29,7 +29,9 @@ the same for every choice and does not change which is taken; the choice's
 part has only the differences to learn.
 
 A saved network carries its ChoiceSpec (save, load_model), so it can be
-loaded and checked against a domain without that domain's code.
+loaded and checked against a domain without that domain's code, and the
+domain's parts it was made for (in Super Mario Bros: the menu of choices),
+so that it is played with them.
 """
 
 from dataclasses import asdict, dataclass, field
@@ -249,9 +251,13 @@ class NetworkPredictor:
         return predict(self.model, tokens, rows, self.device)
 
 
-def save(model: OutcomeNetwork, path: str, log: Sequence = ()) -> None:
+def save(model: OutcomeNetwork, path: str, log: Sequence = (), parts: Optional[dict] = None) -> None:
+    """``model`` saved at ``path``, with its training ``log`` and the
+    domain's ``parts`` it was made for (Domain.network_parts: part ->
+    the alternative's name)."""
     config = {**asdict(model.config), "reads": list(model.reads), "outputs": model.n}
-    torch.save({"config": config, "spec": asdict(model.spec), "model": model.state_dict(), "log": list(log)}, path)
+    torch.save({"config": config, "spec": asdict(model.spec), "model": model.state_dict(), "log": list(log),
+                "parts": dict(parts or {})}, path)
 
 
 def load_model(path: str, device="cpu") -> OutcomeNetwork:
@@ -260,7 +266,13 @@ def load_model(path: str, device="cpu") -> OutcomeNetwork:
                               "reads": tuple(saved["config"]["reads"])})
     model = OutcomeNetwork(ChoiceSpec.from_plain(saved["spec"]), config).to(device)
     model.load_state_dict(saved["model"])
+    model.parts = saved.get("parts", {})  # (none in one saved before they were kept: the domain's defaults)
     return model.eval()
+
+
+def parts_of(path: str) -> dict:
+    """The domain's parts the network saved at ``path`` was made for."""
+    return torch.load(path, map_location="cpu").get("parts", {})
 
 
 def check(model: OutcomeNetwork, spec: ChoiceSpec) -> None:

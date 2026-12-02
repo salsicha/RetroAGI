@@ -99,10 +99,10 @@ class Care:
 
 
 # The ways of carrying a choice out, each a variant of every jump and run
-# (choices.py): the outcome network predicts what each leads to and the
-# chooser picks among them as among any choices (user, 2026-11-12: "make
-# them part of each choice"). "usual" is the controller's hand-set way
-# before then.
+# (the choice menu's cares, choices.py): the outcome network predicts what
+# each leads to and the chooser picks among them as among any choices
+# (user, 2026-11-12: "make them part of each choice"). "usual" is the
+# controller's way when a choice names none (the hand-written chooser's).
 CARE = (Care("bold", 0.0, 6, 32), Care("usual", ENEMY_MARGIN, SAFE_AFTER, THREAT_FRAMES), Care("careful", 4.0, 20, 64))
 USUAL = 1
 
@@ -115,7 +115,7 @@ class Choice:
     keep_speed: bool = False
     until_clear: Optional[tuple] = None  # wait: (enemy ref, level x)
     frames: int = 120  # wait: at most
-    care: int = USUAL  # jump, run: how carefully (CARE)
+    care: Care = CARE[USUAL]  # jump, run: how carefully
 
 
 @dataclass
@@ -362,7 +362,7 @@ class Controller:
         self.touched = False  # and seen on something since
         if choice.verb == "jump":
             self._plan(state)
-        elif choice.verb == "wait" and state.grounded and not _thrown_clear(state, CARE[choice.care], self.dynamics):
+        elif choice.verb == "wait" and state.grounded and not _thrown_clear(state, choice.care, self.dynamics):
             self.event = "infeasible"
 
     def _plan(self, state: State, latest_takeoff: int = HORIZON) -> None:
@@ -376,7 +376,7 @@ class Controller:
             thing = next((e for e in state.enemies + state.items if e.ref == goal.ref), None)
             target = (thing.box[0] + thing.box[2]) / 2 if thing else middle
             direction = 1 if target >= middle else -1
-        care = CARE[self.choice.care]
+        care = self.choice.care
         self.plan = plan_jump(goal, state.motion, state.body, state.solids, state.enemies, direction,
                               latest_takeoff=latest_takeoff, items=state.items, dynamics=self.dynamics,
                               berth=care.berth, safe_after=care.clear)
@@ -411,7 +411,7 @@ class Controller:
                 # is ahead, any safe landing taking off as soon (in 5-1 the
                 # pass over two Koopas, vision's one, failed in the run-up,
                 # and Mario coasted into them).
-                care = CARE[self.choice.care]
+                care = self.choice.care
                 fallback = plan_jump(None, state.motion, state.body, state.solids, state.enemies,
                                      plan.direction, latest_takeoff=plan.pre_run - step, items=state.items,
                                      dynamics=self.dynamics, berth=care.berth, safe_after=care.clear)
@@ -462,7 +462,7 @@ class Controller:
         rest = plan.buttons[step:]
         hold_left = next((k for k, b in enumerate(rest) if b not in (2, 4, 5)), len(rest))
         aim = (plan.outcome.body[0] + plan.outcome.body[2]) / 2
-        care = CARE[self.choice.care]
+        care = self.choice.care
         flight = plan_flight(goal, state.motion, state.body, state.solids, state.enemies, plan.direction,
                              hold_left, aim, items=state.items, dynamics=self.dynamics, berth=care.berth,
                              safe_after=care.clear)
@@ -486,7 +486,7 @@ class Controller:
             self.event = "blocked"
             return 0
         ahead = [e for e in state.enemies if ((e.box[0] + e.box[2]) / 2 - middle) * direction > 0]
-        care = CARE[choice.care]
+        care = choice.care
         if (any(meets_soon(state, e, care.threat) for e in ahead)
                 or falls_on_run(state, direction, care, self.dynamics)):
             self.event = "threat"

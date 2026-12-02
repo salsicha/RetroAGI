@@ -18,7 +18,7 @@ from typing import Optional
 from retroagi.framework.chooser import OutcomeChooser
 from retroagi.framework.observed_dynamics import ObservedDynamics
 
-from .choices import KINDS, RUN_BACK, RUN_LONG, SPACE
+from .choices import KINDS, MENUS, RUN_BACK, RUN_LONG, Choices
 from .controller import Choice, Controller
 from .planner import ENEMY_FALL, ENEMY_GRAVITY, FEET_BELOW, RULES, WALL_DEPTH, Goal
 from .scripted_chooser import ScriptedChooser
@@ -49,7 +49,6 @@ class SuperMarioBros:
     # Pixels a frame: the networks' finished exam levels, both modes,
     # 2026-11-17 to 2026-11-21, went about 1.6.
     pace = 1.6
-    space = SPACE
     sources = ("memory", "vision")
     # The parts with alternatives (--use PART=NAME). The controller's model
     # of how enemies and items move: "rules", the simulator's own rule for
@@ -59,12 +58,27 @@ class SuperMarioBros:
     # shaped against recordings of the real game (2026-11-11), which no part
     # of the policy may be, and plays fresh practice levels no better than
     # the rules: an experiment until it earns its place in Block SMB.
-    parts = {"dynamics": {
-        "rules": lambda: RULES,
-        "observed": lambda: ObservedDynamics(gravity=ENEMY_GRAVITY, fastest=ENEMY_FALL, reach=FEET_BELOW + 2,
-                                             wall_depth=WALL_DEPTH, ignored=("edge",)),
-    }}
-    chosen = {"dynamics": "rules"}
+    # The menu of choices (choices.MENUS): what the candidates are made of.
+    # A network is made for one, kept with it (network_parts).
+    parts = {
+        "dynamics": {
+            "rules": lambda: RULES,
+            "observed": lambda: ObservedDynamics(gravity=ENEMY_GRAVITY, fastest=ENEMY_FALL, reach=FEET_BELOW + 2,
+                                                 wall_depth=WALL_DEPTH, ignored=("edge",)),
+        },
+        "menu": {name: (lambda m=menu: m) for name, menu in MENUS.items()},
+    }
+    chosen = {"dynamics": "rules", "menu": "usual"}
+    network_parts = ("menu",)
+    _spaces: dict = {}
+
+    @property
+    def space(self) -> Choices:
+        """The choice space on the chosen menu."""
+        name = self.chosen["menu"]
+        if name not in self._spaces:
+            self._spaces[name] = Choices(MENUS[name])
+        return self._spaces[name]
 
     def using(self, **choices) -> "SuperMarioBros":
         for part, name in choices.items():

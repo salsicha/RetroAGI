@@ -14,7 +14,10 @@
 #   scripts/learn_in_block_smb.sh NAME
 #
 # Settings, from the environment: DOMAIN (smb, or pong), ROUNDS (3), LEVELS (300) and SCENES (400) sampled a round,
-# STEPS (40000) of training, the network's size (WIDTH 192, LAYERS 4, HEADS 4), WORKERS (14), and
+# STEPS (40000) of training, the network's size (WIDTH 192, LAYERS 4, HEADS 4), WORKERS (14),
+# USE (the domain's parts, e.g. "menu=wide": the menu of choices the network is made for, kept
+# with it), ENDS (yes: learn how the level ends after each choice, from THEN (8) choices played on
+# after each one sampled; no: neither, the network chosen by the priorities), and
 # where things go: DATA (data/datasets/block_DOMAIN) and OUT (artifacts/block_DOMAIN). The last round's network is OUT/outcome_NAME_<ROUNDS>/outcome.pt.
 #
 # A round that has taken its exam is not done again: the same NAME with more ROUNDS goes on
@@ -31,6 +34,9 @@ WIDTH=${WIDTH:-192}
 LAYERS=${LAYERS:-4}
 HEADS=${HEADS:-4}
 WORKERS=${WORKERS:-14}
+USE=${USE:-}
+ENDS=${ENDS:-yes}
+THEN=${THEN:-8}
 DATA=${DATA:-data/datasets/block_$DOMAIN}
 OUT=${OUT:-artifacts/block_$DOMAIN}
 # The exam and each round's fresh set use seeds from 100000; training seeds stay below.
@@ -40,6 +46,13 @@ FRESH_LEVELS=${FRESH_LEVELS:-30}
 FRESH_SCENES=${FRESH_SCENES:-40}
 cd "$(dirname "$0")/.."
 export SDL_VIDEODRIVER=dummy PYTHONPATH=$PWD
+use=()
+[ -n "$USE" ] && use=(--use $USE)
+case "$ENDS" in
+  yes) then=(--then "$THEN"); ends=() ;;
+  no) then=(--then 0); ends=(--no-ends) ;;
+  *) echo "ENDS is yes or no" >&2; exit 2 ;;
+esac
 
 data=()
 driver=()
@@ -54,13 +67,13 @@ for round in $(seq 1 "$ROUNDS"); do
     continue
   fi
   echo "round $round: sampling $(date +%T)"
-  python -m retroagi.framework.sampling --domain "$DOMAIN" --levels "$LEVELS" --scenes "$SCENES" \
-    --first-seed $((round * 10000)) ${driver[@]+"${driver[@]}"} --workers "$WORKERS" --output "$sampled"
-  python -m retroagi.framework.sampling --domain "$DOMAIN" --levels "$FRESH_LEVELS" --scenes "$FRESH_SCENES" \
-    --first-seed 100000 ${driver[@]+"${driver[@]}"} --workers "$WORKERS" --output "$fresh"
+  python -m retroagi.framework.sampling --domain "$DOMAIN" ${use[@]+"${use[@]}"} --levels "$LEVELS" --scenes "$SCENES" \
+    --first-seed $((round * 10000)) ${driver[@]+"${driver[@]}"} "${then[@]}" --workers "$WORKERS" --output "$sampled"
+  python -m retroagi.framework.sampling --domain "$DOMAIN" ${use[@]+"${use[@]}"} --levels "$FRESH_LEVELS" --scenes "$FRESH_SCENES" \
+    --first-seed 100000 ${driver[@]+"${driver[@]}"} "${then[@]}" --workers "$WORKERS" --output "$fresh"
   data+=("$sampled")
   echo "round $round: training $(date +%T)"
-  python -m retroagi.framework.training --domain "$DOMAIN" --data "${data[@]}" --fresh "$fresh" --steps "$STEPS" \
+  python -m retroagi.framework.training --domain "$DOMAIN" ${use[@]+"${use[@]}"} ${ends[@]+"${ends[@]}"} --data "${data[@]}" --fresh "$fresh" --steps "$STEPS" \
     --width "$WIDTH" --layers "$LAYERS" --heads "$HEADS" --output "$network"
   driver=(--driver "$network/outcome.pt")
   echo "round $round: the practice exam $(date +%T)"

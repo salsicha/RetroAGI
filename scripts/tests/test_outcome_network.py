@@ -122,6 +122,29 @@ def test_the_trainer_makes_a_network_of_the_size_asked_for(tmp_path):
     assert (model.config.width, model.config.layers, model.config.heads) == (32, 1, 2)
 
 
+def test_with_no_choices_played_on_a_network_learns_no_end_and_is_chosen_by_the_priorities(tmp_path):
+    from retroagi.framework import sampling, training
+    from retroagi.framework.chooser import network_choosers
+    from retroagi.framework.outcome_network import FIRST_PREDICTIONS
+
+    shard = sampling.sample(DOMAIN, 5, "speed_run", kind="pit", explore=0.0, then=0)
+    assert len(shard["next_cells"]) == 0 and (shard["choice_next"] == -1).all()
+    assert (shard["outcomes"][:, sampling.OUTCOME_FIELDS.index("then_choices")] == 0).all()
+    for folder in ("data", "fresh"):
+        (tmp_path / folder).mkdir()
+        np.savez(tmp_path / folder / "pit_000005_speed_run.npz", **shard)
+    training.main(["--data", str(tmp_path / "data"), "--fresh", str(tmp_path / "fresh"), "--steps", "2",
+                   "--batch", "8", "--width", "32", "--layers", "1", "--heads", "2", "--no-ends",
+                   "--output", str(tmp_path / "out")])
+    model = load_model(str(tmp_path / "out" / "outcome.pt"))
+    assert model.n == FIRST_PREDICTIONS and model.parts == {"menu": "usual"}
+    chooser = network_choosers(DOMAIN, str(tmp_path / "out" / "outcome.pt"), device="cpu")("speed_run")
+    world = DOMAIN.practice(5, "pit")
+    world.reset()
+    chooser.decide(DOMAIN.truth_source().read(world))
+    assert np.isnan(chooser.last[1][:, PREDICTIONS.index("reach")]).all()  # (the priorities pick)
+
+
 def test_a_network_saved_before_the_ends_were_added_gives_none(tmp_path):
     from retroagi.framework.outcome_network import FIRST_PREDICTIONS
 
