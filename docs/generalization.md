@@ -2007,6 +2007,61 @@ frames for a little less the further ahead they are; or counting the
 frames against the pace really made, learned as the network learns, so
 that a stretch costs nothing on average.
 
+### Later frames counted for less (2026-12-02)
+
+The same round of outcomes (`taken_20261129`'s first) was learned again
+from nothing with later frames lost counting for less: the guess read
+where the eight choices played on stop is halved for every 240 frames they
+took (`--half-life 240`); the eight choices' own frames lost count in
+full, and the chance of the flag is learned as it was.
+
+| | Later frames in full | Halved every 240 frames |
+|---|---|---|
+| Frames lost to the level's end, guess against its own target on fresh plays: mean error | 155 after 4,000 steps, 557 at the end | 74 after 4,000 steps, 77 at the end |
+| The guess itself, at the decisions of 200 fresh plays (the middle one of a decision's choices, averaged) | 1,404 | 175 |
+| Chance of death on fresh plays: deadly choices ranked above safe ones (1 is always, 0.5 is chance); mean error | 0.82; 0.066 | 0.86; 0.051 |
+| Progress on fresh plays: mean error | 8.7 pixels | 7.6 pixels |
+| Practice exam, chosen by the level's end: fresh plays finished of 200 (died, out of time) | 55 (78, 67) | 68 (68, 64) |
+| The same network chosen by the priority rules, the same 200 plays | 148 (45, 7) | 158 (42, 0) |
+| Skill scenes passed | 83% | 81% |
+
+Counting later frames for less does what it was for. The guess of the
+frames lost settles, within what a level can cost, and no longer grows as
+the network learns. The network's other predictions are better for it
+too: a target that ran into the thousands had taken most of the loss.
+
+It does not make choosing by the level's end work: 68 of 200 against 55,
+where the same network chosen by the priority rules finishes 158, about
+what a first round does (159) and near the kept network's 164. The frames
+lost hardly enter the choice: the chooser takes the best chance of the
+flag first, and the fewest frames lost only among the choices within 2%
+of it. And the guessed chance of the flag does not tell one decision's
+choices apart, as found on 2026-11-27. Six of the plays chosen by the
+level's end were logged, each decision with what was picked, what that
+really led to and what the priority rules would have picked from the same
+predictions (1,373 decisions, four of the six plays out of time):
+
+- In 94% of the decisions the pick is not the priority rules' pick. Its
+  chance of the flag is guessed 12 points higher (0.48 against 0.36), and
+  it is a small move: 9 pixels of progress predicted against 51 for the
+  rules' pick, 3 pixels really made. Three in ten of the landings and
+  runs picked go backward, and a quarter of all picks cannot be carried
+  out at all.
+- At one spot the guesses swing from one decision to the next: over
+  thirty decisions within 160 pixels, the picked choice's chance of the
+  flag runs from 0.15 to 0.80. The best of some thirty such guesses is
+  mostly the luckiest, not the best move.
+- So Mario moves about one place until the play's time is out; one play
+  made 50,615 decisions.
+
+What is wrong with choosing by the level's end is therefore the chance of
+the flag, which the discount leaves as it was, not the frames lost. By
+the plan of 2026-12-02 ([requirements.md](requirements.md), section 9)
+this waits: played by each choice's real outcome the priority rules pass
+every level tried (below), so each choice's own outcome, predicted
+better, comes first. `--half-life` stays in training, off unless asked
+for.
+
 ## The chooser's settings searched in Block SMB (2026-12-01 to 2026-12-02)
 
 The first of the hand-written parts set from Block SMB alone
