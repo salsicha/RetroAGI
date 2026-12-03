@@ -2305,6 +2305,47 @@ Played by the real outcomes these labels still pass every level, erring
 on the careful side; as what the network learns from they are a haze over
 landings near edges and enemies, just where it has to tell choices apart.
 
+### Which of its predictions cost the plays (2026-12-03)
+
+The network predicts seven things of each choice. The first 200 plays
+(seeds 100000 to 100099) were played again with some of them replaced by
+the choice's real outcome and the rest left the network's, the chooser
+unchanged. To keep plays that go back and forth from taking hours, a play
+is given up once Mario has got no further for 900 frames: by that rule
+the network alone finishes 156 (164 played to the time limit) and every
+prediction real 196 (200).
+
+| The real outcome in place of the network's | Finished | Died | Got no further |
+|---|---|---|---|
+| Nothing (the network alone) | 156 | 32 | 12 |
+| Whether the choice can be carried out | 152 | 41 | 7 |
+| The chance of death | 181 | 8 | 11 |
+| Stuck (the label counts a death as stuck) | 181 | 5 | 14 |
+| Death and stuck | 178 | 6 | 16 |
+| Death, stuck and whether it can be carried out | 194 | 0 | 6 |
+| Everything but the chance of death | 191 | 1 | 8 |
+| Everything, a death counted only in the move itself | 195 | 1 | 4 |
+| Everything | 196 | 0 | 4 |
+
+- **Three predictions are the whole gap**: with the chance of death,
+  stuck and whether the choice can be carried out real, 194 finish of the
+  196 that everything real finishes. The amounts the network predicts
+  (progress, frames, points, whether the level is finished) cost two
+  plays: they need no work.
+- **The chance of death is the larger part**: real, it turns 29 of the 32
+  deaths into finished plays (181).
+- **Whether a choice can be carried out is the rest, and shows only once
+  death is right**: 178 to 194, the plays that got no further. Alone it
+  makes things worse (152). On the 198 plays above, 37% of the network's
+  picks cannot be carried out (52% of its landings): the network gives
+  under a half to 19% of the candidates that cannot, and of those it gives
+  5% to 50%, half cannot. The agent answers a refused choice with the next
+  in the same frame, so most of this costs nothing, until the choices it
+  can carry out are few.
+- **A death right after the move need not be counted as the choice's**:
+  with it left out of the chance of death (stuck still holds it) 195
+  finish against 196.
+
 ## Tried and not kept, 2026-11-11
 
 Measured with exact positions, against 0.97 on the tuned levels and 0.77
