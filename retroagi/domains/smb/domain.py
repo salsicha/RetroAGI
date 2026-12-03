@@ -133,10 +133,20 @@ class SuperMarioBros:
         return None
 
     def probes(self, state) -> list:
-        """The forward choices tried after a choice to see whether Mario can
-        go on: a long run, landing on each of the PROBE_SURFACES surfaces
+        """The choices tried after a choice to see whether Mario can go on:
+        first a long run, landing on each of the PROBE_SURFACES surfaces
         ahead (the part ahead of him of the one he is on), passing and
-        stomping the nearest enemy ahead."""
+        stomping the nearest enemy ahead, which settle most cases at once;
+        then every candidate the chooser could take there (the menu). Tried
+        with those few alone, the labels "died right after" and "stuck" said
+        too much: of the network's picks so labelled on fresh levels, Mario
+        lived on after 59 of 94 "died right after", with three or more
+        choices that really were safe open, and was 16 pixels or more on
+        three seconds later after 62% of those labelled stuck
+        (docs/generalization.md, 2026-12-03)."""
+        return self._ahead(state) + [c.choice for c in self.space.candidates(state)]
+
+    def _ahead(self, state) -> list:
         body = state.body
         mx = (body[0] + body[2]) / 2
         out = [Choice("run", x=mx + RUN_LONG, keep_speed=True)]

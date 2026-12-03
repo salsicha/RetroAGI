@@ -6,7 +6,10 @@ states and compares its predictions for those choices with what happened:
 the chances (death during the choice or after it, infeasible, finishing the
 task, stuck) by cross-entropy, the amounts (progress, frames, points, at
 the network's SCALES) by a Huber loss on choices the controller could carry
-out.
+out. Half of each batch is drawn by how far off the network last was on
+each choice's chances, each choice weighed by the inverse of its chance of
+being drawn (Focus): the same is learned, with more of the learning where
+the network is wrong.
 
 How the task ends after each choice (the chance it is finished, "reach",
 and the frames lost after it on the way, "lost": docs/requirements.md,
@@ -89,6 +92,8 @@ LEARNING_RATE = 3e-4
 # Steps between refreshes of the copy of the network the ends are
 # bootstrapped from.
 TARGET_EVERY = 500
+# The share of each batch drawn by how far off the network is (Focus).
+FOCUS = 0.5
 DEATH_, INFEASIBLE_, FINISHED_, STUCK_, PROGRESS_, FRAMES_ = range(6)
 REACH, LOST = PREDICTIONS.index("reach"), PREDICTIONS.index("lost")
 
@@ -252,24 +257,88 @@ class Data:
             return torch.where(found, reach, nan), torch.where(found, lost, nan)
 
 
-def loss_of(predicted, target):
+def loss_of(predicted, target, weight=None):
     """Cross-entropy on the chances, a Huber loss on the amounts, both only
     where the choice could be carried out and the target is known (the
-    first four chances: always)."""
+    first four chances: always); each choice counted by its ``weight``
+    (all alike if None)."""
     first, amounts_now = list(CHANCES[:4]), list(AMOUNTS[:3])
-    loss = nn.functional.binary_cross_entropy_with_logits(predicted[:, first], target[:, first])
+    weight = torch.ones(len(target), device=target.device) if weight is None else weight
+
+    def mean(each, rows):  # each choice's loss, its weight its share
+        w = weight[rows]
+        return (each.reshape(len(w), -1).mean(1) * w).sum() / w.sum()
+
+    every = torch.ones(len(target), dtype=torch.bool, device=target.device)
+    loss = mean(nn.functional.binary_cross_entropy_with_logits(predicted[:, first], target[:, first],
+                                                                reduction="none"), every)
     feasible = target[:, INFEASIBLE_] < 0.5
     if feasible.any():
-        loss = loss + nn.functional.smooth_l1_loss(predicted[feasible][:, amounts_now],
-                                                   target[feasible][:, amounts_now])
+        loss = loss + mean(nn.functional.smooth_l1_loss(predicted[feasible][:, amounts_now],
+                                                        target[feasible][:, amounts_now], reduction="none"), feasible)
     for k, chance in ((REACH, True), (LOST, False)):
         if k >= predicted.shape[1]:  # (a network that does not give the end)
             break
         known = feasible & torch.isfinite(target[:, k])
         if known.any():
-            loss = loss + (nn.functional.binary_cross_entropy_with_logits if chance else nn.functional.smooth_l1_loss)(
-                predicted[known, k], target[known, k])
+            each = (nn.functional.binary_cross_entropy_with_logits if chance else nn.functional.smooth_l1_loss)(
+                predicted[known, k], target[known, k], reduction="none")
+            loss = loss + mean(each, known)
     return loss
+
+
+def chances_missed(predicted, target):
+    """How far off each choice's first four chances are (their
+    cross-entropies, summed): how much it has left to teach."""
+    first = list(CHANCES[:4])
+    return nn.functional.binary_cross_entropy_with_logits(
+        predicted[:, first].detach(), target[:, first], reduction="none").sum(1)
+
+
+class Focus:
+    """Which sampled choices a batch is drawn from: a share ``focus`` of it
+    by how far off the network last was on each choice's chances
+    (chances_missed; a choice not yet drawn counts as far off), the rest
+    alike, and each choice's weight in the loss the inverse of its chance
+    of being drawn, so that what is learned is the same as from choices
+    drawn alike, but more of the learning goes where the network is wrong.
+    Of the choices the kept network gave between 5% and 50% of not being
+    carried out, half could not be (docs/generalization.md, 2026-12-03),
+    and every choice of every sampled state is drawn alike otherwise,
+    though most are long since learned. The draw by how far off is from a
+    copy of those amounts refreshed every EVERY steps."""
+
+    EVERY = 50
+
+    def __init__(self, count: int, focus: float, device):
+        self.count, self.focus, self.device = count, focus, device
+        self.missed = torch.ones(count, device=device)
+        self.steps = 0
+        self._refresh()
+
+    def _refresh(self):
+        self.drawn_by = self.missed.clone()
+        self.total = float(self.drawn_by.double().sum())
+        self.cumulative = torch.cumsum(self.drawn_by.double(), 0)
+
+    def draw(self, batch: int):
+        """(rows, their weights in the loss)."""
+        if self.steps % self.EVERY == 0:
+            self._refresh()
+        self.steps += 1
+        focused = int(round(batch * self.focus))
+        alike = torch.randint(0, self.count, (batch - focused,), device=self.device)
+        if focused:
+            at = torch.rand(focused, device=self.device, dtype=torch.float64) * self.total
+            by = torch.searchsorted(self.cumulative, at).clamp_(max=self.count - 1)
+            rows = torch.cat([alike, by])
+        else:
+            rows = alike
+        chance = (1 - self.focus) / self.count + self.focus * self.drawn_by[rows] / self.total
+        return rows, (1.0 / (self.count * chance)).float()
+
+    def learned(self, rows, missed):
+        self.missed[rows] = missed
 
 
 def _auc(score: np.ndarray, label: np.ndarray) -> float:
@@ -323,7 +392,8 @@ def measure(model, data: Data, batch: int = 8192) -> dict:
 
 
 def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = STEPS, batch: int = BATCH,
-          seed: int = 0, config: OutcomeConfig = OutcomeConfig(), half_life: float = 0.0) -> dict:
+          seed: int = 0, config: OutcomeConfig = OutcomeConfig(), half_life: float = 0.0,
+          focus: float = FOCUS) -> dict:
     torch.manual_seed(seed)
     device = select_device("auto")
     spec = domain.space.spec
@@ -335,12 +405,14 @@ def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = 
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, steps)
     Path(output).mkdir(parents=True, exist_ok=True)
     log = []
+    drawn = Focus(len(data), focus, device)
     for step in range(1, steps + 1):
         if step % TARGET_EVERY == 0:
             ahead.load_state_dict(model.state_dict())
-        rows = torch.randint(0, len(data), (batch,), device=device)
+        rows, weight = drawn.draw(batch)
         predicted, target = data.outputs(model, rows, ahead=ahead if model.n > REACH else None)
-        loss = loss_of(predicted, target)
+        loss = loss_of(predicted, target, weight)
+        drawn.learned(rows, chances_missed(predicted, target))
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
@@ -376,13 +448,15 @@ def main(argv=None) -> int:
     parser.add_argument("--heads", type=int, default=defaults.heads, help="attention heads a layer")
     parser.add_argument("--half-life", type=float, default=0.0,
                         help="frames over which what is lost further on counts for half as much (0: in full)")
+    parser.add_argument("--focus", type=float, default=FOCUS,
+                        help="the share of each batch drawn by how far off the network is on it (0: all alike)")
     parser.add_argument("--no-ends", action="store_true",
                         help="do not learn how the task ends (outcomes sampled with --then 0)")
     args = parser.parse_args(argv)
     config = OutcomeConfig(width=args.width, layers=args.layers, heads=args.heads,
                            outputs=FIRST_PREDICTIONS if args.no_ends else 0)
     final = train(registry.chosen(args), args.data, args.fresh, args.output, args.steps, args.batch,
-                  config=config, half_life=args.half_life)
+                  config=config, half_life=args.half_life, focus=args.focus)
     print(json.dumps(final["fresh"], indent=1))
     return 0
 

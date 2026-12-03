@@ -294,3 +294,33 @@ def test_a_choice_s_cell_is_where_pick_reads_it():
         picked = pick(SPEC, out, *(torch.as_tensor(a) for a in (kind, slot, modifier)), owner=torch.zeros(200, dtype=torch.long))
         cells = all_cells(out)[0, cells_of(SPEC, kind, slot, modifier)]
     assert torch.equal(picked, cells)
+
+
+def test_choices_counted_alike_give_the_loss_they_always_gave():
+    torch.manual_seed(0)
+    predicted, target = torch.randn(64, 7), torch.rand(64, 7).round()
+    target[:, 4:] = torch.randn(64, 3)
+    first, amounts = [0, 1, 2, 3], [4, 5, 6]
+    feasible = target[:, 1] < 0.5
+    old = (torch.nn.functional.binary_cross_entropy_with_logits(predicted[:, first], target[:, first])
+           + torch.nn.functional.smooth_l1_loss(predicted[feasible][:, amounts], target[feasible][:, amounts]))
+    assert torch.allclose(loss_of(predicted, target), old)
+    assert torch.allclose(loss_of(predicted, target, torch.full((64,), 3.0)), old)
+
+
+def test_choices_the_network_is_wrong_on_are_drawn_more_and_weighed_less_learning_the_same():
+    from retroagi.framework.training import Focus
+
+    torch.manual_seed(0)
+    drawn = Focus(1000, 0.5, "cpu")
+    drawn.learned(torch.arange(1000), torch.where(torch.arange(1000) < 100, 1.0, 0.01))
+    value = torch.rand(1000)
+    counts, weighted, weights = torch.zeros(1000), 0.0, 0.0
+    for _ in range(400):
+        rows, w = drawn.draw(512)
+        counts += torch.bincount(rows, minlength=1000)
+        weighted, weights = weighted + float((value[rows] * w).sum()), weights + float(w.sum())
+    # The tenth it is wrong on is drawn far more often than its share...
+    assert counts[:100].sum() / counts.sum() > 0.4
+    # ...and the weights put the learning back as if all were drawn alike.
+    assert abs(weighted / weights - float(value.mean())) < 0.01

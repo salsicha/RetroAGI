@@ -247,3 +247,34 @@ def test_the_play_goes_on_for_the_choices_asked_and_stops_at_a_decision():
     assert frames > 0 and progress == world.progress - start > 0
     assert source.read(world).decidable
     assert isinstance(taken, Choice)  # (the choice the chooser takes where the play stopped)
+
+
+def test_what_follows_a_choice_is_tried_with_every_candidate_mario_could_take_there():
+    # The labels "died right after" and "stuck" try the whole menu from
+    # where a choice leaves Mario, after the few that settle most cases.
+    world = scene([[0, FLOOR, 1024, 32], [160, FLOOR - 32, 32, 64]], enemies=[230])
+    state = SimSource().read(world)
+    probes = DOMAIN.probes(state)
+    for c in DOMAIN.space.candidates(state):
+        assert c.choice in probes
+    assert probes[0].verb == "run"  # the long run first
+
+
+def test_what_follows_choices_leaving_the_world_alike_is_found_once_and_is_the_same():
+    world = DOMAIN.practice(7)
+    world.reset()
+    source = SimSource()
+    for _ in range(30):
+        world.step(0)
+    saved, state = world.snapshot(), source.read(world)
+    options = DOMAIN.space.candidates(state)
+    plain, kept, rest = [], [], {}
+    for c in options:
+        plain.append(outcome(world, source, DOMAIN, c.choice))
+        after_plain = world.snapshot()
+        world.restore(saved)
+        kept.append(outcome(world, source, DOMAIN, c.choice, rest=rest))
+        assert world.snapshot() == after_plain  # left where it would be
+        world.restore(saved)
+    assert len(rest) < len(options) / 2  # many leave the world alike
+    assert kept == plain

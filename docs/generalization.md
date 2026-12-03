@@ -2346,6 +2346,52 @@ prediction real 196 (200).
   with it left out of the chance of death (stuck still holds it) 195
   finish against 196.
 
+### Two labels decided with the whole menu, and the learning sent where the network is wrong (2026-12-03)
+
+Two changes for the network learned next, both from what is above.
+
+**What follows a choice is tried with every candidate Mario could take
+there.** Whether a choice "dies right after" (Mario dies standing where it
+left him, and nothing he could do there saves him) and whether it leaves
+him "stuck" (nothing he could do there is safe and gets him 16 pixels on)
+were decided by trying a handful of moves from where it left him: a long
+run, a landing on each of the next three surfaces, a pass and a stomp of
+the nearest enemy, a brake back. They are now decided by those first,
+which settle most cases at once, then by every candidate the chooser could
+take there. On 61 of the fresh plays above, replayed with each candidate's
+outcome labelled both ways (the plays are the same; only the labels
+differ):
+
+| | The handful | The whole menu |
+|---|---|---|
+| Candidates labelled "dies right after" | 0.99% | 0.46% |
+| Picks so labelled: Mario died within 2 seconds | 12 of 25 | 11 of 11 |
+| Candidates labelled stuck, Mario alive | 15.0% | 8.6% |
+| Picks so labelled: 16 pixels or more on 3 seconds later | 93% (median 262) | 80% (median 120) |
+
+"Stuck" is about the next choice alone: where Mario must wait before a
+jump gets him on, the choice that left him there is stuck, though two
+choices later he is past.
+
+Trying the whole menu costs nothing more: what follows two candidates that
+leave the world exactly alike (refused before it moved, as more than half
+are, or a run stopped at the same wall) is found once, by a key of the
+whole saved world and the controller that would go on from it. The two
+slowest levels of a sampling test (the same states and candidates as
+before) take 270 and 457 seconds against 500 and 880 with the handful.
+
+**Half of each training batch is drawn by how far off the network is.**
+Every candidate of every sampled state was drawn alike, though most are
+long since learned. Now half of each batch is drawn by how far off the
+network last was on each choice's chances (death, carried out, finished,
+stuck), and each choice is weighed by the inverse of its chance of being
+drawn, so that what is learned is the same, with more of the learning
+where the network is wrong (as on the candidates it gave 5% to 50% of not
+being carried out, half of which could not be). Trained 4,000 steps on the
+kept network's data, it takes the same time (655 seconds against 656) and
+ranks deaths a little better on fresh levels (0.920 against 0.912), the
+rest within 0.006.
+
 ## Tried and not kept, 2026-11-11
 
 Measured with exact positions, against 0.97 on the tuned levels and 0.77

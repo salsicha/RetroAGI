@@ -96,13 +96,18 @@ END = OUTCOME_FIELDS.index("end")
 UNRECORDED = -2
 
 
-def outcome(world, source, domain, choice, probe: bool = True, controller=None) -> tuple:
+def outcome(world, source, domain, choice, probe: bool = True, controller=None, rest: Optional[dict] = None) -> tuple:
     """``choice`` played by ``controller`` (a new one of the domain's if not
     given: one that has learned nothing) from the practice world's present
     state, then WINDOW frames settled: the OUTCOME_FIELDS (stuck only when
     ``probe``; a death counts as stuck). The world is left where the play
     ended: with ``probe``, and the agent alive and not done, settled where
-    the choice left it (the next decision's state)."""
+    the choice left it (the next decision's state). ``rest``: a dict kept
+    across the candidates of one decision, so that what follows choices
+    that leave the world exactly alike (refused before it moved, as more
+    than half the candidates are, or a run stopped at the same wall) is
+    found once for them all, by the saved world and the controller that
+    would go on from it (_alike): the result is the same."""
     ends = domain.ends
     state = source.read(world)
     start, points = world.progress, world.score
@@ -144,6 +149,12 @@ def outcome(world, source, domain, choice, probe: bool = True, controller=None) 
             died, finished = step.died, step.finished
             end = "died" if died else "finished" if finished else end
     ended = world.snapshot() if probe else None  # where the probes start, the agent's speed kept
+    key = _alike(ended, controller) if probe and rest is not None and not (died or finished) else None
+    if key in (rest or {}):
+        died_after, finished, stuck, scored = rest[key]
+        return (0.0, float(died_after), float(frames), float(progress), float(world.score + scored - points),
+                float(finished), float(stuck), float(ends.index(end)), float(falling))
+    at_end = world.score
     died_after = False
     if not (died or finished):
         settled = 0
@@ -178,8 +189,19 @@ def outcome(world, source, domain, choice, probe: bool = True, controller=None) 
                 break
         if died_after and saved:
             died_after = False
+    if key is not None:
+        rest[key] = (died_after, finished, stuck, world.score - at_end)
     return (float(died), float(died_after), float(frames), float(progress), float(world.score - points),
             float(finished), float(stuck), float(ends.index(end)), float(falling))
+
+
+def _alike(saved, controller) -> bytes:
+    """A key that two saved worlds and controllers share only when every
+    bit of them is the same (what follows them is then the same)."""
+    import hashlib
+    import pickle
+
+    return hashlib.blake2b(pickle.dumps((saved, controller.another()), protocol=5), digest_size=16).digest()
 
 
 class _Stop(Exception):
@@ -233,8 +255,9 @@ class Sampler:
         index = len(self.tokens[0])
         for kept, token in zip(self.tokens, tokens):
             kept.append(token)
+        rest = {}  # what follows a choice refused where the agent stands, found once
         for c in options:
-            r = outcome(world, self.source, domain, c.choice, controller=self.agent.controller.another())
+            r = outcome(world, self.source, domain, c.choice, controller=self.agent.controller.another(), rest=rest)
             then, left = (0.0,) * 5, -1
             if self.then_choices and not (r[0] or r[1] or r[5] or r[2] == 0
                                           or domain.ends[int(r[END])] == "infeasible"):
