@@ -2105,6 +2105,51 @@ difference. One thing holds this search back: the network learned with
 these settings, so its predictions are of what they lead to, and any
 other value is judged by a network that did not learn it.
 
+## Played by each choice's real outcome (2026-12-02)
+
+What holds the agent at some 84% of fresh Block SMB levels: what the
+outcome network predicts, the choices it may pick from, or picking one
+choice at a time with no look ahead? Block SMB can save its state and go
+back, so the agent was played with nothing predicted: at each decision
+every candidate is played out from the saved state, as sampling does, and
+the chooser's priorities pick by what each really led to (death in it or
+right after, not carried out, stuck, progress, frames, points). The
+choices, the priorities and the controller are unchanged: it is the agent
+with a perfect outcome network.
+
+| The first 200 of the 800 plays (seeds 100000 to 100099) | Finished | Died | Out of time |
+|---|---|---|---|
+| By each choice's real outcome | 200 | 0 | 0 |
+| The kept network | 164 | 33 | 3 |
+
+It is faster as well: where both finish, a speed run takes 1,494 frames
+against 1,686 (and gathers fewer points in a points run, 23 against 44).
+So the candidates, the priorities, the controller and one choice at a
+time are enough to pass these levels: what is lacking is in the network's
+predictions. Neither a wider menu of choices nor looking further ahead is
+needed to live through them.
+
+The network's 36 lost plays were played again with each candidate's real
+outcome beside its prediction (200,958 candidates at their decisions,
+54,601 that could be carried out, 3.9% of those deadly):
+
+- **At the last decision of the 33 deaths**, in 15 the network picked a
+  deadly choice it gave less than the 5% that counts as safe (a choice
+  that really was safe was open in 11 of them); in 18 nothing open was
+  safe any more and the network knew it: the mistake was made before.
+- **The deadly choices it calls safe are mostly given a small chance, not
+  none**: of those 15, 8 were given 2% to 5%. In these plays the
+  candidates given under 1% are deadly 1.3% of the time, those given 1%
+  to 5%, 9%: among choices the priorities treat alike, as safe, some are
+  seven times as deadly as others.
+- **It misses deadly landings and passes most**: of the deadly ones, 71%
+  of landings and 69% of passes are given under 5%, against 30% of runs
+  and 7% of waits.
+
+(Which earlier choice doomed the 18 is not told by the outcomes alone:
+"deadly" there includes dead soon after if nothing is done, and Mario
+often lived on for many choices after one so marked.)
+
 ## Tried and not kept, 2026-11-11
 
 Measured with exact positions, against 0.97 on the tuned levels and 0.77

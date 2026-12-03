@@ -206,6 +206,35 @@ What this rules out:
 - Then World 1-1 passed reliably: every retraining from nothing passing
   it, not some of them.
 
+> "ok, make it the plan: fix the outcome network's predictions first, then
+> measure the screen-against-exact gap on whole levels, then let that gap
+> decide how soon the learned motion part and the hypothesis tracker come,
+> then eventually build your small separate network after the vision
+> network if it still makes sense to" (2026-12-02)
+
+- **The outcome network's predictions come first.** Played with every
+  candidate's real outcome in place of the network's guess, the same
+  priorities, choices and controller pass the fresh Block SMB levels the
+  network dies in ([generalization.md](generalization.md)): what holds the
+  agent back there is what the network predicts, not what it may choose
+  from. This comes before the rest of the hand-written parts (the care
+  sets and the variants of each choice, widened and learned with).
+- **Then what seeing costs is measured on whole real levels**: the kept
+  network's whole plays from the screen against the same with exact
+  positions (scoring only: section 3).
+- **That gap decides how soon seeing's tracking is replaced**: the
+  hand-written tracking of things seen (the last of the hand-written parts
+  above) by a learned motion part and a tracker that keeps the states the
+  screen allows, as Pong's does (`domains/pong/seeing.py`).
+- **The learned motion part, if it still makes sense then**, is a small
+  network of its own after the vision network, not a part of it: it reads
+  the boxes the vision network gave over the last second or so and the
+  buttons pressed, and gives Mario's speed and whether he stands, each
+  thing's speed, the camera's scroll, and how sure it is of each. It
+  learns from the real game's frames, the speeds from the game's memory
+  (seeing may: section 3), and has its own test: its speeds against the
+  memory's on levels it did not learn from.
+
 ## Where the code stands against this (2026-12-02)
 
 | Requirement | Where it stands |
