@@ -1975,8 +1975,21 @@ of the level is left: nothing it sees says how far Mario is into it
 (every position it is given is measured from Mario), so the guess nine
 choices on is about the guess here (correlation 0.78, the same mean). Each
 refresh of the judging copy therefore adds the stretch's average frames
-lost, some 86 frames, and nothing stops it: there is no guess at which a
-stretch's cost and the guess after it add up to the guess before it. The
+lost, some 86 frames, to every guess the play does not settle. (Written
+here at first: "and nothing stops it". Corrected 2026-12-02, the sampled
+choices counted: something does, far too late. Of the choices the frames
+lost are learned from, 6.6% are settled by the play, the flag reached by
+the choice or the eight after it, and 93.4% lean on the guess after them;
+later frames count in full, so a refresh shrinks an error to 0.93 of
+itself and no further, and the guesses settle only where the settled few
+balance the stretches added: some 93 frames a stretch over 0.066, about
+1,400 frames, and more where no flag is in sight. A whole level is 5 to
+10 such stretches: from its very start no more than some 800 frames are
+really lost. Two more things bend the guess: a death gives a chance of the
+flag, none, but no frames lost, so the frames lost are held by the 2.7% of
+choices that reach the flag alone; and of the choices left at a decision
+56% are left out, the choice taken there being none of the candidates,
+while those the play settles are all kept.) The
 frames are counted against a pace (1.6 pixels a frame) so that the
 average stretch costs nothing, but on these plays Mario makes 1.44 pixels
 a frame, and the choices whose next choice is known are slower still. With
@@ -1987,7 +2000,7 @@ frames), slow enough to look settled in a run of 80 refreshes, which is
 why the first network's guesses were some 800 frames off (above) and not
 thousands.
 
-What would give the guess a settling point: telling the network how far
+What would give the guess a settling point near the truth: telling the network how far
 Mario is into the level (so how much is left can be guessed: the random
 levels' flags are 1,950 to 3,700 pixels from the start); counting later
 frames for a little less the further ahead they are; or counting the
