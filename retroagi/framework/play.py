@@ -1,6 +1,6 @@
 """Play a level of a domain's real world from its start, and say how it
 went. Nothing learns. Play is deterministic: with ``--runs`` each further
-play waits a few frames more before the agent acts (agent.START_WAITS).
+play waits a few frames more before the agent acts (agent.start_wait).
 
     python -m retroagi.framework.play --domain smb --level Level1-1 \\
         [--source memory | vision] [--model OUTCOME.pt] [--runs 4] [--frames 8000] [--output OUT.json]
@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 from . import registry
-from .agent import START_WAITS, Agent, play
+from .agent import Agent, play, start_wait
 from .chooser import network_choosers
 
 
@@ -36,7 +36,7 @@ def main(argv=None) -> int:
             world = domain.real_world(args.level)
             agent = Agent(source, make_chooser, domain.controller, domain.idle)
             agent.reset(seed, mode)
-            result = play(world, agent, args.frames, START_WAITS[seed % len(START_WAITS)])
+            result = play(world, agent, args.frames, start_wait(seed))
             rows.append({"level": args.level, "source": source_name, "mode": mode, "seed": seed, **result,
                          "progress": world.progress, "score": world.score})
             print(f"{args.level} {source_name} {mode} run {seed}: {result['end']} after {result['frames']} frames, "

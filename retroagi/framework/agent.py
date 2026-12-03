@@ -63,6 +63,13 @@ class Agent:
 START_WAITS = (0, 6, 12, 18)
 
 
+def start_wait(seed: int) -> int:
+    """The frames whole play ``seed`` waits before the agent acts:
+    START_WAITS, and past them on in the same steps, so that more plays of
+    a level than START_WAITS has are each a different play."""
+    return START_WAITS[1] * seed
+
+
 def play(world, agent: Agent, frames: int, wait: int = 0) -> dict:
     """``agent`` (already reset) through ``world`` from its start, after
     ``wait`` frames of doing nothing: how it ended ("finished", "passed" for

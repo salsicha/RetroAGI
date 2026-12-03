@@ -109,3 +109,9 @@ def test_one_play_scores_every_obstacle_of_its_start_and_seeds_wait():
     # A later seed waits first: the world has moved on before the agent acts.
     waited = bench.attempts(FakeWorld(speed=2), StillPlayer(), 1, "speed_run", [near])[0]
     assert waited["frames"] == first["frames"] - bench.START_WAITS[1]
+
+
+def test_whole_plays_past_the_four_start_waits_are_each_a_different_play():
+    from retroagi.framework.agent import START_WAITS, start_wait
+    assert [start_wait(seed) for seed in range(len(START_WAITS))] == list(START_WAITS)
+    assert len({start_wait(seed) for seed in range(16)}) == 16
