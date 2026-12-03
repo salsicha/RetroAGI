@@ -2205,6 +2205,106 @@ outcome beside its prediction (200,958 candidates at their decisions,
 "deadly" there includes dead soon after if nothing is done, and Mario
 often lived on for many choices after one so marked.)
 
+### Where each lost play was lost (2026-12-02 to 2026-12-03)
+
+At the last decision of 18 of the 33 deaths nothing safe was open any
+more. Which earlier pick lost them? Each death was played again with the
+network picking up to a decision and each choice's real outcome picking
+from there on, that decision walked back from the last one until the play
+lived: the network's pick at the first decision from which the real
+outcomes save the play is the one that lost it.
+
+- **It is the move being made or just made, not a chain of earlier
+  choices.** In 31 of the 33 the losing pick came 7 to 93 frames before
+  the death (median 40: two thirds of a second), in one 222 frames; one
+  (a Spiny thrown by Lakitu, Mario held within a pixel of the place for
+  104 frames) was lost earlier than was walked back. Counted
+  in decisions it looks further (up to 30 back) only because a choice
+  refused as it starts is answered at once in the same frame.
+- **The losing picks** (of the first 30): 15 landings, 7 passes, 4 runs,
+  2 bumps of a block, 2 waits; of the 24 jumps 19 were the bold variant.
+  The move itself ended in a death in 11 and in a landing in 17, Mario
+  dying right after.
+- **The network had rated them safe, most of them only just**: death under
+  1% in 8, 1% to 5% in 20, over 5% in 2. A choice that really was safe and
+  left a way on was open in 27 of the 30.
+- What killed, over the 33: lava fireballs 5, Spinies 5, Koopas 4, hammers
+  4, Hammer Bros 4, fire bars 3, Bullet Bills 2, Piranha Plants 2, and one
+  each of Lakitu, a pit, Bowser's flame and a Cheep Cheep.
+
+### What the deadly choices it calls safe have in common (2026-12-03)
+
+The kept network then played 200 fresh plays it had not been measured on
+(seeds 140000 to 140099, both ways of playing), every candidate at every
+decision played out from the saved state beside its prediction, with what
+killed and whether that thing was in the state the network read. One level
+(140093) is set aside: Mario goes back and forth there to the time limit.
+Of the other 198 plays 155 finish, 42 die, 1 runs out of time: 409,526
+candidates that could be carried out at 14,474 decisions, 9,126 of them
+picked.
+
+**The same picture as the trace, on other levels.** Walking each of the 42
+deaths back over the picks labelled deadly, the first comes 14 to 128
+frames before the death (median 37). The network gave it under 1% in 13,
+1% to 5% in 24, over 5% in 5. They are 17 landings, 11 runs, 7 passes, 4
+waits and 3 stomps; of the 27 jumps 22 are bold. A safe choice with a way
+on was open in 37, and the network rated one so in 33.
+
+**The network's chance of death is about right; the line lets through
+what kills.** Counting the picks deaths begin with:
+
+| The network gave the pick | Picks | Deaths that begin there | |
+|---|---|---|---|
+| under 1% | 7,588 | 13 | 0.17% |
+| 1% to 5% | 1,454 | 24 | 1.7% |
+| over 5% | 84 | 5 | 6% |
+
+A level takes some 46 picks, 7 of them given 1% to 5%: at 1.7% each those
+7 cost about 12 levels in 100, the 38 given less 7 and the few given more
+2, which is what is lost (42 of 198). A sixth of the picks start more than half of the
+deaths. The chooser treats everything under 5% (or within 2 points of the
+safest) alike and takes the fastest, which is the bold variant: bold
+landings are 1,665 of the picks and labelled deadly 2.4% of the time,
+usual ones 1,067 and 0.6%. A stricter line alone did not help when
+searched ([above](#the-choosers-settings-searched-in-block-smb-2026-12-01-to-2026-12-02)):
+within the 1% to 5% the network does not say which choice is the one in
+sixty that kills.
+
+**What it rates safe most, by what kills** (deaths in the move, share
+given under 5%): hitting Lakitu himself 95% (89% under 1%), a Bullet Bill
+not yet fired 91%, a Cheep Cheep not yet leapt 91%, a Spiny 88%, a lava
+fireball 82%, a hammer in the air 79%; against a Koopa 39%, Bowser 38%, a
+Hammer Bro's body 24%, a pit 14%, a fire bar 14%. By where the killer was
+when the choice was made: in the state the network read, 43% given under
+5%; in the level but not yet in sight, 83%; not yet there (not fired, not
+thrown, not leapt), 75%. Of the 42 deaths' first deadly picks the killer
+was in sight in 15, a pit in 15, out of sight in 9 and not yet there in 3.
+
+**By care**: of jumps at one thing whose variants differ, the bold one is
+deadly in 61% of cases, the usual in 25%, the careful in 6% (by the
+label: in the move or right after), and the network ranks a deadly variant
+above a safe one 85% of the time.
+
+**Two of the labels the network learns from say too much.** "Dies right
+after the move" and "stuck" are decided by trying a handful of moves from
+where the choice leaves Mario (a long run, a landing on each of the next
+surfaces, a pass and a stomp of the nearest enemy, a brake back), not the
+whole menu the agent then picks from:
+
+- Of 94 picks labelled "dies right after", Mario died within two seconds
+  after 35 and lived on after 59: at the next decision three or more
+  choices that really were safe were open in every one of the 59 (five or
+  more in 55). The network gave those 59 3.3% on average. They are most of
+  what makes 1% to 5% look deadlier by the label (4.8%) than it is (1.7%).
+- Of 1,581 picks labelled "stuck" (17% of the picks), Mario was 16 pixels
+  or more further on three seconds later after 62% (102 pixels on, median;
+  273 after picks not so labelled). The network gives "stuck" under a half
+  for about half of the candidates labelled so.
+
+Played by the real outcomes these labels still pass every level, erring
+on the careful side; as what the network learns from they are a haze over
+landings near edges and enemies, just where it has to tell choices apart.
+
 ## Tried and not kept, 2026-11-11
 
 Measured with exact positions, against 0.97 on the tuned levels and 0.77
