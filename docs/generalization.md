@@ -2373,6 +2373,12 @@ differ):
 jump gets him on, the choice that left him there is stuck, though two
 choices later he is past.
 
+The new labels are still a target worth learning: played by each choice's
+real outcome under them, with the priorities and the controller
+unchanged, the first 200 plays all finish, as under the old labels, and
+faster (a speed run takes 1,271 frames, median, against 1,423; a points
+run gathers 25.6 points against 23.1).
+
 Trying the whole menu costs nothing more: what follows two candidates that
 leave the world exactly alike (refused before it moved, as more than half
 are, or a run stopped at the same wall) is found once, by a key of the
