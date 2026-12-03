@@ -163,7 +163,7 @@ def test_ends_are_learned_from_the_choices_played_on_and_bootstrapped_by_the_cho
         tmp_path):
     from retroagi.framework.outcome_network import SCALES, all_cells
     from retroagi.framework.sampling import sample
-    from retroagi.framework.training import LOST, REACH, Data
+    from retroagi.framework.training import LOST, REACH, Data, fields
 
     np.savez(tmp_path / "a.npz", **sample(DOMAIN, 5, "speed_run", kind="pit", explore=0.0))
     data = Data(str(tmp_path), SPEC, DOMAIN.ends, "cpu", DOMAIN.pace)
@@ -196,6 +196,16 @@ def test_ends_are_learned_from_the_choices_played_on_and_bootstrapped_by_the_cho
     assert torch.allclose(aimed[left, REACH], reach_next)
     assert (data.then_lost[left] != 0).all()
     assert torch.allclose(aimed[left, LOST] * SCALES[3], data.then_lost[left] + lost_next, atol=1e-2)
+    # with a half-life, the guess from there counts for half as much for
+    # every so many frames the choices played on took; the chance in full
+    halved = Data(str(tmp_path), SPEC, DOMAIN.ends, "cpu", DOMAIN.pace, half_life=100.0)
+    halved.next_taken = data.next_taken
+    _, less = halved.outputs(model, rows, ahead=model)
+    frames = torch.as_tensor(fields(np.load(tmp_path / "a.npz")["outcomes"])["then_frames"])[left]
+    assert (frames > 0).all() and torch.allclose(halved.then_weight[left], 0.5 ** (frames / 100.0))
+    assert torch.allclose(less[left, LOST] * SCALES[3], data.then_lost[left] + 0.5 ** (frames / 100.0) * lost_next,
+                          atol=1e-2)
+    assert torch.equal(less[left, REACH], aimed[left, REACH])
     # where the choice taken is none of the candidates, nothing is bootstrapped
     data.next_taken[states[0]] = -1
     _, unknown = data.outputs(model, rows, ahead=model)

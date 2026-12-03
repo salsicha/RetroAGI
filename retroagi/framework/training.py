@@ -30,6 +30,17 @@ there instead, by the chooser's rule, the best of some thirty uncertain
 guesses is too good and nothing bounds it: the guesses of frames lost ran
 ever more hopeful, by thousands of frames, docs/generalization.md,
 2026-11-29.) Outcomes sampled before such states were kept teach no end.
+With --half-life H, the frames lost further on count for less: what the
+network guesses from the state the choices played on reached is weighed
+by a half for every H frames those choices took (their own frames lost
+count in full). Counted in full (H 0), a guess leans on the guess after it
+for 93% of the choices it is learned from and on a real end for 7%, and
+the network cannot see how far the end is: the guesses settled near 1,900
+frames, twice what a whole level can cost (docs/generalization.md,
+2026-12-02). What lies screens ahead in a level drawn at random is the
+same whatever is chosen now, so it tells the choices apart no better for
+being counted in full.
+
 A network trained with --no-ends gives only the predictions before the
 end's (outcome_network.FIRST_PREDICTIONS), and the chooser picks among its
 choices by the priorities (chooser.py): for outcomes sampled with no
@@ -129,7 +140,8 @@ class Data:
     token group of ``spec``), the choices (state, kind, slot, modifier) and
     their targets."""
 
-    def __init__(self, folder: str, spec: ChoiceSpec, ends: tuple, device, pace: float = 1.0):
+    def __init__(self, folder: str, spec: ChoiceSpec, ends: tuple, device, pace: float = 1.0,
+                 half_life: float = 0.0):
         d = load(folder)  # (one folder, or several: their shards together)
         if d["kinds"] != [kinds_of(spec)]:
             raise ValueError(f"outcomes in {folder} were sampled for other kinds of choice than the domain's "
@@ -143,6 +155,10 @@ class Data:
         self.targets = torch.as_tensor(targets(d["outcomes"], ends, pace), device=device)
         self.pace = pace
         self.then_lost = torch.as_tensor(then_lost(fields(d["outcomes"]), pace), device=device)
+        # What the guess after the choices played on counts for (module notes).
+        frames = fields(d["outcomes"])["then_frames"]
+        self.then_weight = torch.as_tensor(0.5 ** (frames / half_life) if half_life else np.ones_like(frames),
+                                           device=device)
         # The states choices left the agent in, stored small (sampling's
         # module notes): each group's tokens not all zero, their slots, and
         # each state's count of them, from next_start; each state's
@@ -194,7 +210,7 @@ class Data:
         target = target.clone()
         aimed = target[has]
         aimed[:, REACH] = reach
-        aimed[:, LOST] = (self.then_lost[rows][has] + lost) / SCALES[3]
+        aimed[:, LOST] = (self.then_lost[rows][has] + self.then_weight[rows][has] * lost) / SCALES[3]
         target[has] = aimed
         return target
 
@@ -307,11 +323,12 @@ def measure(model, data: Data, batch: int = 8192) -> dict:
 
 
 def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = STEPS, batch: int = BATCH,
-          seed: int = 0, config: OutcomeConfig = OutcomeConfig()) -> dict:
+          seed: int = 0, config: OutcomeConfig = OutcomeConfig(), half_life: float = 0.0) -> dict:
     torch.manual_seed(seed)
     device = select_device("auto")
     spec = domain.space.spec
-    data, fresh = (Data(folder, spec, domain.ends, device, domain.pace) for folder in (data_folder, eval_folder))
+    data, fresh = (Data(folder, spec, domain.ends, device, domain.pace, half_life)
+                   for folder in (data_folder, eval_folder))
     model = OutcomeNetwork(spec, config).to(device)
     ahead = copy.deepcopy(model).eval()
     optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE)
@@ -357,13 +374,15 @@ def main(argv=None) -> int:
     parser.add_argument("--width", type=int, default=defaults.width, help="numbers per token inside the network")
     parser.add_argument("--layers", type=int, default=defaults.layers, help="transformer layers")
     parser.add_argument("--heads", type=int, default=defaults.heads, help="attention heads a layer")
+    parser.add_argument("--half-life", type=float, default=0.0,
+                        help="frames over which what is lost further on counts for half as much (0: in full)")
     parser.add_argument("--no-ends", action="store_true",
                         help="do not learn how the task ends (outcomes sampled with --then 0)")
     args = parser.parse_args(argv)
     config = OutcomeConfig(width=args.width, layers=args.layers, heads=args.heads,
                            outputs=FIRST_PREDICTIONS if args.no_ends else 0)
     final = train(registry.chosen(args), args.data, args.fresh, args.output, args.steps, args.batch,
-                  config=config)
+                  config=config, half_life=args.half_life)
     print(json.dumps(final["fresh"], indent=1))
     return 0
 
