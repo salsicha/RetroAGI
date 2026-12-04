@@ -33,7 +33,7 @@ def snapshot_env_state(env: MarioScenarioEnv) -> dict[str, Any]:
         *tactic_schedule.STATE_FIELDS,
     )
     return {
-        "motion": copy.deepcopy(env.motion),
+        "motion": copy.copy(env.motion),  # (its fields are numbers: a copy is a deep one)
         "mario": mario,
         "support_index": support_index,
         "goal": env.goal.copy() if env.goal is not None else None,
@@ -64,7 +64,7 @@ def snapshot_env_state(env: MarioScenarioEnv) -> dict[str, Any]:
 def restore_env_state(env: MarioScenarioEnv, snapshot: Mapping[str, Any]) -> None:
     """Restore a snapshot produced by :func:`snapshot_env_state`."""
 
-    env.motion = copy.deepcopy(snapshot.get("motion"))
+    env.motion = copy.copy(snapshot.get("motion"))
     env.mario = dict(snapshot["mario"])
     env.platforms = [
         {**{k: v for k, v in plat.items() if k != "rect"}, "rect": plat["rect"].copy()}

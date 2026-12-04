@@ -49,7 +49,7 @@ def passable(scenario: dict, expansions: int = EXPANSIONS) -> dict:
                     break
             if step.finished or world.passed:
                 return {"passable": True, "x": world.progress, "tried": tried}
-            if step.over:
+            if step.over or _falling_to_death(env):
                 continue
             mario, motion = env.mario, env.motion
             # (where the lifts within NEAR of him are is part of the situation:
@@ -68,6 +68,22 @@ def passable(scenario: dict, expansions: int = EXPANSIONS) -> dict:
             furthest = max(furthest, world.progress)
             heapq.heappush(queue, (-int(mario["x"]), int(mario["y"]), -next(order), world.snapshot()))
     return {"passable": False, "x": furthest, "tried": expansions}
+
+
+def _falling_to_death(env) -> bool:
+    """Whether Mario is past saving: in the air and not rising, his feet
+    below the top of every platform and lift there is. Nothing can come
+    under him (Block SMB's lifts never move faster down than he falls, nor
+    sideways under him from below), so he falls off the screen. Falling into
+    the pit between two balance lifts, Mario is further right than on the
+    first lift, so each such situation was tried first, with every button:
+    a crossing (skill scene 5) took 22,561 tries, 14,441 without them, and
+    the eight scenes checked by the tests outran their minute."""
+    mario = env.mario
+    if mario["on_ground"] or env.motion.y_speed < 0:
+        return False
+    feet = mario["y"] + mario["h"]
+    return all(feet > p["rect"].top for p in env.platforms if p["rect"].width > 0)
 
 
 def search_one(job):

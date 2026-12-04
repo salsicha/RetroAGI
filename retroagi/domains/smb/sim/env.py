@@ -1703,6 +1703,15 @@ class MarioScenarioEnv:
             for platform in self.platforms
         )
 
+    def _reward_config_fields(self) -> dict:
+        """The reward configuration's fields (it is frozen, its fields
+        numbers), read once for each configuration: read every frame, they
+        took a sixth of the step."""
+        if getattr(self, "_reward_config_of", None) is not self.reward_config:
+            self._reward_config_of = self.reward_config
+            self._reward_config_read = asdict(self.reward_config)
+        return dict(self._reward_config_read)
+
     def _build_info(
         self,
         reward_terms: dict[str, float] = None,
@@ -1753,7 +1762,7 @@ class MarioScenarioEnv:
             "objective_missed": bool(getattr(self, "_objective_missed", False)),
             "reward_terms": dict(reward_terms),
             "reward_total": reward_total,
-            "reward_config": asdict(self.reward_config),
+            "reward_config": self._reward_config_fields(),
             "death": death,
             "terminated": bool(terminated),
             "truncated": bool(truncated),
