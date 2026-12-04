@@ -2470,16 +2470,75 @@ What this says for the plan:
   Mario is missing from the screen's state at any frame, Piranha Plants
   most often. Memory counts a plant once any of it shows above its pipe;
   vision finds it later. The places of the enemies it does find are good.
-- **Mario's height in the air is the one large error in his own state**
-  and is worth tracing. It moves him against everything else (the
-  relative heights of Mario and an enemy are off by more than 2 pixels in
-  half the frames) and could cost stomps and landings, but it shows up
-  only during jumps.
+- **Mario's height in the air is the one large error in his own state.**
+  It is the screen showing the game a frame late, and correcting it alone
+  does not help (below).
 - **So the tracker that keeps the states the screen allows comes before
   the motion part.** For enemies, it should keep a thing while it is
   partly hidden, such as a plant in its pipe or a thing at the screen's
   edge. It comes after the outcome network, which costs more: three in
   ten whole plays finish even with exact positions.
+
+### Mario's height in the air (2026-12-03 to 2026-12-04)
+
+**The error is the screen's delay of one frame.** Over two plays of 1-1
+(2,756 frames in the air), the bottom of Mario's box as vision reads it
+is where the game's memory had it one frame before, plus 1 pixel lower.
+That holds within a pixel in 99% of those frames; against memory's
+present frame, 63% are more than 2 pixels off. A picture shows the
+sprites and the scroll as they were before the game's last step, as was
+found on 2026-11-19 (above, "what is seen moved on one frame"). In the
+air his height changes by up to 4 pixels a frame, so the delay shows
+there; standing, it is nothing. Across the screen it is hidden while the
+camera follows him, because the scroll vision measures is a frame late
+too.
+
+**Moving his height on one frame alone is no better.** While Mario is in
+the air, his box was moved by his estimated speed up or down and 1 pixel
+up. That brings it within 2 pixels of memory's in 94% of frames in the
+air, against 37%. Played over the same 256 whole plays:
+
+| | From the screen | Height moved on |
+|---|---|---|
+| Plays finished, of 256 | 51 | 48 |
+| Share of each level crossed | 54% | 52% |
+| 1-1, of 32 | 28 | 21 |
+| 6-1, of 32 | 6 | 12 |
+
+27 plays finish only with the height moved on and 30 only without it. A
+small change in seeing moves a play onto another path, so a change must
+win by more than that to show. It is not kept. Mario is now a frame
+ahead of the enemies, which are still seen a frame late; earlier, moving
+both on was worse (2026-11-19).
+
+**The new death traced on 1-1 is a wrong speed, not the height.** Mario
+jumped down from a pipe near x 600 onto a Goomba walking right at half a
+pixel a frame. Vision's tracker kept losing that Goomba and starting it
+again with the speed it gives a walker not yet measured: half a pixel a
+frame toward Mario, the wrong way. Over the 70 frames of the jump it read
+-0.5 in most frames and the true +0.6 in the rest. Read alongside plays
+made from memory, vision's speed across for the enemies it finds is off
+by more than half a pixel a frame (about a Goomba's whole walking speed)
+in many frames:
+
+| | 1-1 | 5-1 | 4-1 |
+|---|---|---|---|
+| All enemies found | 8% | 14% | 13% |
+| Goombas | 6% | 17% | |
+| Green Koopas | 41% | 19% | |
+| Lakitu | | | 12% |
+| Spinies | | | 17% |
+
+That is the tracker's work: a thing's speed kept through its sprite's
+changes and short losses, instead of starting again from a guess. It
+belongs to the tracker of things seen, which comes before a learned
+motion part (above).
+
+**The 32 plays a level are fewer different plays than that.** Plays that
+start 48 frames apart are often the same play: the enemies are back where
+they were. From memory, 130 of the 256 plays are different from each
+other, and from the screen 215. Counts from memory therefore vary more
+than their number suggests.
 
 ## Tried and not kept, 2026-11-11
 
