@@ -2398,6 +2398,89 @@ kept network's data, it takes the same time (655 seconds against 656) and
 ranks deaths a little better on fresh levels (0.920 against 0.912), the
 rest within 0.006.
 
+## What seeing costs on whole real levels (2026-12-03)
+
+Second in the plan of 2026-12-02 (requirements, section 9): the kept
+network's whole plays of the eight scored levels from the screen,
+against the same plays with exact positions from the game's memory, and
+then with one part of the screen's state replaced by memory's. This is
+scoring only, and nothing learns. Each level is played 32 times (both
+modes, each play waiting 0 to 90 frames before acting), four times as
+many as before (`scripts/dev/level_gap.py`, results in
+`artifacts/generalization/gap_20261203`).
+
+| Level | Exact positions | From the screen | Screen, enemies exact | Screen, Mario exact | Screen, Mario's speed and standing exact | Screen, solids exact |
+|---|---|---|---|---|---|---|
+| 1-1 | 32 | 28 | 21 | 24 | 15 | 19 |
+| 5-1 | 17 | 4 | 11 | 9 | 8 | 3 |
+| 2-1 | 0 | 0 | 2 | 3 | 9 | 4 |
+| 3-1 | 0 | 3 | 1 | 1 | 3 | 0 |
+| 4-1 | 17 | 7 | 9 | 14 | 10 | 8 |
+| 6-1 | 0 | 6 | 7 | 0 | 2 | 7 |
+| 7-1 | 8 | 3 | 5 | 6 | 4 | 2 |
+| 8-1 | 2 | 0 | 0 | 0 | 0 | 0 |
+| All, of 256 | 76 | 51 | 56 | 57 | 51 | 43 |
+| Share of each level crossed | 65% | 54% | 60% | 54% | 54% | 51% |
+
+- **Seeing costs about a third of the finishes.** From the screen, 51 of
+  256 plays finish; with exact positions, 76. Of the plays that differ,
+  41 finish with exact positions and not from the screen, and 16 the
+  other way.
+- **Choosing loses more than seeing does.** Even with exact positions
+  the network fails 180 of the 256 plays, and almost always at the same
+  few places: 27 of 32 at 2-1's green Koopa near x 900, 4-1's Spinies
+  near x 2000, 6-1's Spinies near x 1300 and x 2100, 5-1 near x 1900,
+  7-1's Hammer Bros near x 1300. From the screen, deaths are spread over
+  many more places, because a small error moves the play off the path
+  the exact plays take. On 3-1 and 6-1 that sometimes carries a play past
+  the place where every exact play dies.
+- **No single part of seeing made exact closes the gap.**
+  - With the enemies exact, 56 finish and 60% of each level is crossed,
+    more than half of the distance between the screen's 54% and the
+    exact 65%.
+  - Mario exact gives 57, and his speed and standing alone 51. The solids
+    exact give 43.
+  - Mixing parts makes a state no source gives, and that hurts by
+    itself: on 1-1, Mario's speed from memory with his place and the
+    enemies from the screen finishes 15 of 32 against 28. Read the
+    columns as bounds, not exact costs.
+
+How far the screen's state is from memory's, frame by frame, in four
+plays each of 1-1 and 5-1 (played from memory, the screen read alongside;
+in pixels unless said):
+
+| | 1-1 | 5-1 |
+|---|---|---|
+| Mario's place across, off by more than 2 pixels | 0.4% of frames | 0.8% |
+| Mario's speed across, off by more than 1/8 pixel a frame | 11% | 14% |
+| The bottom of Mario's box while he stands, off by more than 2 | 7% | 7% |
+| ... while he is in the air (10% to 90% of frames: 3 above to 5 below) | 63% | 61% |
+| Enemies within 120 pixels of Mario with no box seen within 24 of memory's | 11% | 10% |
+| ... Goombas | 11% | 6% |
+| ... Piranha Plants | (none on 1-1) | 26% |
+| Enemies found: place across off by more than 2 | 7% | 9% |
+| Enemies found: their speed across, 10% to 90% off by | -0.03 to 0.06 | -0.13 to 0.35 |
+
+What this says for the plan:
+
+- **The learned motion part for Mario is not needed now.** His place and
+  speed across are already nearly exact from the screen, and making his
+  speed and standing exact gained no finishes.
+- **Where seeing loses most is the enemies.** About one in ten near
+  Mario is missing from the screen's state at any frame, Piranha Plants
+  most often. Memory counts a plant once any of it shows above its pipe;
+  vision finds it later. The places of the enemies it does find are good.
+- **Mario's height in the air is the one large error in his own state**
+  and is worth tracing. It moves him against everything else (the
+  relative heights of Mario and an enemy are off by more than 2 pixels in
+  half the frames) and could cost stomps and landings, but it shows up
+  only during jumps.
+- **So the tracker that keeps the states the screen allows comes before
+  the motion part.** For enemies, it should keep a thing while it is
+  partly hidden, such as a plant in its pipe or a thing at the screen's
+  edge. It comes after the outcome network, which costs more: three in
+  ten whole plays finish even with exact positions.
+
 ## Tried and not kept, 2026-11-11
 
 Measured with exact positions, against 0.97 on the tuned levels and 0.77
