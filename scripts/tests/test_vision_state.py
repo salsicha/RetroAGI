@@ -56,3 +56,52 @@ def test_a_falling_koopa_whose_drawn_top_jumps_keeps_its_track():
     (after,) = tracks.tracks
     assert after.identity == before.identity
     assert after.moves[-1][1] == 3
+
+
+def _goomba_scene(x):
+    return SimpleNamespace(enemies=[SimpleNamespace(box=(x, 193, x + 16, 209), kind="walker", type=-1)],
+                           moving_platforms=[])
+
+
+def _seen_tracks(tracks):
+    mario = SimpleNamespace(box=(40, 193, 52, 208), on_something=True, support="ground")
+    scene = SimpleNamespace(mario=mario, enemies=[], moving_platforms=[], blocks=[], surfaces=[], uncut_surfaces=[],
+                            gaps=[], coins=[], power_ups=[], pipes=[])
+    feedback = SimpleNamespace(camera_position=0.0, tracks=tracks, feet_velocity=0.0,
+                               motion=NESPlayerMotion(), motion_ready=True)
+    return perceived(feedback, scene).enemies
+
+
+def test_a_walker_seen_a_pixel_back_for_one_frame_keeps_its_speed():
+    """A Goomba walking right, away from Mario, at half a pixel a frame is
+    seen a pixel back for one frame and two on the next (vision's sprites and
+    its scroll a frame apart, 1-1): that is no turn, and it keeps walking
+    right. Taken for one, its samples were emptied and for 7 frames it was
+    taken to walk toward Mario."""
+    from retroagi.domains.smb.perception.tracks import VisualTracks
+
+    tracks = VisualTracks()
+    xs = [100 + t // 2 for t in range(24)]
+    xs += [xs[-1] - 1, xs[-1] + 1] + [xs[-1] + 1 + t // 2 for t in range(1, 12)]
+    for frame, x in enumerate(xs):
+        tracks.observe(_goomba_scene(x), 0)
+        if frame >= 8:
+            (goomba,) = _seen_tracks(tracks)
+            assert 0.3 < goomba.vx < 0.7, (frame, goomba.vx)
+
+
+def test_a_walker_that_turns_walks_back_at_its_speed():
+    """A Goomba walking left toward Mario that turns (at a pipe) is taken to
+    walk right, away from him, at the speed it had, once its moves back add
+    up to 2 pixels, before 8 moves have measured it again (not to walk toward
+    Mario as a walker not yet measured is)."""
+    from retroagi.domains.smb.perception.tracks import VisualTracks
+
+    tracks = VisualTracks()
+    xs = [200 - t // 2 for t in range(24)]
+    xs += [xs[-1] + (t + 1) // 2 for t in range(1, 6)]
+    for x in xs:
+        tracks.observe(_goomba_scene(x), 0)
+    (goomba,) = _seen_tracks(tracks)
+    assert len(tracks.tracks[0].samples) < 8
+    assert 0.3 < goomba.vx < 0.7

@@ -39,8 +39,24 @@ def _shift(old, box, scroll=0.0):
 # over the last ESTIMATE_SAMPLES sightings: boxes move by whole pixels, so a
 # walker at 0.3 pixels a frame moves 0 or 1 between two frames (its last
 # movement continued for 64 frames was 21 pixels off on average, the mean of
-# 16 sightings 3). A reversal starts the mean again.
+# 16 sightings 3). A turn starts the mean again.
 ESTIMATE_SAMPLES = 16
+# A track's velocity is its mean once it has this many samples; before
+# that, after a turn, its velocity before the turn reversed on the turned
+# axis (Track.estimate); a new track's is the state's to guess
+# (perception/state: a walker's walk toward Mario).
+MEASURED = 8
+# A turn is taken only once its moves against the course add up to
+# TURN_PIXELS over at least TURN_MOVES frames; moves against it that the
+# next frames take back are samples like any other, and after
+# TURN_WAIT frames unconfirmed so are they. Vision's sprites and its
+# scroll are a frame apart now and then: a Goomba walking right on 1-1
+# moved -1 pixel and then +2, each such one-frame move was taken for a
+# turn, its 16 samples emptied, and for the next 7 frames it was taken to
+# walk toward Mario, the wrong way (enemy speeds off by more than half a
+# pixel a frame in 8% of Goomba frames and 42% of green Koopa ones, 9 in
+# 10 of them so).
+TURN_PIXELS, TURN_MOVES, TURN_WAIT = 2, 2, 8
 # A track's moves kept for a model identified from what is seen (frames;
 # turns included, unlike the samples the velocity is averaged over): as long
 # as every state source keeps a thing's track (planner.TRACK_FRAMES).
@@ -62,6 +78,12 @@ class Track:
     type: int = -1
     # Its move each frame it has been followed (world pixels), oldest first.
     moves: list = field(default_factory=list)
+    # Moves against its course since it may have turned, not yet a turn
+    # (TURN_PIXELS).
+    pending: list = field(default_factory=list)
+    # After a turn, its velocity before it reversed on the turned axis
+    # (estimate); None before any.
+    course: Optional[tuple] = None
 
     def places(self, x: float, y: float) -> tuple:
         """Where a point of it now at (x, y) was each frame, oldest first
@@ -78,6 +100,40 @@ class Track:
             return None
         vx, vy = tuple(sum(s[k] for s in self.samples) / len(self.samples) for k in (0, 1))
         return vx, vy
+
+    @property
+    def estimate(self):
+        """Its velocity as far as it is known: the mean of its samples once
+        there are MEASURED of them, else after a turn its course, else
+        None."""
+        if len(self.samples) >= MEASURED:
+            return self.velocity
+        return self.course
+
+    def follow(self, move, reckoned=False) -> None:
+        """Takes its move this frame (world pixels) into its samples:
+        against its course, the move waits in ``pending`` until the moves
+        there add up to a turn (TURN_PIXELS), when they become its samples
+        and its course the old velocity reversed on the turned axes, or are
+        taken back or wait TURN_WAIT frames, when they join its samples.
+        ``reckoned``: the scroll was dead-reckoned, a move against the
+        course is not one."""
+        known = self.estimate or self.velocity
+        against = not reckoned and known is not None and any(
+            abs(v) > 0.1 and d * v < 0 for d, v in zip(move, known))
+        if not self.pending and not against:
+            self.samples = (self.samples + [move])[-ESTIMATE_SAMPLES:]
+            return
+        self.pending.append(move)
+        net = [sum(m[k] for m in self.pending) for k in (0, 1)]
+        moving = [k for k in (0, 1) if abs(known[k]) > 0.1]
+        turned = [k for k in moving if net[k] * known[k] < 0 and abs(net[k]) >= TURN_PIXELS]
+        if turned and len(self.pending) >= TURN_MOVES:
+            self.course = tuple(-known[k] if k in turned else known[k] for k in (0, 1))
+            self.samples, self.pending = self.pending[-ESTIMATE_SAMPLES:], []
+        elif all(net[k] * known[k] >= 0 for k in moving) or len(self.pending) >= TURN_WAIT:
+            self.samples = (self.samples + self.pending)[-ESTIMATE_SAMPLES:]
+            self.pending = []
 
 
 @dataclass
@@ -107,7 +163,7 @@ class VisualTracks:
         lost = []
         if scroll is not None:
             for old in self.lost:
-                vx, vy = old.velocity or (0.0, 0.0)
+                vx, vy = old.estimate or old.velocity or (0.0, 0.0)
                 old.box = translated(old.box, vx - scroll, vy)
                 lost.append(old)
         found = set()
@@ -140,16 +196,11 @@ class VisualTracks:
                     updated.append(track)
                     continue
                 used.add(i)
-                velocity = old.velocity
-                reversed_course = not reckoned and velocity is not None and any(
-                    abs(v) > 0.1 and delta * v < 0 for delta, v in zip((dx, dy), velocity)
-                )
-                # Preserve this visual identity across motion and reversals.
+                # Preserve this visual identity across motion and turns.
                 # Flights may hold a reference to this particular walker.
                 track = old
                 track.box = box
-                track.samples = ([] if reversed_course else old.samples) + [(dx, dy)]
-                track.samples = track.samples[-ESTIMATE_SAMPLES:]
+                track.follow((dx, dy), reckoned)
                 track.moves = (old.moves + [(dx, dy)])[-TRACK_FRAMES:]
             elif not matches:
                 track = self._found_again(box, kind, lost, found) or track
@@ -161,7 +212,7 @@ class VisualTracks:
             # Seen last frame but not now: kept where they should be next.
             missing = [t for i, t in enumerate(self.tracks) if i not in used]
             for old in missing:
-                vx, vy = old.velocity or (0.0, 0.0)
+                vx, vy = old.estimate or old.velocity or (0.0, 0.0)
                 old.box = translated(old.box, vx - scroll, vy)
             kept = []
             for old in missing + [t for t in lost if t.identity not in found]:
@@ -182,7 +233,7 @@ class VisualTracks:
         if not near or (len(near) > 1 and near[1][0] - near[0][0] <= 1):
             return None
         old = lost[near[0][1]]
-        vx, vy = old.velocity or (0.0, 0.0)
+        vx, vy = old.estimate or old.velocity or (0.0, 0.0)
         gap = old.missed + 1
         sx, sy = _shift(old.box, box)
         sample = (vx + sx / gap, vy + sy / gap)

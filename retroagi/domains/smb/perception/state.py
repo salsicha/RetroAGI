@@ -20,13 +20,12 @@ from retroagi.domains.smb.planner import (
 )
 
 from .scene_lists import packed_lists
-from .tracks import ESTIMATE_SAMPLES
+from .tracks import ESTIMATE_SAMPLES, MEASURED
 
-# Perceived enemies seen for fewer frames than this are taken to walk as
-# walkers do, WALK pixels a frame toward Mario (a track found again gave a
-# Goomba walking at him +1.2 pixels a frame from 5 whole-pixel moves, and
-# Mario walked off 1-1's third pipe into it).
-MEASURED = 8
+# Perceived enemies whose speed is not yet known (tracks.MEASURED: a track
+# found again gave a Goomba walking at Mario +1.2 pixels a frame from 5
+# whole-pixel moves, and Mario walked off 1-1's third pipe into it) are
+# taken to walk as walkers do, WALK pixels a frame toward Mario.
 WALK = 0.5
 # Mario's body as the game collides it, inside the sprite vision draws: this
 # wide about the drawn box's middle (pixels), its top this far below the
@@ -147,8 +146,8 @@ def perceived(feedback, scene, items: Optional[ItemTracker] = None) -> Optional[
       drawn one (_collision_box, _plant_box), none starting in the
       LEFT_COLUMNS, none smaller than MIN_ENEMY away from the right edge and
       none mostly inside Mario's drawn box (vision read big Mario's top half
-      as an enemy on his head), with their averaged velocities (seen for fewer than
-      MEASURED frames: a walker's WALK pixels a frame toward Mario, anything
+      as an enemy on his head), with their velocities (Track.estimate; not
+      yet known: a walker's WALK pixels a frame toward Mario, anything
       else still: 5-1's piranha plants, never measured as they rise and
       sink, seemed to walk through the air at Mario);
     - the items are ``items``' (an ItemTracker the caller feeds vision's
@@ -191,8 +190,8 @@ def perceived(feedback, scene, items: Optional[ItemTracker] = None) -> Optional[
             recent = t.moves[-ESTIMATE_SAMPLES:]
             vx = sum(dx for dx, _ in recent) / len(recent)
             vy = hopper_speed([dy for _, dy in t.moves])
-        elif len(t.samples) >= MEASURED:
-            vx, vy = t.velocity
+        elif t.estimate is not None:
+            vx, vy = t.estimate
         elif kind in ("walker", "hopper"):
             vx, vy = (-WALK if world[0] > body[0] else WALK), 0.0
         else:

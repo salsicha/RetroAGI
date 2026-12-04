@@ -2540,6 +2540,66 @@ they were. From memory, 130 of the 256 plays are different from each
 other, and from the screen 215. Counts from memory therefore vary more
 than their number suggests.
 
+### Enemy speeds kept through turns that are not (2026-12-04)
+
+**Why the speeds were lost.** Each frame of four plays a level, made from
+memory with vision reading alongside, vision's speed across for each enemy
+it finds was set against the game's own speed for it (its speed byte in
+memory, what Block SMB gives the outcome network), and the enemy's track
+looked at. On 1-1, 437 of the Goombas' 487 frames off by more than half a
+pixel a frame, and all 172 of the green Koopas', came one way: the track
+had just emptied its samples for a turn, and until 8 new moves measured it
+the enemy was taken to walk toward Mario. The turns were not turns. A
+Goomba walking right moves -1 pixel in one frame and +2 in the next,
+because vision's sprites and its scroll are a frame apart now and then;
+each such move emptied 16 samples, and for 7 frames the Goomba walked the
+wrong way, then again.
+
+**The tracker now takes a turn only once it is one.** Moves against a
+track's course wait until they add up to 2 pixels over at least 2 frames,
+when they are its samples; taken back by the next moves, or still unsure
+after 8 frames, they are samples like any other. After a turn, until the
+new course is measured, the track keeps its old speed reversed (walkers
+keep their speed when they turn), not the walk toward Mario that a thing
+never measured is given (`perception/tracks.py`, Track.follow and
+Track.estimate). The same frames, the same plays:
+
+| Frames off by more than half a pixel a frame | Before | Now |
+|---|---|---|
+| 1-1 Goombas, of 6,257 | 487 (7.8%) | 170 (2.7%) |
+| 1-1 green Koopas, of 412 | 172 (42%) | 0 |
+| 5-1 Goombas, of 5,591 | 846 (15%) | 775 (14%) |
+| 5-1 green Koopas, of 2,728 | 813 (30%) | 223 (8%) |
+| 4-1 Spinies, of 3,561 | 399 (11%) | 264 (7%) |
+| 4-1 Lakitu, of 5,797 | 1,602 (28%) | 1,540 (27%) |
+| All, but Lakitu | 13% | 7% |
+
+Lakitu speeds up and slows down all the time, and a mean over 16 frames
+trails him: memory's own reading, made the same way, is off in 1,106 of
+those frames. (The figures of the section above set vision against
+memory's mean speed, not the game's speed byte.)
+
+**What is left on 5-1 is the camera.** In two plays, 340 of the Goombas'
+494 frames still off and 139 of the green Koopas' 153 fall where vision's
+camera drifts from the game's by a quarter of a pixel a frame or more,
+near x 900 to 1000 and 1800 to 1900. At x 947 the ends of floors and
+blocks, the only landmarks vision measures the scroll by, gave a scroll of
+1 pixel where it was 3; past them the floor is bare and the scroll is
+reckoned from Mario's predicted move, which that error had made a pixel a
+frame slow and which nothing then corrects. For 50 frames and more every
+enemy seems a pixel a frame faster to the left. The scroll read from the
+picture's background itself would close it: that is the camera's work,
+not the tracker's.
+
+**Whole plays are as many.** Of the same 256 whole plays from the screen,
+51 finish as before (27 gained, 27 lost), and 56% of each level is crossed
+against 54%. It is kept: the speeds are right far more often and the
+plays are not fewer. The new deaths on 1-1 (24 of 32 finish against 28)
+fall at two places; traced at x 1793, both Goombas' speeds were the
+game's to the end, but in the last frames vision lost the live Goomba
+beside Mario and followed the squashed one 20 pixels behind: a missed
+sighting, still the tracker's to keep.
+
 ## Tried and not kept, 2026-11-11
 
 Measured with exact positions, against 0.97 on the tuned levels and 0.77
