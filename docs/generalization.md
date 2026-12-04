@@ -2417,9 +2417,8 @@ has had, but over all 800 it loses 115 plays the kept network finishes and
 gains 83. It dies more often in a choice it called safe: 87 of its 146
 deaths came in a choice it gave under 5% chance of death, against 59 of
 the kept network's 114. Pits make most of the difference (38 against 15),
-among them 11 lost plays where Mario waits on something that carries him
-down into the pit (a lift, or a ledge that gives way), most of them given
-a few per cent. On the fresh levels it was checked on after its last
+among them 11 lost plays where Mario falls into the pit 21 to 69 frames
+into a wait (not yet traced), 5 of them given under 5%. On the fresh levels it was checked on after its last
 training, it ranks deaths among all choices about as well as the kept
 network did at the same point (0.84 against 0.86, on the new labels and
 the old: not the same question), less well among passes of an enemy (0.72
