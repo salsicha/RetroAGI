@@ -2398,6 +2398,33 @@ kept network's data, it takes the same time (655 seconds against 656) and
 ranks deaths a little better on fresh levels (0.920 against 0.912), the
 rest within 0.006.
 
+### Learned again with them (2026-12-03 to 2026-12-04)
+
+The network learned again from nothing with both changes
+(`scripts/learn_in_block_smb.sh labels_20261203`, three rounds, 25.8
+hours). None of its rounds is kept. The kept network was played again on
+the same 800 plays with the same code, and still finishes 675:
+
+| Round | Exam: fresh levels finished (of 200) | Fresh Block SMB plays finished (of 800) | Gained, lost against the kept | ... died in a pit | ... by Koopas | ... by lava fireballs |
+|---|---|---|---|---|---|---|
+| The kept network (2026-11-18) | 164 | 675 | | 15 | 8 | 14 |
+| 1 | 157 | 609 | 71, 137 | 45 | 28 | 15 |
+| 2 | 155 | 630 | 74, 119 | 44 | 21 | 11 |
+| 3 | 170 | 643 | 83, 115 | 38 | 17 | 17 |
+
+The third round's exam (the first 200 of the 800) is the best any network
+has had, but over all 800 it loses 115 plays the kept network finishes and
+gains 83. It dies more often in a choice it called safe: 87 of its 146
+deaths came in a choice it gave under 5% chance of death, against 59 of
+the kept network's 114. Pits make most of the difference (38 against 15),
+among them 11 lost plays where Mario waits on something that carries him
+down into the pit (a lift, or a ledge that gives way), most of them given
+a few per cent. On the fresh levels it was checked on after its last
+training, it ranks deaths among all choices about as well as the kept
+network did at the same point (0.84 against 0.86, on the new labels and
+the old: not the same question), less well among passes of an enemy (0.72
+against 0.77) and bumps of a block (0.82 against 0.91).
+
 ## What seeing costs on whole real levels (2026-12-03)
 
 Second in the plan of 2026-12-02 (requirements, section 9): the kept
