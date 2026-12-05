@@ -2434,14 +2434,36 @@ lets go, and he slides over.
 | The wait given 1.6% to 4.1% and deadly; a run back or a jump on survives | 3 |
 | The wait given 30% to 100%; what survives was called deadly (70% to 98%) or not to be carried out (80% to 100%: runs that stop at once for the edge, bumps of a block) | 3 |
 
-In one of the second kind the wait let go with Mario's front a pixel from
-the ledge's end. A run back from the same moment presses on against him,
-turns him round, and lives. The rule for picking also favours the
+In one of the second kind Mario dropped down a step during the wait.
+The wait braked on the ground only, so he flew 13 frames at full speed
+and landed too fast to stop before the pit. A run back from the same
+moment presses against him in the air as well, and lives. The rule for
+picking also favours the
 wait: the slide toward the edge counts as progress, so among the choices
 called safe the wait that slides furthest brings the most progress a
 frame. The kept network dies in a pit in a wait 6 times in the 800 plays,
 round 3 11 times. Its pit deaths in runs (22 against 7) are not yet
 traced.
+
+**The wait brakes in the air, and holds on at an edge** (2026-12-04).
+A wait now presses against Mario's motion in the air as on the ground,
+while he is faster than 11/16 of a pixel a frame. On the ground, slower
+than that, it holds the button on (the game turns him round) if let go
+he would slide over a pit. The play traced above is now finished. The
+other seven situations still die in the pit. In two, nothing open
+lives: the move before was deadly. In the other five what lives is a jump
+on, a bump of a block, or a run that stops at once for the edge, and the
+network called it deadly or impossible, or called the wait safe. Those
+are the network's mistakes. On the 800 plays:
+
+| | Before | Now |
+|---|---|---|
+| The kept network | 675 | 679 (17 gained, 13 lost) |
+| Round 3 | 643 | 645 |
+| The kept network's pit deaths in a wait | 6 | 8 |
+
+Kept as not worse, and as what a wait should do. It does not reduce
+these deaths.
 
 On the fresh levels it was checked on after its last
 training, it ranks deaths among all choices about as well as the kept

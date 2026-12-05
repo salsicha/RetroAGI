@@ -422,6 +422,19 @@ def test_a_wait_brakes_to_a_stop():
     slow = State(body=STANDING, motion=NESPlayerMotion(x_speed=8, moving=1), grounded=True, solids=[FLOOR],
                  enemies=[])
     assert controller.press(slow) == 0
+    # Slow on a ledge's last pixels, a pit beyond: let go, he would slide
+    # over; the button is held on and the game turns him round.
+    ledge = Solid(0, 208, 112, 240, "ground", ("surfaces", 0))
+    at_edge = State(body=(100.0, 196.0, 110.0, 208.0), motion=NESPlayerMotion(x_speed=8, moving=1), grounded=True,
+                    solids=[ledge], enemies=[])
+    assert controller.press(at_edge) == 3
+    turned = State(body=at_edge.body, motion=NESPlayerMotion(x_speed=-4, moving=-1), grounded=True,
+                   solids=[ledge], enemies=[])
+    assert controller.press(turned) == 0
+    # Off a step in a wait, still fast: braked in the air too.
+    flying = State(body=(100.0, 180.0, 110.0, 192.0), motion=NESPlayerMotion(x_speed=26, moving=1), grounded=False,
+                   solids=[FLOOR], enemies=[])
+    assert controller.press(flying) == 3
 
 
 def test_a_run_at_a_pipe_is_no_pit_but_one_over_a_gap_is():

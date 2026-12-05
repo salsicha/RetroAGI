@@ -229,9 +229,17 @@ def _thrown_clear(state: State, care: "Care", dynamics=RULES) -> bool:
 def _brake(state: State) -> int:
     """Waiting Mario stops where he is: the button against his motion while
     it is BRAKE_SPEED or more (slower, the game turns him round instead),
-    else none. (Released, he slid off a 5-1 pillar into Goombas.)"""
+    else none, in the air as on the ground. (Released, he slid off a 5-1
+    pillar into Goombas. Braking on the ground only, he slid off a step in
+    a wait and flew down to the next at full speed, landing too fast to
+    stop before the pit beyond, where a run back, pressed on in the air,
+    lived: docs/generalization.md, 2026-12-04.) Slower on the ground, but
+    released he would slide over a pit (pit_ahead), the button is held on
+    and he is turned round."""
     speed = state.motion.x_speed
-    if state.grounded and abs(speed) >= BRAKE_SPEED:
+    if not speed:
+        return 0
+    if abs(speed) >= BRAKE_SPEED or (state.grounded and pit_ahead(state, 1 if speed > 0 else -1)):
         return BUTTON[-1 if speed > 0 else 1, False]
     return 0
 
