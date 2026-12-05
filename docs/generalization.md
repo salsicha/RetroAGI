@@ -2532,7 +2532,16 @@ nothing steers him to a landing. Three ways in:
   the air too, while he is faster than 11/16 of a pixel a frame, so he
   leaves slower than foreseen (10/16 against about 14/16) and comes down
   0 to 10 pixels short of the next floor. Both deaths are new since the
-  wait braked in the air.
+  wait braked in the air. Fixed (2026-12-05): the throw is now foreseen
+  braked as the wait brakes it, through the whole wait: until the throw,
+  standing on the springboard, while he is that fast or would slide over
+  a pit released (pit_ahead); thrown, while he is that fast. Dropped onto
+  a springboard at three speeds with the next floor at 18 distances
+  beyond a pit, and the wait played in Block SMB whatever the verdict, it
+  is refused exactly where it kills him (before, at speed 24 a wait was
+  allowed into the pit). On the 800 plays only the two plays change: the
+  kept network finishes 693 (100054 gained, 11 pit deaths), round 3 644
+  (one gained), none lost.
 - Every jump refused on the springboard (round 3, two). The plans tried
   there press nothing or back at most 32 frames after the throw, then
   toward the goal; a landing near needs pressing back most of the flight.

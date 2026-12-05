@@ -206,24 +206,49 @@ def falls_on_run(state: State, direction: int, care: "Care", dynamics=RULES) -> 
     return False
 
 
-def _thrown_clear(state: State, care: "Care", dynamics=RULES) -> bool:
-    """Whether a wait is safe as far as a springboard goes: standing on
-    one, waiting is no wait (it presses him down and throws him up), and the
-    throw, braked until it comes (_brake) and released after, must come down
-    clear of every enemy (along its foreseen path, the care's berth) and of
-    every pit, as a jump's landing must. (Waits on springboards, rated safe,
-    threw Mario into a Bullet Bill, a pit and Lakitu.) True off one."""
+def _thrown_clear(state: State, care: "Care", frames: int, dynamics=RULES) -> bool:
+    """Whether a wait of ``frames`` frames is safe as far as a springboard
+    goes: standing on one, waiting is no wait (it presses him down and
+    throws him up), and the throw, braked as the wait brakes (_braked)
+    and released after, must come down clear of every enemy (along
+    its foreseen path, the care's berth) and of every pit, as a jump's
+    landing must. (Waits on springboards, rated safe, threw Mario into a
+    Bullet Bill, a pit and Lakitu. Foreseen braked only until the throw,
+    a wait braking on in the air left him slower than foreseen, short of
+    the next floor: docs/generalization.md, 2026-12-04.) True off one."""
     spring = standing_spring(state.body, state.solids)
     if spring is None:
         return True
     speed = state.motion.x_speed
-    brake = (-1 if speed > 0 else 1) if abs(speed) >= BRAKE_SPEED else 0
+    brake = -1 if speed > 0 else (1 if speed < 0 else 0)
     squash = spring.spring if spring.spring is not None and spring.spring >= 0 else -1
+    steer = _braked(state, brake, frames, SPRING_THROW - squash)
     enemies = [copy(e) for e in state.enemies]
     dynamics.paths(enemies, state.solids, SPRING_HORIZON + care.clear + 1)
     outcome = rollout(state.motion, state.body, 0, 0, 0, state.solids, enemies, horizon=SPRING_HORIZON,
-                      steer=SPRING_THROW - squash, steer_direction=brake, berth=care.berth, safe_after=care.clear)
+                      steer=steer, steer_direction=brake, berth=care.berth, safe_after=care.clear)
     return outcome.end not in ("hit", "fell")
+
+
+def _braked(state: State, brake: int, frames: int, throw_in: int) -> int:
+    """The frames, of the first ``frames``, a wait (_brake) presses
+    ``brake`` from ``state`` on a springboard that throws Mario in
+    ``throw_in`` frames: until the throw, standing, while he is BRAKE_SPEED
+    or faster or released would slide over a pit (pit_ahead); thrown, while
+    he is BRAKE_SPEED or faster. Pressed down on one and thrown, his speed
+    changes as in the air; once let go it stays, so the presses are the
+    first frames only."""
+    if not brake:
+        return 0
+    m = copy(state.motion)
+    for k in range(frames):
+        speed = m.x_speed
+        if speed * brake >= 0:
+            return k  # (stopped)
+        if abs(speed) < BRAKE_SPEED and not (k < throw_in and pit_ahead(replace(state, motion=m), -brake)):
+            return k
+        m.advance(direction=brake, jump=False, grounded=False, y=0)
+    return frames
 
 
 def _brake(state: State) -> int:
@@ -374,7 +399,7 @@ class Controller:
         self.touched = False  # and seen on something since
         if choice.verb == "jump":
             self._plan(state)
-        elif choice.verb == "wait" and state.grounded and not _thrown_clear(state, choice.care, self.dynamics):
+        elif choice.verb == "wait" and state.grounded and not _thrown_clear(state, choice.care, choice.frames, self.dynamics):
             self.event = "infeasible"
 
     def _plan(self, state: State, latest_takeoff: int = HORIZON) -> None:

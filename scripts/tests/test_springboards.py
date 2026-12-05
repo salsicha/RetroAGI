@@ -202,3 +202,39 @@ def test_a_wait_on_a_springboard_whose_throw_meets_an_enemy_is_refused():
                 died = step.died
                 break
         assert died == bill  # (Block SMB's throw: into the Bill, or clear)
+
+
+def test_a_wait_on_a_springboard_is_foreseen_braked_as_it_brakes():
+    # The wait brakes in the air too, while Mario is fast enough, until it
+    # ends; foreseen braked only until the throw, he left slower than
+    # foreseen and came down short of the next floor (docs/generalization.md,
+    # 2026-12-04). Dropped onto a springboard at several speeds, a pit
+    # beyond it, the next floor at several distances, the wait played by
+    # the controller in Block SMB whatever the verdict: it is refused
+    # exactly where it kills him.
+    from retroagi.domains.smb.controller import Choice, Controller
+    verdicts = set()
+    for speed in (16, 24, 32):
+        for start in range(236, 340, 6):
+            level = scene(wall=False)
+            level["platforms"][0] = [0, FLOOR, 216, 32]
+            level["platforms"].append([start, FLOOR, 800 - start, 32])
+            level["platform_kinds"].append("ground")
+            world = SimWorld(level)
+            world.reset()
+            dropped_on(world)
+            world.env.motion.x_speed = speed  # (landed on it at that speed)
+            source = SimSource()
+            controller = Controller()
+            controller.start(Choice("wait", frames=24), source.read(world))
+            refused = controller.event == "infeasible"
+            controller.event = None  # (played all the same)
+            died = False
+            for _ in range(240):
+                step = world.step(controller.press(source.read(world)))
+                if step.over:
+                    died = step.died
+                    break
+            assert refused == died, (speed, start)
+            verdicts.add(refused)
+    assert verdicts == {True, False}
