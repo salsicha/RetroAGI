@@ -2418,7 +2418,32 @@ gains 83. It dies more often in a choice it called safe: 87 of its 146
 deaths came in a choice it gave under 5% chance of death, against 59 of
 the kept network's 114. Pits make most of the difference (38 against 15),
 among them 11 lost plays where Mario falls into the pit 21 to 69 frames
-into a wait (not yet traced), 5 of them given under 5%. On the fresh levels it was checked on after its last
+into a wait, 5 of them given under 5%. **The deaths in a wait, traced.** The 11 are 8 situations (three
+levels die alike in both modes). At each, every candidate was played out
+from the saved world beside what the network gave it. In all 8 the move
+before (a bold landing in 5, a bold pass, a careful run that dropped down
+a step, a landing refused at once) left Mario running at 1.4 to 2.5
+pixels a frame on the last few pixels of a ledge, with a pit beyond. The
+wait brakes, pressing against his motion, but only while he is faster
+than 11/16 of a pixel a frame (slower, the game turns him round); then it
+lets go, and he slides over.
+
+| At the wait | Situations |
+|---|---|
+| Nothing open survives: the move before was deadly (given 0.000 and 0.025) | 2 |
+| The wait given 1.6% to 4.1% and deadly; a run back or a jump on survives | 3 |
+| The wait given 30% to 100%; what survives was called deadly (70% to 98%) or not to be carried out (80% to 100%: runs that stop at once for the edge, bumps of a block) | 3 |
+
+In one of the second kind the wait let go with Mario's front a pixel from
+the ledge's end. A run back from the same moment presses on against him,
+turns him round, and lives. The rule for picking also favours the
+wait: the slide toward the edge counts as progress, so among the choices
+called safe the wait that slides furthest brings the most progress a
+frame. The kept network dies in a pit in a wait 6 times in the 800 plays,
+round 3 11 times. Its pit deaths in runs (22 against 7) are not yet
+traced.
+
+On the fresh levels it was checked on after its last
 training, it ranks deaths among all choices about as well as the kept
 network did at the same point (0.84 against 0.86, on the new labels and
 the old: not the same question), less well among passes of an enemy (0.72
