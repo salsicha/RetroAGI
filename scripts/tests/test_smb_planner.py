@@ -625,6 +625,48 @@ def test_a_run_s_edge_follows_his_fall_to_a_lower_platform_and_his_slide_off_it(
     assert safe  # (a wide one below still holds him)
 
 
+def test_a_run_s_edge_follows_his_fall_to_the_floor_under_a_ledge():
+    # Running on a row of bricks over a floor that ends a little beyond
+    # them, the floor under him was taken for one he ran on: off the bricks
+    # at full speed he flew past its end into the pit. A floor down below
+    # the screen holds no one (a run went for a lift down there). Checked
+    # against Block SMB released at each speed and place: every release
+    # that kills him is a pit to the run, and a floor wide enough still
+    # holds him.
+    from retroagi.domains.smb.sim.world import SimSource, SimWorld
+
+    def released(x, speed, platforms):
+        world = SimWorld({"world_width": 800, "scroll_x": 115, "mario": [float(x), 68.0], "frame_budget": 3000,
+                          "platforms": platforms, "platform_kinds": ["ground"] * len(platforms), "enemies": [],
+                          "task": {"family": "game_level"}})
+        world.reset()
+        world.env.motion.x_speed, world.env.motion.moving, world.env.motion.facing = speed, 1, 1
+        verdict = pit_ahead(SimSource().read(world), 1)
+        for _ in range(200):
+            step = world.step(0)
+            if step.over:
+                return verdict, step.died
+        return verdict, False
+
+    safe = caught = 0
+    for under in ([[0, 144, 136, 16]], [[0, 144, 168, 16]], [[0, 144, 400, 16]], [[120, 256, 64, 16]]):
+        for speed in (16, 32, 40):
+            for x in (76, 92, 104):
+                pit, died = released(x, speed, [[0, 80, 120, 16], *under, [400, 208, 400, 32]])
+                assert pit or not died, (under, speed, x)
+                safe += not pit
+                caught += died
+    assert safe and caught  # (a wide one below still holds him; short ones killed him)
+    # Stopping across a narrow gap on a short level one, its end within the
+    # margin kept from an edge, a lower floor beyond further still: a pit,
+    # as with nothing beyond.
+    fast = NESPlayerMotion(x_speed=40, moving=1)
+    near = State(body=(140.0, 196.0, 150.0, 208.0), motion=fast, grounded=True, enemies=[],
+                 solids=[Solid(0, 208, 160, 240, "ground", ("surfaces", 0)), Solid(174, 208, 210, 216, "moving", ("platforms", 1)),
+                         Solid(260, 224, 600, 240, "ground", ("surfaces", 1))])
+    assert pit_ahead(near, 1)
+
+
 def test_a_run_s_edge_counts_this_frame_s_press():
     # Just turned back by a run ended at an edge, Mario skids (facing back,
     # moving on: his braking doubled) and would stop short; the next run

@@ -47,7 +47,7 @@ from .planner import (
     rollout,
     standing_spring,
 )
-from .planner import SPRING_HORIZON
+from .planner import SCREEN_BOTTOM, SPRING_HORIZON
 from .physics import SPRING_THROW
 
 # Frames of a planned jump after which the chooser decides again even if
@@ -246,57 +246,61 @@ def _brake(state: State) -> int:
 
 def pit_ahead(state: State, direction: int) -> bool:
     """Whether Mario, released now, would slide (EDGE_KEEP more) over a pit:
-    on the way his front goes, a stretch with no solid reaching down to his
-    feet (the floor, a lower one, or a pipe or step: a wall stops him; taken
-    for a pit, every run at 1-1's first pipe stopped short of it) that he
-    would fall into: as wide as he is or wider, and not a gap of GAP_CROSS
-    with its far side at most a step above his feet. (Asked only where he
-    would stop, a run went on at a step up beyond a one-tile gap, taking the
-    step for a wall that stops him; he fell into the gap against it.) A
-    lower one beyond its gap holds him only if, carried on at his speed as
-    he falls, he comes down over it."""
-    x0, _, x1, feet = state.body
+    on the way his front goes, a stretch with no solid at his feet or above
+    them (the floor, or a pipe or step: a wall stops him; taken for a pit,
+    every run at 1-1's first pipe stopped short of it) that he would fall
+    into: as wide as he is or wider, and not a gap of GAP_CROSS with its far
+    side at most a step above his feet. (Asked only where he would stop, a
+    run went on at a step up beyond a one-tile gap, taking the step for a
+    wall that stops him; he fell into the gap against it.) Off an edge, a
+    lower solid, beyond its gap or under him already, holds him only if,
+    carried on at his speed as he falls, he comes down over it, with his
+    top still above the screen's bottom. (At full speed off a ledge he flew
+    past a short platform below into the pit; off a row of bricks, past the
+    end of the floor under them; a run went for a lift down below the
+    screen: docs/generalization.md, 2026-12-04.)"""
+    x0, top, x1, feet = state.body
+    width, height = x1 - x0, feet - top
     start = x1 if direction > 0 else x0
     end = (start + direction * (stopping_distance(state.motion, direction) + EDGE_KEEP)) * direction
     spans = [(min(s.x0 * direction, s.x1 * direction), max(s.x0 * direction, s.x1 * direction), s.top)
              for s in state.solids if s.bottom >= feet - STAND_SLACK and s.kind != "edge"]
     at = start * direction  # (along the run: how far it is known to hold him)
     while True:
-        on = [a1 for a0, a1, _ in spans if a0 <= at < a1]
-        while on:  # (on along what holds him, one solid to the next)
+        on = [a1 for a0, a1, t in spans if a0 <= at < a1 and t <= feet + STAND_SLACK]
+        while on:  # (on along what holds him at his level, one solid to the next)
             at = max(on)
-            on = [a1 for a0, a1, _ in spans if a0 <= at < a1]
+            on = [a1 for a0, a1, t in spans if a0 <= at < a1 and t <= feet + STAND_SLACK]
         if at >= end:
             return False
-        beyond = [(a0, top) for a0, _, top in spans if a0 > at]
-        if not beyond:
-            return True
-        far, top = min(beyond)
-        if far > end:
-            return True  # (where he would stop, nothing under him)
-        gap = far - at
-        if top > feet + STAND_SLACK:
-            # A lower one: he slides off and falls to it, carried on at his
-            # speed; caught only if he comes down over it (at full speed off
-            # a ledge he flew past a short platform below into the pit).
-            fall = _carried(state.motion, direction, at + (x1 - x0) - start, top - feet)
+        level = [(a0, t) for a0, _, t in spans if a0 > at and t <= feet + STAND_SLACK]
+        if level:
+            far, t = min(level)
+            gap = far - at
+            if far <= end and not (gap >= width and (gap > GAP_CROSS or t < feet - WALL_DEPTH)):
+                at = far  # (across the gap, or stopped by a wall beyond it)
+                continue
+        # Off the edge: down on the highest lower solid he comes down over.
+        lower = sorted((t, a0, a1) for a0, a1, t in spans
+                       if a1 > at and feet + STAND_SLACK < t <= SCREEN_BOTTOM + height)
+        for t, a0, a1 in lower:
+            if a0 > max(at, end):
+                continue  # (beyond a gap, past where he would stop: as with nothing there)
+            fall = _carried(state.motion, direction, at + width - start, t - feet)
             if fall is None:
                 return False  # (he stops before he is off)
             carried, landed = fall
             back = at + carried
-            lower = [a1 for a0, a1, t in spans if t == top and a0 == far]
-            if back + (x1 - x0) <= far or back >= max(lower):
-                return True
+            if back + width <= a0 or back >= a1:
+                continue  # (short of it, or carried past it)
             # (down on it at the speed he fell with: his slide from there)
-            end = back + (x1 - x0) + stopping_distance(landed, direction) + EDGE_KEEP
-            feet = top
+            end = back + width + stopping_distance(landed, direction) + EDGE_KEEP
+            feet = t
             spans = [span for span in spans if span[2] >= feet - STAND_SLACK]
-            at = max(back, far)
-            continue
-        if gap >= x1 - x0 and (gap > GAP_CROSS or top < feet - WALL_DEPTH):
+            at = max(back, a0)
+            break
+        else:
             return True
-        at = far
-
 
 def _pressed(state: State, direction: int) -> State:
     """The state a frame on, Mario running ``direction`` on the ground."""

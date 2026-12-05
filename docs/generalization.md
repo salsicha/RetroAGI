@@ -2442,8 +2442,7 @@ picking also favours the
 wait: the slide toward the edge counts as progress, so among the choices
 called safe the wait that slides furthest brings the most progress a
 frame. The kept network dies in a pit in a wait 6 times in the 800 plays,
-round 3 11 times. Its pit deaths in runs (22 against 7) are not yet
-traced.
+round 3 11 times. Its pit deaths in runs are traced below.
 
 **The wait brakes in the air, and holds on at an edge** (2026-12-04).
 A wait now presses against Mario's motion in the air as on the ground,
@@ -2470,6 +2469,81 @@ training, it ranks deaths among all choices about as well as the kept
 network did at the same point (0.84 against 0.86, on the new labels and
 the old: not the same question), less well among passes of an enemy (0.72
 against 0.77) and bumps of a block (0.82 against 0.91).
+
+### The pit deaths in runs, and the springboards, traced (2026-12-04)
+
+Every pit death of both networks in the 800 plays (17 of the kept
+network's, 40 of round 3's, with the wait braking in the air) was played
+again. At the decision before the fall, and back from it one decision at
+a time until one where something lived, every candidate was played out
+from the saved world beside what the network gave it. Mario fell during a
+run in 7 of the kept network's and 23 of round 3's:
+
+| Round 3's pit deaths in a run, at the last decision where something lived | Plays |
+|---|---|
+| The run itself takes Mario into the pit; the network gave it under 5% (most 0.000) | 8 |
+| An earlier choice (a bold landing, a run, a wait) leaves him where nothing lives, given under 5% (one 10%) | 8 |
+| What lives was called deadly or not to be carried out, and a wait the network gave 100% was chosen | 4 |
+| Nothing lives in the 8 decisions before | 2 |
+| A springboard throw | 1 |
+
+The kept network's 7: the run itself 3, a run before 2, a wait given
+100% 1, a springboard 1.
+
+**A run's edge took a floor below for one at Mario's feet.** A run stops
+where Mario can still stop short of a pit (pit_ahead). It walked along
+every solid under his path whatever its height, so a floor below counted
+as one he ran on. A lower floor was asked whether he comes down over it,
+carried on at his speed, only when it began beyond a gap. Of three runs
+followed frame by frame, two died of it: off a row of bricks at full
+speed Mario flew past the end of the floor 64 pixels under them, and a
+run went for a lift down below the screen. (In the third, off a lift,
+Mario met a brick's side in the air, which the edge does not foresee.) Now only solids at his feet or
+above hold him as he runs; off an edge, a lower one holds him only if he
+comes down over it with his top still above the screen's bottom (Block
+SMB's death line), and, beyond a gap, only if it begins before where he
+would stop with the margin kept from an edge. (Without that last part, a
+first try let runs stop on the last pixels of a short lift, lower ground
+beyond: on the 800 plays, 683 finished and 19 pit deaths.) Checked
+against Block SMB released at every speed and place over three floors
+under a ledge and one below the screen: every release that kills him is
+a pit to the run. On the 800 plays:
+
+| | Before | Now |
+|---|---|---|
+| The kept network | 679 | 692 (31 gained, 18 lost) |
+| The kept network, the first 200 | 164 | 169 |
+| The kept network's pit deaths | 17 | 12 |
+| Round 3 | 645 | 643 (28 gained, 30 lost) |
+| Round 3's pit deaths | 40 | 41 |
+
+Kept. Most of round 3's new pit deaths are plays gone another way: its
+runs count on a moving lift where it is now, and it has gone on when
+Mario gets there, as before.
+
+**The springboard throws.** Six of the 57 pit deaths come from a
+springboard's throw (kept 2, round 3 4). A throw keeps Mario in the air
+about 100 frames, and choices are made only standing, so once thrown
+nothing steers him to a landing. Three ways in:
+
+- A wait on a springboard (kept, round 3, one each). A wait there is
+  allowed only if the throw comes down clear (_thrown_clear), foreseen
+  braked until the throw and released after; but the wait now brakes in
+  the air too, while he is faster than 11/16 of a pixel a frame, so he
+  leaves slower than foreseen (10/16 against about 14/16) and comes down
+  0 to 10 pixels short of the next floor. Both deaths are new since the
+  wait braked in the air.
+- Every jump refused on the springboard (round 3, two). The plans tried
+  there press nothing or back at most 32 frames after the throw, then
+  toward the goal; a landing near needs pressing back most of the flight.
+  Up to 8 choices a frame are refused through the whole squash, and he is
+  thrown with nothing pressed (in one, 250 pixels at full speed into a
+  pit).
+- A run started on a springboard (both networks, the same play): it
+  presses on toward its place behind Mario through the throw, and he
+  comes down in the pit between. With the run's corrected edge it now
+  stops at once there, a jump is chosen, and both networks finish the
+  play.
 
 ## What seeing costs on whole real levels (2026-12-03)
 
