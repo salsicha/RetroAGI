@@ -101,9 +101,14 @@ def test_reversing_hazard_discards_the_old_direction_before_the_next_prediction(
     for x in range(70, 60, -1):
         tracks.observe(tunnel_scene(x), 0)
     assert tracks.tracks[0].velocity == (-1, 0)
+    # One pixel back is held (a jitter of the screen, perception/tracks.py):
+    # the old direction stands.
     tracks.observe(tunnel_scene(62), 0)
-    assert tracks.tracks[0].velocity == (1, 0)
-    assert not tracks.ready
+    assert tracks.tracks[0].velocity == (-1, 0)
+    # A second makes it a turn, measured by the two moves since: the old
+    # direction is discarded.
+    tracks.observe(tunnel_scene(63), 0)
+    assert tracks.tracks[0].velocity == (1, 0) and tracks.tracks[0].samples == [(1, 0), (1, 0)]
 
 
 def test_target_identity_survives_scroll_and_reversal_but_not_ambiguity():
@@ -113,8 +118,9 @@ def test_target_identity_survives_scroll_and_reversal_but_not_ambiguity():
     tracks.observe(walker_scene(69), 2)
     assert tracks.tracks[0] is target and target.velocity == (1, 0)
     tracks.observe(walker_scene(68), 0)
+    tracks.observe(walker_scene(67), 0)
     assert tracks.tracks[0] is target and target.velocity == (-1, 0)
-    tracks.observe(walker_scene(67, 69), 0)
+    tracks.observe(walker_scene(66, 68), 0)
     assert all(t is not target for t in tracks.tracks)
     assert not tracks.ready
 
