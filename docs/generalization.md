@@ -2547,7 +2547,25 @@ nothing steers him to a landing. Three ways in:
   toward the goal; a landing near needs pressing back most of the flight.
   Up to 8 choices a frame are refused through the whole squash, and he is
   thrown with nothing pressed (in one, 250 pixels at full speed into a
-  pit).
+  pit). Tried and not kept (2026-12-05), two ways:
+  - Pressing nothing or back for up to 128 frames after the throw, every
+    8 and 16 frames through the whole flight. Thrown at speed 32 or 40
+    with a floor 8 to 40 pixels beyond a pit, every jump was refused
+    before; now each lands on it. Round 3 finishes 645 of the 800 plays
+    against 644 (the play above gained), but the kept network finishes
+    692 against 693. Held that long, the back press turns Mario round:
+    in one play he went from full speed right to full speed left and
+    landed behind the springboard, a plan the planner took because the
+    goal only asked to get past something.
+  - The same, with back pressed only until Mario stops, then nothing
+    until he steers toward the goal. Every back-pressing plan, played in
+    Block SMB at full speed, now stops him without turning him round. Round
+    3 finishes 645, the kept network 690: it gains one play and loses four.
+    In the two lost plays traced, the play splits at a springboard and
+    Mario lands where the plan said; he dies much later, to a flame and
+    to Lakitu.
+  Both only move plays around. Each changed play splits at one springboard,
+  and what kills Mario comes later in the level.
 - A run started on a springboard (both networks, the same play): it
   presses on toward its place behind Mario through the throw, and he
   comes down in the pit between. With the run's corrected edge it now
