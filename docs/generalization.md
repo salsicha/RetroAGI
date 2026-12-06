@@ -2650,6 +2650,27 @@ springboard refusal alone (658 against 649); the kept network finishes
 690, against 694 with the springboard refusal alone and 693 before, and so
 it is not kept.
 
+**Tried and not kept: landings that leave room to stop preferred.** The
+planner was given Mario's speed as he lands, and asked of each landing
+whether, released there, he stops short of a pit (the run's edge). Among
+the plans meeting a jump's goal it preferred one that does, after one that
+lands where planned and firmly, before the one with the most margin; where
+none does, it planned as before. Every plan presses toward the goal to the
+landing, so the landing's place is all it can change: on a platform 96
+pixels wide beyond a pit, a pit beyond it, it lands him nearer its start
+and he stops on it; on one 64 wide no landing leaves room. On the 800
+plays, with the springboard refusal:
+
+| | The kept network | Round 3 |
+|---|---|---|
+| Before | 694 (11 pit deaths) | 649 (38 pit deaths) |
+| On the jump's plan | 672 (47 gained, 69 lost; 13 pit deaths) | 647 (26 pit deaths) |
+| On the jump's plan and its corrections in the air | 639 (49 gained, 104 lost; 19 pit deaths) | 644 (18 pit deaths) |
+
+Round 3 dies in pits less (26 and 18 against 38) and as often in all;
+the kept network, which learned on the landings the planner made before,
+finishes fewer plays with either.
+
 ## What seeing costs on whole real levels (2026-12-03)
 
 Second in the plan of 2026-12-02 (requirements, section 9): the kept
