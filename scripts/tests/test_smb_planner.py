@@ -705,6 +705,27 @@ def test_a_run_s_edge_counts_this_frame_s_press():
     assert pressed_over
 
 
+def test_a_run_on_a_springboard_that_would_stop_at_once_for_an_edge_is_refused():
+    # On a springboard moving away from a pit, a run toward it stopped at
+    # once for the edge, pressing away from the pit: chosen again each frame
+    # until the throw, it sped him up the other way and threw him into a pit
+    # there (docs/generalization.md, 2026-12-06). Refused instead; with
+    # floor beyond, the run goes.
+    from retroagi.domains.smb.sim.world import SimSource, SimWorld
+    from test_springboards import dropped_on, scene
+
+    for floor_end, refused in ((216, True), (800, False)):
+        level = scene(wall=False)
+        level["platforms"][0] = [0, 208, floor_end, 32]
+        world = SimWorld(level)
+        world.reset()
+        dropped_on(world)
+        world.env.motion.x_speed = -24
+        controller = Controller()
+        controller.start(Choice("run", x=400), SimSource().read(world))
+        assert (controller.event == "infeasible") == refused, floor_end
+
+
 def test_a_run_ends_under_something_falling_onto_its_way():
     # A hammer coming down just ahead: on_the_way looks at Mario's level
     # only, and a run back took him under it. Along its own foreseen path,

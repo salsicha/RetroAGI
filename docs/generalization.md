@@ -2572,6 +2572,84 @@ nothing steers him to a landing. Three ways in:
   stops at once there, a jump is chosen, and both networks finish the
   play.
 
+### Round 3's pit deaths traced again (2026-12-06)
+
+Round 3's 40 pit deaths in the 800 plays (with the springboard wait
+foreseen braked, 2026-12-05) were played again: at the decision before
+the fall, and back from it one decision at a time until one where
+something lived (at most 8), every candidate was played out from the
+saved world beside what the network gave it; six were followed frame by
+frame. Every replay died as the play had. Mario was on the ground at
+every one of those last decisions, and what was chosen there:
+
+| The choice before the fall | Deaths |
+|---|---|
+| A run back, against the way Mario slides (most at 19 to 40 sixteenths of a pixel a frame) | 20 |
+| A wait (at 24 to 38) | 10 |
+| A run on, the way he moves | 5 |
+| A jump refused, and he slid on with nothing pressed | 5 |
+
+**Where a jump lived (13).** Landed at speed near an edge, a run back or
+a wait slid him over it. A run looked for a pit only the way it runs,
+while braking he slid the other way first (in one, landed at 38 with 26
+pixels of floor left, the run back took 33 to stop him); a wait braked
+without asking whether that stops him. In 8 of the 13 the network gave
+the fatal choice 25% to 100% and took it all the same: it gave the jumps
+that lived 60% to 90% not to be carried out. Asked while he still slid
+the other way, a run back also took his slide for one its own way and
+could end at once at a pit behind it, pressing him toward the one he slid
+to.
+
+**On a springboard (one play, both modes).** Moving away from a pit, a
+run toward it stopped at once for the edge, pressing away from the pit;
+chosen again each frame until the throw, it sped him up the other way and
+threw him into a pit there. The sampled outcome called the run alive (it
+ended before the throw); a jump back onto the springboard lived.
+
+**Where nothing lived (27).** The cause is earlier: 13 times a landing
+or a run the network gave under 5%, most of them bold landings at full
+speed with too little floor left to stop or to jump again (the planner
+asks a landing to be firm, not to leave room to stop); 4 times nothing
+lived in the 8 decisions before; the rest refused jumps, runs on and
+choices the network knew were deadly while it gave every way out death or
+not to be carried out. One slow run (100158) went on over a gap its edge
+took for one it crosses and fell into the pit beyond; not yet followed.
+
+**Fixed: a run on a springboard that would stop at once for an edge is
+refused** (_stops_on_spring), and the next choice is taken in the same
+frame. On the 800 plays:
+
+| | Before | Now |
+|---|---|---|
+| The kept network | 693 | 694 (one gained, none lost) |
+| The kept network's pit deaths | 11 | 11 |
+| Round 3 | 644 | 649 (five gained, none lost) |
+| Round 3's pit deaths | 40 | 38 |
+
+**Tried and not kept: a run back or a wait refused where braking cannot
+stop Mario short of a pit** the way he slides (braked a frame at a time
+until he stops, then the run's edge asked), with the run's edge asked
+only once he moves its way. Each part measured on the kept network alone
+(with the springboard refusal, the three together):
+
+| | The kept network | Round 3 |
+|---|---|---|
+| Before | 693 | 644 (40 pit deaths) |
+| All three | 680 (9 gained, 22 lost) | 651 (32 pit deaths) |
+| The run back and wait refused | 687 (7 gained, 13 lost) | |
+| The run's edge only once he moves its way | 683 (1 gained, 11 lost) | |
+| The springboard run refused (kept) | 694 (1 gained, none lost) | 649 |
+| The run back and wait refused only where all of him would go past the edge, with the springboard run refused | 690 (5 gained, 8 lost) | 658 (32 pit deaths) |
+
+On a ledge in Block SMB at four speeds and twelve places, the refusal
+caught every run back and wait that took him over; asked with the margin
+a run keeps from an edge it also refused seven of eleven that lived, asked
+only where all of him would go past the edge, two. Round 3, whose pit
+deaths these were, gains 9 plays with that last form over the
+springboard refusal alone (658 against 649); the kept network finishes
+690, against 694 with the springboard refusal alone and 693 before, and so
+it is not kept.
+
 ## What seeing costs on whole real levels (2026-12-03)
 
 Second in the plan of 2026-12-02 (requirements, section 9): the kept

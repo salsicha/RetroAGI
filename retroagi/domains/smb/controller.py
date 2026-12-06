@@ -327,6 +327,21 @@ def pit_ahead(state: State, direction: int) -> bool:
         else:
             return True
 
+def _stops_on_spring(state: State, choice: "Choice") -> bool:
+    """Whether a run started now on a springboard would stop at once for
+    an edge (as _run's edge would). The stop pressed away from the pit:
+    moving away from it already, a run toward it was chosen again each frame
+    until the throw, sped him up the other way and threw him into a pit
+    there, where a jump back onto the springboard lived
+    (docs/generalization.md, 2026-12-06). Refused instead, the next choice
+    is taken in the same frame. False off one."""
+    if standing_spring(state.body, state.solids) is None:
+        return False
+    middle = (state.body[0] + state.body[2]) / 2
+    direction = 1 if choice.x >= middle else -1
+    return pit_ahead(state, direction) or pit_ahead(_pressed(state, direction), direction)
+
+
 def _pressed(state: State, direction: int) -> State:
     """The state a frame on, Mario running ``direction`` on the ground."""
     motion = copy(state.motion)
@@ -400,6 +415,8 @@ class Controller:
         if choice.verb == "jump":
             self._plan(state)
         elif choice.verb == "wait" and state.grounded and not _thrown_clear(state, choice.care, choice.frames, self.dynamics):
+            self.event = "infeasible"
+        elif choice.verb == "run" and state.grounded and _stops_on_spring(state, choice):
             self.event = "infeasible"
 
     def _plan(self, state: State, latest_takeoff: int = HORIZON) -> None:
