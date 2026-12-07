@@ -9,7 +9,10 @@ The project is a game-neutral framework (`retroagi/framework`) with Super
 Mario Bros as its first domain (`retroagi/domains/smb`) and Pong as its
 second (`retroagi/domains/pong`, [docs/pong.md](docs/pong.md)). It is built from
 an adaptive controller and interchangeable models, composed through
-declared interfaces ([the framework](docs/framework.md)).
+declared interfaces ([the framework](docs/framework.md)), aiming to serve as
+both a practical sim-to-real platform and a general autonomous intelligence
+architecture that distills world models, dynamics, and fast skills from
+interaction into a fast abstract block world ([the roadmap](docs/roadmap.md)).
 
 **What the project must be** is in
 [docs/requirements.md](docs/requirements.md), in the project owner's words.
@@ -220,6 +223,54 @@ the same network choosing by the fixed rules, and is not kept: 8 short of
 the kept network, with more deaths in pits (28 against 15) and fewer by
 Hammer Bros (23 against 32). A fourth round is worse: 632, against 650
 for it by the fixed rules.
+
+## Roadmap: practical sim-to-real and general autonomous intelligence
+
+RetroAGI keeps its hierarchical fast-controller + learned-chooser split and
+uses its composable interfaces ([docs/framework.md](docs/framework.md)) to
+replace hand-written scaffolding with learned and distilled models one part
+at a time. The full plan and exit gates are in [docs/roadmap.md](docs/roadmap.md).
+
+```mermaid
+flowchart TB
+    subgraph REAL["Real Environment (Emulator / Robot)"]
+        E["Frames, Actions, Outcomes"]
+    end
+
+    subgraph DISTILL["Phase 4: World and Skill Distillation"]
+        W["Learned Object-Centric World Model<br/>(distilled into fast Block World)"]
+        G["Procedural Block-World Generator<br/>(recombined motifs + uncertainty randomization)"]
+        W --> G
+    end
+
+    subgraph SIM["Fast Abstract Block World (100x+ real-time)"]
+        S["Randomized Worlds +<br/>Synthetic Perception and Physics Noise"]
+    end
+
+    subgraph AGENT["Hierarchical Agent (framework/interfaces.py)"]
+        P["Perception + Belief Tracker<br/>(state + uncertainty)"]
+        O["Slow Decision Layer (~2-5 Hz)<br/>Calibrated Ensemble Predictor +<br/>Risk-Sensitive Chooser"]
+        K["Fast Control Layer (60-1000 Hz)<br/>Adaptive Dynamics + Distilled Skill Controller"]
+        P --> O --> K
+        P --> K
+    end
+
+    E -. "Phase 4: limited interaction" .-> W
+    G --> S
+    S -- "train policy and distill fast skills" --> O
+    S -- "train / adapt dynamics and skills" --> K
+    E -- "deploy (zero-shot + safe online ID)" --> P
+    K -- "actions" --> E
+```
+
+| Phase | Goal | Exit gate |
+|---|---|---|
+| **0. Reset the loop** | Stop 26-hour trial-and-error cycles; freeze controller patches; evaluate predictor and chooser changes offline on saved data first | Predictor and chooser ideas tested in under 15 minutes before any new sampling run |
+| **1. Fix decision-making** | Continuous risk-sensitive chooser, small uncertainty ensemble, short temporal context, kinematic feasibility separation, discounted short-horizon value | **>= 760 of 800 (95%)** fresh Block SMB plays finished; World 1-1 at **100%** with exact positions across retrains |
+| **2. Close sim-to-real gap** | Cheap observation and physics domain randomization in Block SMB, SMB belief tracker (as in Pong), bare-floor scroll fix, mid-air recovery | **World 1-1 >= 90–95%** from the screen across 3 independent retrainings; held-out levels **>= 50%** whole plays finished from the screen |
+| **3. Replace hand-written rules** | Learned, online-adapting dynamics with uncertainty-driven safety margins, identified self-motion, parameterized distilled fast skills | `--use dynamics=learned` + identified self-motion matches or beats `rules` with no hand-coded enemy motion rules |
+| **4. Distill the block world** | Self-supervised entity/geometry discovery, factored object-centric world model + procedural generator compiled into a fast block world, skills and chooser distilled inside it | Proven on **Pong** first, then **SMB**: agent trained in a distilled block world passes the real game zero-shot |
+| **5. True generality test** | Run the full distilled pipeline on a third unseen domain (e.g., continuous physics or robotics sim) without hand-coded domain physics | Agent distills world + skills from limited interaction and transfers reliably back to the real environment |
 
 ## Usage
 

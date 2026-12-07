@@ -2742,6 +2742,48 @@ against 11). The network learned
 with the three is to be judged on the same 800 plays, with the three, against
 the kept network's 694 without them.
 
+### Continuous risk chooser tried and not kept (2026-12-07)
+
+Because choices the kept network rates 1% to 5% chance of death kill ten times
+as often as those under 1% (1.7% against 0.17%, above), yet the chooser treats
+everything under `SAFE = 5%` alike and takes the fastest move, continuous
+risk-penalized scoring was tested on the kept network unchanged (no
+retraining).
+
+Two forms were tested in `framework/chooser.py`'s priority mode:
+
+- **Unguarded continuous scoring**: replace the `SAFE` / `SLACK` and
+  `stuck < 0.5` cutoffs with `progress_rate / pace + lam * log(1 - p_death) - stuck_w * p_stuck`.
+  On 400 search plays (seeds 120000 to 120199, cut off after 900 stagnant
+  frames), `lam = 30, stuck_w = 1.0` finished 341 against the baseline's 316.
+  Confirmed on the full 800-play gate (seeds 100000 to 100399, full frame
+  budget, no stall cutoff), it finished **661 of 800** (122 deaths, 17
+  timeouts) against the baseline's **694** (95 deaths, 11 timeouts): removing
+  the `stuck < 0.5` filter and the `risk <= min_risk + SLACK` guard caused 27
+  more deaths when in danger, and the 900-frame cutoff had artificially
+  penalized plays where the baseline waited and later finished.
+- **Guarded continuous scoring**: keep the `risk <= max(SAFE, min_risk + SLACK)`
+  and `stuck < 0.5` safety floor, and replace only the flat speed ranking
+  inside `allowed` with `progress_rate / pace + lam * log(1 - p_death) - stuck_w * p_stuck`.
+  Tested across two disjoint 400-play fresh sets (seeds 120000 to 120199 and
+  121000 to 121199, 1,500-frame stall cutoff):
+
+| Rule | Seeds 120000–120199 (of 400) | Seeds 121000–121199 (of 400) | Combined (of 800) |
+|---|---|---|---|
+| Baseline (`SAFE = 5%`, flat speed inside `allowed`) | 322 (62 died) | 320 (64 died) | **642** |
+| Guarded, `lam = 10..50`, `stuck_w = 0` | 316 to 324 | — | — |
+| Guarded, `lam = 0`, `stuck_w = 0.5` | — | 316 (67 died) | — |
+| Guarded, `lam = 0`, `stuck_w = 1.0` | — | 319 (56 died) | — |
+| Guarded, `lam = 20`, `stuck_w = 0.5` | 332 (51 died, +44/−34) | 305 (77 died, +45/−60) | **637** |
+| Guarded, `lam = 20`, `stuck_w = 1.0` | — | 314 (66 died, +49/−55) | — |
+
+Not kept. Every perturbation inside the 0% to 5% band flipped roughly 80 to
+105 of 400 plays with no net gain over 800 fresh plays: a single network's
+risk estimate below 5% is too noisy to rank individual safe-looking choices
+apart. Improving the predictor itself — starting with a small ensemble for
+calibrated tail risk and uncertainty, trained offline on saved outcomes —
+comes before revisiting continuous risk scoring.
+
 ## What seeing costs on whole real levels (2026-12-03)
 
 Second in the plan of 2026-12-02 (requirements, section 9): the kept

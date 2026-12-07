@@ -93,6 +93,17 @@ What this rules out:
   out too until 2026-11-22; it is now asked for: section 7.)
 - Nothing learns while playing the real game ("dont train on full smb for
   now, just run it and evaluate", 2026-10-28).
+- **Refinements for both sim-to-real transfer and world distillation (2026-12-07):**
+  - Passive online system identification — adapting a dynamics model or
+    belief tracker from frame-to-frame prediction errors during play,
+    without trial-and-error policy updates or memorizing level layouts — is
+    allowed as part of replacing hand-written dynamics ([roadmap.md](roadmap.md),
+    Phase 3).
+  - Bounded interaction with the real environment is allowed for distilling
+    the fast abstract block world, its entity dynamics, and its reusable
+    skills ([roadmap.md](roadmap.md), Phase 4); the policy itself still
+    trains only in randomized abstract block worlds, never on real level
+    layouts.
 
 ## 4. Block SMB: fast, cheap, and not the game's assets
 
@@ -117,6 +128,12 @@ What this rules out:
   problem, worked on with seeing's own data.
 - Anything that would make Block SMB slow or expensive (rendering, a
   network in its loop, the game's emulator) is kept out of it.
+- **Domain randomization in the fast lookup (2026-12-07):** wrapping Block
+  SMB's fast lookup with cheap synthetic perception noise (1-frame delay,
+  transient enemy dropouts, box jitter, velocity noise) and mild physics
+  perturbation during training is allowed and wanted ([roadmap.md](roadmap.md),
+  Phase 2), keeping Block SMB fast while training the policy to survive
+  imperfect seeing.
 
 ## 5. The controller: much faster than the deep models
 
@@ -234,6 +251,39 @@ What this rules out:
   learns from the real game's frames, the speeds from the game's memory
   (seeing may: section 3), and has its own test: its speeds against the
   memory's on levels it did not learn from.
+
+> "I want to do both. Do keep the hierarchical fast-controller +
+> learned-chooser split, fix the predictor/chooser/domain-randomization
+> above, get SMB 1-1 and held-out levels passing reliably, and then push
+> toward replacing hand-written rules with learned dynamics. But we also
+> need to distill the world model, dynamics, and skills themselves from
+> interaction into low-res / block world first, and then into the model.
+> This project needs to be both general autonomous intelligence and a
+> practical sim-to-real platform." (2026-12-07)
+
+The full five-phase plan with exit gates is in [roadmap.md](roadmap.md):
+
+- **Phase 0 (reset the loop):** freeze hand-patches to the controller and
+  planner after `fixes3_20261206`; test predictor and chooser changes
+  offline on saved data in minutes before running multi-round sampling.
+- **Phase 1 (fix decision-making):** continuous risk-sensitive chooser,
+  small ensemble for calibrated tail risk, short temporal context,
+  kinematic feasibility separation, and discounted short-horizon value.
+- **Phase 2 (close the sim-to-real gap):** synthetic observation and
+  physics domain randomization in Block SMB, hypothesis/belief tracking for
+  SMB perception (as in Pong), bare-floor scroll fix, and mid-air
+  recovery; pass World 1-1 and held-out real levels reliably from the
+  screen.
+- **Phase 3 (replace hand-written rules):** learned, online-adapting
+  dynamics (`--use dynamics=learned`) with uncertainty-driven safety
+  margins, identified self-motion, and parameterized distilled fast skills.
+- **Phase 4 (distill the block world from interaction):** self-supervised
+  entity/geometry discovery, factored object-centric world model and
+  procedural block-world generator compiled for 100x+ real-time speed,
+  proven on Pong first and then SMB.
+- **Phase 5 (third unseen domain):** run the full distilled pipeline on a
+  structurally different domain without hand-coded domain physics or
+  planner rules.
 
 ## Where the code stands against this (2026-12-07)
 
