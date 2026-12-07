@@ -2612,8 +2612,9 @@ speed with too little floor left to stop or to jump again (the planner
 asks a landing to be firm, not to leave room to stop); 4 times nothing
 lived in the 8 decisions before; the rest refused jumps, runs on and
 choices the network knew were deadly while it gave every way out death or
-not to be carried out. One slow run (100158) went on over a gap its edge
-took for one it crosses and fell into the pit beyond; not yet followed.
+not to be carried out. One slow run (100158) went off a cannon onto a
+block one tile wide before a pit and fell into the pit beyond (followed
+below).
 
 **Fixed: a run on a springboard that would stop at once for an edge is
 refused** (_stops_on_spring), and the next choice is taken in the same
@@ -2670,6 +2671,39 @@ plays, with the springboard refusal:
 Round 3 dies in pits less (26 and 18 against 38) and as often in all;
 the kept network, which learned on the landings the planner made before,
 finishes fewer plays with either.
+
+**The slow run off a cannon (100158), followed.** Mario stood on a
+cannon one tile wide, a block one tile wide and a step lower beyond it,
+then a pit. A run on was right that, released, he would stop on the
+block, and went on pressing as he dropped onto it: a run asks for an edge
+only on the ground. On the way down he stomped a Bullet Bill the cannon
+had just fired, and pressed on through the bounce he flew over the block
+into the pit. Steered in the air, he lands on the block; the play then
+dies at the same place in a jump onto the block from the cannon: a Bill
+fired after takeoff, braking for 32 frames or more still stomped it and
+came down on the block, but only in the frame it came into sight, between
+two of the jump's checks of its flight (every 4 frames); from the next,
+with the care's berth, every way down was a hit.
+
+**Tried and not kept: a run steered in the air, and a jump's flight
+checked the frame an enemy comes into sight.** In the air a run played
+his fall on pressed on; where that falls, it let go, or else braked, where
+that came down (first: anything but a fall; then: only a clear landing).
+With both, 100158 finishes. On the 800 plays, with the springboard
+refusal:
+
+| | The kept network | Round 3 |
+|---|---|---|
+| Before | 694 (11 pit deaths) | 649 (38 pit deaths) |
+| The run steered in the air (anything but a fall) | 690 (3 gained, 7 lost) | 655 (30 pit deaths) |
+| The same, with the flight checked when an enemy comes into sight | 683 (15 gained, 26 lost) | 662 (23 pit deaths) |
+| The run steered in the air (only a clear landing) | 688 (3 gained, 9 lost; 13 pit deaths) | 655 (30 pit deaths) |
+| The same, with the flight checked when an enemy comes into sight | 681 (15 gained, 28 lost; 13 pit deaths) | 662 (23 pit deaths) |
+
+The kept network's lost plays were steered hundreds of frames before
+they died (one in a run the network gave 98% to die, a different play by
+then). As with the refusals and the landings with room above, round 3
+dies in pits less and finishes more, and the kept network finishes fewer.
 
 ## What seeing costs on whole real levels (2026-12-03)
 
