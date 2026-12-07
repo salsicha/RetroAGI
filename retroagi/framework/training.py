@@ -363,7 +363,10 @@ def measure(model, data: Data, batch: int = 8192) -> dict:
     model.train()
     p, t = torch.cat(predicted).numpy(), torch.cat(target).numpy()
     kinds = data.choices[:, 1].cpu().numpy()
-    chance = 1 / (1 + np.exp(-p[:, [k for k in CHANCES if k < p.shape[1]]]))
+    chance = 1 / (1 + np.exp(-np.clip(p[:, [k for k in CHANCES if k < p.shape[1]]], -80.0, 80.0)))
+    first_bce = nn.functional.binary_cross_entropy_with_logits(
+        torch.as_tensor(p[:, list(CHANCES[:4])]), torch.as_tensor(t[:, list(CHANCES[:4])]), reduction="none"
+    ).numpy()
     out = {}
     names = data.spec.kind_names()
     for name, sel in [("all", np.ones(len(p), bool))] + [(k, kinds == i) for i, k in enumerate(names)]:
@@ -374,6 +377,8 @@ def measure(model, data: Data, batch: int = 8192) -> dict:
             "choices": int(sel.sum()),
             "deaths": float(t[sel, 0].mean()),
             "death_auc": _auc(chance[sel, 0], t[sel, 0]),
+            "death_bce": float(first_bce[sel, 0].mean()),
+            "chances_bce": float(first_bce[sel].mean()),
             "death_error": float(np.abs(chance[sel, 0] - t[sel, 0]).mean()),
             "infeasible_right": float(((chance[sel, 1] > 0.5) == (t[sel, 1] > 0.5)).mean()),
             "stuck_right": float(((chance[sel, 3] > 0.5) == (t[sel, 3] > 0.5)).mean()),
@@ -393,7 +398,8 @@ def measure(model, data: Data, batch: int = 8192) -> dict:
 
 def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = STEPS, batch: int = BATCH,
           seed: int = 0, config: OutcomeConfig = OutcomeConfig(), half_life: float = 0.0,
-          focus: float = FOCUS) -> dict:
+          focus: float = FOCUS, weight_decay: float = 0.01, amp: bool = False,
+          eval_every: int = 0) -> dict:
     torch.manual_seed(seed)
     device = select_device("auto")
     spec = domain.space.spec
@@ -401,32 +407,48 @@ def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = 
                    for folder in (data_folder, eval_folder))
     model = OutcomeNetwork(spec, config).to(device)
     ahead = copy.deepcopy(model).eval()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=weight_decay)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, steps)
+    use_amp = bool(amp and device.type == "cuda")
+    scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
     Path(output).mkdir(parents=True, exist_ok=True)
     log = []
     drawn = Focus(len(data), focus, device)
+    best_bce, best_state = float("inf"), None
+    period = eval_every if eval_every > 0 else max(1, steps // 10)
+    parts = {part: domain.chosen[part] for part in domain.network_parts}
     for step in range(1, steps + 1):
         if step % TARGET_EVERY == 0:
             ahead.load_state_dict(model.state_dict())
         rows, weight = drawn.draw(batch)
-        predicted, target = data.outputs(model, rows, ahead=ahead if model.n > REACH else None)
-        loss = loss_of(predicted, target, weight)
-        drawn.learned(rows, chances_missed(predicted, target))
         optimizer.zero_grad()
-        loss.backward()
-        optimizer.step()
+        with torch.cuda.amp.autocast(enabled=use_amp, dtype=torch.float16):
+            predicted, target = data.outputs(model, rows, ahead=ahead if model.n > REACH else None)
+            loss = loss_of(predicted, target, weight)
+        drawn.learned(rows, chances_missed(predicted.float(), target.float()))
+        if use_amp:
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            optimizer.step()
         schedule.step()
-        if step % max(1, steps // 10) == 0 or step == steps:
+        if step % period == 0 or step == steps:
             measures = measure(model, fresh)
             log.append({"step": step, "loss": float(loss), "fresh": measures})
             a = measures["all"]
+            if a["chances_bce"] < best_bce:
+                best_bce = a["chances_bce"]
+                best_state = copy.deepcopy(model.state_dict())
+                save(model, f"{output}/best.pt", log, parts)
             print(f"step {step} loss {float(loss):.4f} fresh: death auc {a['death_auc']:.3f} "
+                  f"bce {a['death_bce']:.4f} chances_bce {a['chances_bce']:.4f} "
                   f"error {a['death_error']:.3f} infeasible right {a['infeasible_right']:.3f} "
                   f"stuck right {a['stuck_right']:.3f} "
                   f"progress {a['progress_error']:.1f} reach error {a.get('reach_error', float('nan')):.3f} "
                   f"lost {a.get('lost_error', float('nan')):.0f}", flush=True)
-    save(model, f"{output}/outcome.pt", log, {part: domain.chosen[part] for part in domain.network_parts})
+    save(model, f"{output}/outcome.pt", log, parts)
     Path(f"{output}/measures.json").write_text(json.dumps(log[-1], indent=1))
     return log[-1]
 
@@ -446,6 +468,11 @@ def main(argv=None) -> int:
     parser.add_argument("--width", type=int, default=defaults.width, help="numbers per token inside the network")
     parser.add_argument("--layers", type=int, default=defaults.layers, help="transformer layers")
     parser.add_argument("--heads", type=int, default=defaults.heads, help="attention heads a layer")
+    parser.add_argument("--dropout", type=float, default=defaults.dropout, help="transformer dropout")
+    parser.add_argument("--weight-decay", type=float, default=0.01, help="AdamW weight decay")
+    parser.add_argument("--seed", type=int, default=0, help="random seed")
+    parser.add_argument("--amp", action="store_true", help="use fp16 mixed precision on CUDA")
+    parser.add_argument("--eval-every", type=int, default=0, help="steps between fresh evaluations (0: steps // 10)")
     parser.add_argument("--half-life", type=float, default=0.0,
                         help="frames over which what is lost further on counts for half as much (0: in full)")
     parser.add_argument("--focus", type=float, default=FOCUS,
@@ -453,10 +480,11 @@ def main(argv=None) -> int:
     parser.add_argument("--no-ends", action="store_true",
                         help="do not learn how the task ends (outcomes sampled with --then 0)")
     args = parser.parse_args(argv)
-    config = OutcomeConfig(width=args.width, layers=args.layers, heads=args.heads,
+    config = OutcomeConfig(width=args.width, layers=args.layers, heads=args.heads, dropout=args.dropout,
                            outputs=FIRST_PREDICTIONS if args.no_ends else 0)
     final = train(registry.chosen(args), args.data, args.fresh, args.output, args.steps, args.batch,
-                  config=config, half_life=args.half_life, focus=args.focus)
+                  seed=args.seed, config=config, half_life=args.half_life, focus=args.focus,
+                  weight_decay=args.weight_decay, amp=args.amp, eval_every=args.eval_every)
     print(json.dumps(final["fresh"], indent=1))
     return 0
 

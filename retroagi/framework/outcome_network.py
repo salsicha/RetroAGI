@@ -104,6 +104,7 @@ class OutcomeConfig:
     width: int = 192
     layers: int = 4
     heads: int = 4
+    dropout: float = 0.0
     # How many of each group's numbers the network reads (the first ones;
     # empty: all of them). A network trained before a group gained numbers
     # reads fewer.
@@ -122,7 +123,7 @@ class OutcomeNetwork(nn.Module):
         self.reads = tuple(config.reads) or tuple(g.width for g in spec.groups)
         self.inputs = nn.ModuleList(nn.Linear(read, w) for read in self.reads)
         self.kind = nn.Embedding(len(spec.groups), w)
-        layer = nn.TransformerEncoderLayer(w, config.heads, 4 * w, dropout=0.0, batch_first=True)
+        layer = nn.TransformerEncoderLayer(w, config.heads, 4 * w, dropout=config.dropout, batch_first=True)
         self.encoder = nn.TransformerEncoder(layer, config.layers)
         self.outputs = nn.ModuleList(nn.Linear(w, g.heads * n) for g in spec.groups)
         if n > AFTER:
@@ -251,6 +252,24 @@ class NetworkPredictor:
         return predict(self.model, tokens, rows, self.device)
 
 
+class EnsemblePredictor:
+    """An ensemble of outcome networks as one OutcomePredictor: averages their
+    predictions and, when ``risk_std > 0``, adds ``risk_std`` standard
+    deviations across members to each choice's predicted chance of death."""
+
+    def __init__(self, models: Sequence[OutcomeNetwork], space, device="cpu", risk_std: float = 0.0):
+        self.models, self.space, self.device, self.risk_std = list(models), space, device, float(risk_std)
+
+    def predict(self, state, candidates) -> np.ndarray:
+        tokens, slots = self.space.tokens(state)
+        rows = [(c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier) for c in candidates]
+        preds = np.stack([predict(m, tokens, rows, self.device) for m in self.models], axis=0)
+        mean = preds.mean(axis=0)
+        if self.risk_std > 0.0 and len(self.models) > 1:
+            mean[:, 0] = np.clip(mean[:, 0] + self.risk_std * preds[:, :, 0].std(axis=0), 0.0, 1.0)
+        return mean
+
+
 def save(model: OutcomeNetwork, path: str, log: Sequence = (), parts: Optional[dict] = None) -> None:
     """``model`` saved at ``path``, with its training ``log`` and the
     domain's ``parts`` it was made for (Domain.network_parts: part ->
@@ -260,19 +279,50 @@ def save(model: OutcomeNetwork, path: str, log: Sequence = (), parts: Optional[d
                 "parts": dict(parts or {})}, path)
 
 
+def save_ensemble(models: Sequence[OutcomeNetwork], path: str, log: Sequence = (),
+                  parts: Optional[dict] = None, risk_std: float = 0.0) -> None:
+    """Save an ensemble of outcome networks sharing one choice space at ``path``."""
+    first = models[0]
+    configs = [{**asdict(m.config), "reads": list(m.reads), "outputs": m.n} for m in models]
+    torch.save({"configs": configs, "spec": asdict(first.spec), "models": [m.state_dict() for m in models],
+                "log": list(log), "parts": dict(parts or {}), "risk_std": float(risk_std)}, path)
+
+
+def _build_model(spec_dict: dict, cfg_dict: dict, state_dict: dict, parts: dict, device) -> OutcomeNetwork:
+    config = OutcomeConfig(**{"outputs": FIRST_PREDICTIONS, **cfg_dict, "reads": tuple(cfg_dict["reads"])})
+    model = OutcomeNetwork(ChoiceSpec.from_plain(spec_dict), config).to(device)
+    model.load_state_dict(state_dict)
+    model.parts = parts
+    return model.eval()
+
+
 def load_model(path: str, device="cpu") -> OutcomeNetwork:
     saved = torch.load(path, map_location=device)
-    config = OutcomeConfig(**{"outputs": FIRST_PREDICTIONS, **saved["config"],
-                              "reads": tuple(saved["config"]["reads"])})
-    model = OutcomeNetwork(ChoiceSpec.from_plain(saved["spec"]), config).to(device)
-    model.load_state_dict(saved["model"])
-    model.parts = saved.get("parts", {})  # (none in one saved before they were kept: the domain's defaults)
-    return model.eval()
+    return _build_model(saved["spec"], saved["config"], saved["model"], saved.get("parts", {}), device)
+
+
+def load_models(path: str, device="cpu") -> tuple:
+    """Load one or more outcome networks from ``path`` (a single checkpoint, a
+    saved ensemble checkpoint, or comma-separated checkpoint paths) ->
+    ``(models, risk_std)``."""
+    paths = [p.strip() for p in str(path).split(",") if p.strip()]
+    models, risk_std = [], 0.0
+    for p in paths:
+        saved = torch.load(p, map_location=device)
+        parts = saved.get("parts", {})
+        if "models" in saved:
+            risk_std = float(saved.get("risk_std", 0.0))
+            for cfg, sd in zip(saved["configs"], saved["models"]):
+                models.append(_build_model(saved["spec"], cfg, sd, parts, device))
+        else:
+            models.append(_build_model(saved["spec"], saved["config"], saved["model"], parts, device))
+    return models, risk_std
 
 
 def parts_of(path: str) -> dict:
     """The domain's parts the network saved at ``path`` was made for."""
-    return torch.load(path, map_location="cpu").get("parts", {})
+    first = str(path).split(",")[0].strip()
+    return torch.load(first, map_location="cpu").get("parts", {})
 
 
 def check(model: OutcomeNetwork, spec: ChoiceSpec) -> None:

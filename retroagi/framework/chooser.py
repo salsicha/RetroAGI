@@ -60,7 +60,7 @@ from typing import Callable
 
 import numpy as np
 
-from .outcome_network import PREDICTIONS, NetworkPredictor, check, load_model
+from .outcome_network import PREDICTIONS, EnsemblePredictor, NetworkPredictor, check, load_models
 
 # The settings below were searched in Block SMB (seeds from 120000, the
 # 800 plays to confirm: docs/generalization.md, 2026-12-02): none of the
@@ -180,17 +180,22 @@ class OutcomeChooser:
         return options[best].choice
 
 
-def network_choosers(domain, path: str, device=None) -> Callable:
-    """``make_chooser(mode)`` for ``domain`` on the outcome network saved at
-    ``path``: the domain's chooser on that network's predictions, with the
-    parts the network was made for (its choice space's: Domain.
-    network_parts)."""
+def network_choosers(domain, path: str, device=None, risk_std: float | None = None) -> Callable:
+    """``make_chooser(mode)`` for ``domain`` on the outcome network (or
+    ensemble of networks) saved at ``path``: the domain's chooser on that
+    predictor's outputs, with the parts the network was made for."""
     from .devices import select_device
 
     device = device or select_device("auto")
-    model = load_model(path, device)
-    if model.parts:
-        domain = domain.using(**model.parts)
-    check(model, domain.space.spec)
-    predictor = NetworkPredictor(model, domain.space, device)
+    models, saved_risk_std = load_models(path, device)
+    parts = models[0].parts
+    if parts:
+        domain = domain.using(**parts)
+    for model in models:
+        check(model, domain.space.spec)
+    if len(models) == 1:
+        predictor = NetworkPredictor(models[0], domain.space, device)
+    else:
+        predictor = EnsemblePredictor(models, domain.space, device,
+                                      risk_std=saved_risk_std if risk_std is None else risk_std)
     return lambda mode: domain.chooser(predictor, mode)

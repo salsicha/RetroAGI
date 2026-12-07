@@ -2784,6 +2784,73 @@ apart. Improving the predictor itself — starting with a small ensemble for
 calibrated tail risk and uncertainty, trained offline on saved outcomes —
 comes before revisiting continuous risk scoring.
 
+### Offline regularization and 4-model ensemble (2026-12-07)
+
+Two predictor-side changes were tested offline on saved outcomes (no new
+sampling), adding `dropout`, `--seed`, `--amp` (fp16 on CUDA, 2.2× faster),
+fresh `death_bce`/`chances_bce` logging (`best.pt`), and `EnsemblePredictor`
+(`framework/outcome_network.py`, `framework/chooser.py`):
+
+**1. Regularized retraining on `outcomes_sided_20261117_{1,2,3}` (`dropout=0.1`,
+`weight_decay=0.02`, `focus=0.0`, 24,000 steps, `fp16`).**
+Inspecting earlier training logs showed that with `dropout=0.0` over 40,000
+steps, overall fresh `death_auc` peaked early and fell while training loss kept
+dropping (`0.895` → `0.860` for the kept network; `0.933` → `0.837` for
+`labels_20261203_3`, where `Focus` drove fresh `death_bce` to `0.2686`).
+Trained with `dropout=0.1` for 24,000 steps on the exact same 23.3 million
+choices of `outcomes_sided_20261117_{1,2,3}`, seed 0 (`ens_sided_reg_s0`)
+beat the kept network on every head's fresh AUC and BCE:
+
+| Fresh `outcomes_fresh_sided_20261117_3` | Kept model (`dropout=0.0`, 40k) | `reg_s0` (`dropout=0.1`, 24k) |
+|---|---:|---:|
+| Overall `death_auc` / `death_bce` | `0.860` / `0.1621` | **`0.926`** / **`0.0992`** |
+| Feasible-only `death_auc` / `death_bce` | `0.932` / `0.0704` | **`0.939`** / **`0.0581`** |
+| Feasible `infeasible` / `stuck` BCE | `0.1418` / `0.3465` | **`0.1240`** / **`0.2566`** |
+| Feasible `stuck` accuracy / `progress_error` | **`0.8958`** / **`5.71`** | `0.8919` / `6.14` |
+| Mean predicted death prob (true `0.0316`) | `0.0347` | `0.0251` |
+
+Despite stronger fresh AUC and BCE, `reg_s0` finished fewer live Block SMB
+plays: **303 of 400** on seeds 120000–120199 (`1,500`-frame stall cutoff; 72
+died, 25 stalled) and **298 of 400** on seeds 121000–121199, against the kept
+network's **322** and **320** (`642 of 800`). Neither fixing the padded width-11
+surface mask (`303/400`) nor correcting dropout's eval-time death-probability
+downward shift via logit bias calibration (`db=+0.40`: `293/400`; `db=+0.60`:
+`303/400`) closed the gap. At 24k steps with `dropout=0.1`, the small 192-wide
+transformer underfit sharp deterministic geometry (`training loss 0.105` vs
+`0.065`, `progress_error 6.14` vs `5.71`). Remaining `dropout=0.1` seeds were
+cancelled.
+
+**2. Ensemble of four independently trained 40k `dropout=0.0` models
+(`sided_20261117`, `lava_20261118_3`, `lavatime_20261119_3`, `labels_20261203_3`),
+with upper-confidence death risk (`mean + risk_std * std`).**
+Tested with a `1,500`-frame stall cutoff across three disjoint seed blocks
+(1,600 plays total):
+
+| Model | Seeds 120k (of 400) | Seeds 121k (of 400) | Untouched 800 (`120k+121k`) | Gate 800 (`100k`) | All 1,600 plays |
+|---|---:|---:|---:|---:|---:|
+| Kept single model | `322` (`62` died) | `320` (`64` died) | `642` (`126` died) | **`676`** (`92` died) | `1,318` (`218` died) |
+| `ens4`, `risk_std = 0.0` | `321` (`61` died) | — | — | — | — |
+| `ens4`, `risk_std = 0.5` | `326` (`60` died) | `314` (`66` died) | `640` (`126` died) | — | — |
+| `ens4`, `risk_std = 1.0` | **`327`** (`47` died) | **`322`** (`57` died) | **`649`** (**`104` died**) | `664` (`102` died) | `1,313` (**`206` died**) |
+
+Two findings stand out:
+
+- **Ensemble disagreement cuts deaths on untouched levels, but does not break
+  through to 95%.** On the 800 untouched plays (`120k + 121k`), `ens4` at
+  `risk_std = 1.0` beat the single kept model on both blocks (`649` vs `642`),
+  cut deaths by **17.5%** (`104` vs `126`), ran faster (`1432/1496` vs
+  `1486/1500` median frames), and scored more points (`42.8` vs `38.9`).
+  However, all four models share the same small single-frame architecture
+  (192-wide, 4-layer, no temporal history, no planner-trajectory features), so
+  their shared structural blind spots keep overall completion near 81%–83%.
+- **The `100000–100399` gate carries ~4% selection bias toward the kept model.**
+  Under identical settings (`1,500`-frame cutoff), the kept model finishes
+  **84.5%** (`676/800`) on `100000–100399` (where it and recent controller
+  fixes were chosen) versus **80.25%** (`642/800`) on `120000–120199 +
+  121000–121199` (matching its earlier **80.0%** over 4,000 plays in
+  `120000–121999`). Future model promotion should be confirmed on fresh
+  untouched seeds (`120000+` / `130000+`) alongside `100000–100399`.
+
 ## What seeing costs on whole real levels (2026-12-03)
 
 Second in the plan of 2026-12-02 (requirements, section 9): the kept

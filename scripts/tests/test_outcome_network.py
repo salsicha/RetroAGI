@@ -324,3 +324,39 @@ def test_choices_the_network_is_wrong_on_are_drawn_more_and_weighed_less_learnin
     assert counts[:100].sum() / counts.sum() > 0.4
     # ...and the weights put the learning back as if all were drawn alike.
     assert abs(weighted / weights - float(value.mean())) < 0.01
+
+
+def test_ensemble_predictor_averages_and_adds_death_uncertainty(tmp_path):
+    from retroagi.framework.chooser import network_choosers
+    from retroagi.framework.outcome_network import EnsemblePredictor, load_models, save_ensemble
+
+    torch.manual_seed(0)
+    m1 = OutcomeNetwork(SPEC, OutcomeConfig(width=32, layers=1, heads=2, dropout=0.1)).eval()
+    torch.manual_seed(1)
+    m2 = OutcomeNetwork(SPEC, OutcomeConfig(width=32, layers=1, heads=2, dropout=0.1)).eval()
+    save(m1, str(tmp_path / "m1.pt"))
+    save(m2, str(tmp_path / "m2.pt"))
+    save_ensemble([m1, m2], str(tmp_path / "ens.pt"), risk_std=1.0)
+
+    loaded_csv, std_csv = load_models(f"{tmp_path / 'm1.pt'},{tmp_path / 'm2.pt'}", "cpu")
+    loaded_ens, std_ens = load_models(str(tmp_path / "ens.pt"), "cpu")
+    assert len(loaded_csv) == 2 and std_csv == 0.0
+    assert len(loaded_ens) == 2 and std_ens == 1.0
+
+    world = DOMAIN.practice(4)
+    world.reset()
+    state = DOMAIN.truth_source().read(world)
+    cands = SPACE.candidates(state)
+    p1 = EnsemblePredictor([m1], SPACE, "cpu").predict(state, cands)
+    p2 = EnsemblePredictor([m2], SPACE, "cpu").predict(state, cands)
+    p_mean = EnsemblePredictor(loaded_csv, SPACE, "cpu", risk_std=0.0).predict(state, cands)
+    p_ucb = EnsemblePredictor(loaded_ens, SPACE, "cpu", risk_std=1.0).predict(state, cands)
+    assert np.allclose(p_mean, 0.5 * (p1 + p2), atol=1e-5)
+    expected_death = np.clip(0.5 * (p1[:, 0] + p2[:, 0]) + 0.5 * np.abs(p1[:, 0] - p2[:, 0]), 0.0, 1.0)
+    assert np.allclose(p_ucb[:, 0], expected_death, atol=1e-5)
+    assert np.allclose(p_ucb[:, 1:], p_mean[:, 1:], atol=1e-5)
+
+    # network_choosers works seamlessly with ensemble checkpoints.
+    chooser = network_choosers(DOMAIN, str(tmp_path / "ens.pt"), device="cpu")("speed_run")
+    chooser.decide(state)
+    assert np.allclose(chooser.last[1], p_ucb, atol=1e-5)
