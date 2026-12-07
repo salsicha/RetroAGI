@@ -2705,6 +2705,43 @@ they died (one in a run the network gave 98% to die, a different play by
 then). As with the refusals and the landings with room above, round 3
 dies in pits less and finishes more, and the kept network finishes fewer.
 
+### Learned again with all three (2026-12-06 to 2026-12-08)
+
+Each of the three changes above helps round 3 and costs the kept
+network, which learned on the controller and planner as they were. Whether
+they help a network that learns with them is asked by learning one from
+nothing with all three (`fixes3_20261206`, by the fixed priorities, as
+`labels_20261203` was), in these forms:
+
+- a run back, or a wait, that braking cannot stop short of a pit is
+  refused, and a run's edge is asked only once Mario moves its way (the
+  form asked with the margin a run keeps from an edge; the form asked only
+  where all of him would go past the edge left the run's edge pressing him
+  toward the pit he slid to). It is not asked on a springboard, where the
+  throw is foreseen apart;
+- landings that leave room to stop are preferred, on the jump's plan and
+  its corrections in the air;
+- a run in the air lets go, or else brakes, where pressed on he falls and
+  that lands him clear, and a jump's flight is checked also the frame an
+  enemy comes into sight.
+
+The three together, played by the networks that learned without them, on
+the 800 plays:
+
+| | The kept network | Round 3 |
+|---|---|---|
+| Before | 694 (170 of the first 200; 11 pit deaths) | 649 (175; 38 pit deaths) |
+| With all three | 643 (156; 55 gained, 106 lost; 23 pit deaths) | 655 (154; 93 gained, 87 lost; 11 pit deaths) |
+
+Round 3's pit deaths fall from 38 to 11, but it dies more often by fire
+bars (17 against 8) and Hammer Bros (19 against 14), and finishes 6 plays
+more. The kept network dies 139 times against 95: more often in pits (23
+against 11), by Bowser (9 against 2), Koopas (12 against 7), lava
+fireballs and hammers (18 each against 14), less often by Bullet Bills (4
+against 11). The network learned
+with the three is to be judged on the same 800 plays, with the three, against
+the kept network's 694 without them.
+
 ## What seeing costs on whole real levels (2026-12-03)
 
 Second in the plan of 2026-12-02 (requirements, section 9): the kept
