@@ -261,6 +261,17 @@ What this rules out:
 > This project needs to be both general autonomous intelligence and a
 > practical sim-to-real platform." (2026-12-07)
 
+> "the larger plan is to distill the full game into a simplified block
+> model, then distill the block model into a learned policy. the idea is
+> to create an error rejection funnel. what seems to make this different
+> than other approaches is that we are using AI in the distillation step
+> from the full game to the lower resolution block game. where the block
+> game is optimized for efficient data generation. the final model is
+> also hierarchical, it has a high level (and slightly slower) policy for
+> error rejection (generally operating in the platonic space of the game),
+> and then a lower-level high-efficient controller for numerical error
+> rejection." (2026-12-07)
+
 The full five-phase plan with exit gates is in [roadmap.md](roadmap.md):
 
 - **Phase 0 (reset the loop):** freeze hand-patches to the controller and

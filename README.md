@@ -9,10 +9,22 @@ The project is a game-neutral framework (`retroagi/framework`) with Super
 Mario Bros as its first domain (`retroagi/domains/smb`) and Pong as its
 second (`retroagi/domains/pong`, [docs/pong.md](docs/pong.md)). It is built from
 an adaptive controller and interchangeable models, composed through
-declared interfaces ([the framework](docs/framework.md)), aiming to serve as
-both a practical sim-to-real platform and a general autonomous intelligence
-architecture that distills world models, dynamics, and fast skills from
-interaction into a fast abstract block world ([the roadmap](docs/roadmap.md)).
+declared interfaces ([the framework](docs/framework.md)).
+
+Its core thesis is a **two-stage distillation and error rejection funnel**
+([the roadmap](docs/roadmap.md)):
+
+1. **AI distillation from the full environment into a simplified block world:**
+   distill the real game or robotic world into a low-resolution, abstract block
+   model optimized specifically for fast, cheap procedural data generation.
+2. **Policy distillation from the block world into a hierarchical agent:**
+   train a two-tier error-rejection hierarchy inside that fast block world:
+   - a **slower, high-level policy** (~2–5 Hz) operating in the *platonic space*
+     of the game for strategic error rejection (avoiding traps, choosing safe
+     plans and margins); and
+   - a **high-efficiency, low-level controller** (60–1000 Hz) running every
+     frame for *numerical error rejection* (absorbing timing, physics, and
+     perception-jitter errors in plain arithmetic without invoking heavy models).
 
 **What the project must be** is in
 [docs/requirements.md](docs/requirements.md), in the project owner's words.
@@ -224,43 +236,49 @@ the kept network, with more deaths in pits (28 against 15) and fewer by
 Hammer Bros (23 against 32). A fourth round is worse: 632, against 650
 for it by the fixed rules.
 
-## Roadmap: practical sim-to-real and general autonomous intelligence
+## Roadmap: the two-stage distillation and error rejection funnel
 
-RetroAGI keeps its hierarchical fast-controller + learned-chooser split and
-uses its composable interfaces ([docs/framework.md](docs/framework.md)) to
-replace hand-written scaffolding with learned and distilled models one part
-at a time. The full plan and exit gates are in [docs/roadmap.md](docs/roadmap.md).
+What distinguishes RetroAGI from both standard RL and standard hand-built
+sim-to-real is using **AI in the first distillation step** — distilling the
+full, expensive environment into a simplified low-resolution block model
+optimized for fast data generation — and then distilling that block model into
+a **hierarchical error rejection funnel** (a slower high-level policy in
+platonic space for strategic error rejection, over a fast low-level controller
+for frame-by-frame numerical error rejection). Today's hand-written Block SMB
+and rule planner serve as scaffolding and benchmarks while we replace each part
+behind [docs/framework.md](docs/framework.md)'s interfaces. Full details and
+exit gates are in [docs/roadmap.md](docs/roadmap.md).
 
 ```mermaid
 flowchart TB
-    subgraph REAL["Real Environment (Emulator / Robot)"]
-        E["Frames, Actions, Outcomes"]
+    subgraph REAL["Real Environment (Full Game / Robot)"]
+        E["Raw Frames, Actions, Outcomes"]
     end
 
-    subgraph DISTILL["Phase 4: World and Skill Distillation"]
-        W["Learned Object-Centric World Model<br/>(distilled into fast Block World)"]
-        G["Procedural Block-World Generator<br/>(recombined motifs + uncertainty randomization)"]
+    subgraph S1["Stage 1: AI Distillation to Platonic Block Space (Phase 4)"]
+        W["AI World & Dynamics Distiller<br/>(strips visual noise into abstract rules)"]
+        G["Procedural Block-World Generator<br/>(optimized for 100x+ real-time data generation)"]
         W --> G
     end
 
-    subgraph SIM["Fast Abstract Block World (100x+ real-time)"]
-        S["Randomized Worlds +<br/>Synthetic Perception and Physics Noise"]
+    subgraph BLOCK["Simplified Block World (Fast Data Engine)"]
+        S["Randomized Platonic Worlds +<br/>Synthetic Perception & Physics Noise"]
     end
 
-    subgraph AGENT["Hierarchical Agent (framework/interfaces.py)"]
-        P["Perception + Belief Tracker<br/>(state + uncertainty)"]
-        O["Slow Decision Layer (~2-5 Hz)<br/>Calibrated Ensemble Predictor +<br/>Risk-Sensitive Chooser"]
-        K["Fast Control Layer (60-1000 Hz)<br/>Adaptive Dynamics + Distilled Skill Controller"]
+    subgraph FUNNEL["Stage 2: Hierarchical Error Rejection Funnel (Deployed Agent)"]
+        P["1. Perception & Belief<br/>(visual error rejection -> platonic state + uncertainty)"]
+        O["2. High-Level Policy (~2-5 Hz)<br/>(platonic/strategic error rejection:<br/>outcome predictor + chooser)"]
+        K["3. Low-Level Controller (60-1000 Hz)<br/>(numerical error rejection:<br/>adaptive dynamics + fast reactive control)"]
         P --> O --> K
         P --> K
     end
 
-    E -. "Phase 4: limited interaction" .-> W
+    E -. "AI distillation (bounded interaction)" .-> W
     G --> S
-    S -- "train policy and distill fast skills" --> O
-    S -- "train / adapt dynamics and skills" --> K
+    S -- "policy distillation (cheap bulk data)" --> O
+    S -- "skill & dynamics distillation" --> K
     E -- "deploy (zero-shot + safe online ID)" --> P
-    K -- "actions" --> E
+    K -- "actions every frame" --> E
 ```
 
 | Phase | Goal | Exit gate |

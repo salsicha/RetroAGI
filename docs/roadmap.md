@@ -1,42 +1,77 @@
-# Roadmap: Autonomous Intelligence and Sim-to-Real Platform
+# Roadmap: The Two-Stage Distillation and Error Rejection Funnel
 
-RetroAGI has two joint goals ([requirements.md](requirements.md)):
+RetroAGI unites a **practical sim-to-real platform** with a **general
+autonomous intelligence architecture** ([requirements.md](requirements.md))
+around one core mechanism: a **two-stage distillation and error rejection
+funnel**.
 
-1. **A practical, composable sim-to-real platform:** keep the hierarchical split between a fast reactive controller and a slower learned decision layer, fix the predictor, chooser, and domain randomization, get Super Mario Bros World 1-1 and the held-out real levels passing reliably from the screen, and replace hand-written rules with learned dynamics.
-2. **A general autonomous intelligent system:** distill the world model, dynamics, and low-level skills themselves from interaction into a fast low-resolution block world first, and then train and distill the agent inside that learned block world.
+### The core thesis
 
-Both goals share one architecture behind the interfaces in [interfaces.py](../retroagi/framework/interfaces.py) and `Domain.parts` (`--use PART=NAME`). Today's hand-written Block SMB, jump planner, and enemy rules serve as scaffolding and benchmarks: we make the sim-to-real decision loop reliable first, then replace each hand-written component with a learned or distilled equivalent one interface at a time against that working bar.
+1. **AI distillation from the full environment into a simplified block world:**
+   Instead of training policies directly in an expensive real environment (too
+   slow/unsafe) or keeping the world model as a heavy pixel/latent neural
+   network (still slow and hard to randomize cleanly), RetroAGI uses AI in the
+   *distillation step itself* — distilling the full environment into a
+   low-resolution, abstract **block model** optimized specifically for
+   ultra-fast, cheap procedural data generation (100×–1000× real-time).
+2. **Policy distillation from the block world into a hierarchical error
+   rejection funnel:** Massive randomized experience generated in that fast
+   block world is distilled into a deployed agent structured as three
+   error-rejection layers:
+   - **Perception and belief (visual error rejection):** maps raw sensory
+     frames into the clean low-resolution *platonic space* of the game (with
+     uncertainty), rejecting irrelevant visual detail.
+   - **High-level, slower policy (platonic / strategic error rejection, ~2–5 Hz):**
+     operates in the platonic block space to reject bad plans, traps, and
+     unsafe risks before committing to a skill or care level.
+   - **Low-level, high-efficiency controller (numerical error rejection, 60–1000 Hz):**
+     runs every frame in plain arithmetic or a tiny compiled policy to absorb
+     numerical, timing, physics, and perception-jitter errors between
+     high-level decisions.
+
+Crucially, for the funnel to hold end-to-end, **each layer must be trained to
+expect and reject the residual errors passed down from the layer above it** —
+which is why synthetic perception/physics noise in the block world (Phase 2)
+and online-adapting dynamics in the low-level controller (Phase 3) are integral
+to the funnel.
+
+Both goals share the interfaces in [interfaces.py](../retroagi/framework/interfaces.py)
+and `Domain.parts` (`--use PART=NAME`). Today's hand-written Block SMB, jump
+planner, and enemy rules serve as scaffolding and benchmarks: we make the
+hierarchical error-rejection agent reliable first, then replace each
+hand-written part — and finally the block simulator itself — with its learned
+or distilled equivalent one interface at a time.
 
 ```mermaid
 flowchart TB
-    subgraph REAL["Real Environment (Emulator / Robot)"]
-        E["Frames, Actions, Outcomes"]
+    subgraph REAL["Real Environment (Full Game / Robot)"]
+        E["Raw Frames, Actions, Outcomes"]
     end
 
-    subgraph DISTILL["Phase 4: World and Skill Distillation"]
-        W["Learned Object-Centric World Model<br/>(distilled into fast Block World)"]
-        G["Procedural Block-World Generator<br/>(recombined motifs + uncertainty randomization)"]
+    subgraph S1["Stage 1: AI Distillation to Platonic Block Space (Phase 4)"]
+        W["AI World & Dynamics Distiller<br/>(strips visual noise into abstract rules)"]
+        G["Procedural Block-World Generator<br/>(optimized for 100x+ real-time data generation)"]
         W --> G
     end
 
-    subgraph SIM["Fast Abstract Block World (100x+ real-time)"]
-        S["Randomized Worlds +<br/>Synthetic Perception and Physics Noise"]
+    subgraph BLOCK["Simplified Block World (Fast Data Engine)"]
+        S["Randomized Platonic Worlds +<br/>Synthetic Perception & Physics Noise"]
     end
 
-    subgraph AGENT["Hierarchical Agent (framework/interfaces.py)"]
-        P["Perception + Belief Tracker<br/>(state + uncertainty)"]
-        O["Slow Decision Layer (~2-5 Hz)<br/>Calibrated Ensemble Predictor +<br/>Risk-Sensitive Chooser"]
-        K["Fast Control Layer (60-1000 Hz)<br/>Adaptive Dynamics + Distilled Skill Controller"]
+    subgraph FUNNEL["Stage 2: Hierarchical Error Rejection Funnel (Deployed Agent)"]
+        P["1. Perception & Belief<br/>(visual error rejection -> platonic state + uncertainty)"]
+        O["2. High-Level Policy (~2-5 Hz)<br/>(platonic/strategic error rejection:<br/>outcome predictor + chooser)"]
+        K["3. Low-Level Controller (60-1000 Hz)<br/>(numerical error rejection:<br/>adaptive dynamics + fast reactive control)"]
         P --> O --> K
         P --> K
     end
 
-    E -. "Phase 4: limited interaction" .-> W
+    E -. "AI distillation (bounded interaction)" .-> W
     G --> S
-    S -- "train policy and distill fast skills" --> O
-    S -- "train / adapt dynamics and skills" --> K
+    S -- "policy distillation (cheap bulk data)" --> O
+    S -- "skill & dynamics distillation" --> K
     E -- "deploy (zero-shot + safe online ID)" --> P
-    K -- "actions" --> E
+    K -- "actions every frame" --> E
 ```
 
 ## Phases and exit gates
