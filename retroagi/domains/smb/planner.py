@@ -254,6 +254,7 @@ class Enemy:
     level: Optional[float] = None
     toward: int = 1  # a held thrown thing: the way it will be thrown (toward Mario)
     throws: bool = False
+    pad: float = 0.0  # extra safety berth from dynamics prediction uncertainty
 
     def at(self, frame: int) -> tuple:
         if self.path is not None and frame < len(self.path):
@@ -967,7 +968,7 @@ def _paths(boxes, velocities, kinds, solids, frames):
 
 
 @njit(cache=True)
-def _reached(x0, y0, x1, y1, m0, paths, stomped, frame, safe_after, solids, margin, pressed=False):
+def _reached(x0, y0, x1, y1, m0, paths, stomped, frame, safe_after, solids, margin, pressed=False, pads=None):
     """The enemy reaching Mario, landed at the box at ``frame`` and sliding
     on (buttons released), within ``safe_after`` frames (enemies ``margin``
     wider on every side),
@@ -1020,8 +1021,9 @@ def _reached(x0, y0, x1, y1, m0, paths, stomped, frame, safe_after, solids, marg
             if (stomped >> e) & 1:
                 continue
             b = paths[e, min(frame + k, last)]
+            m_e = margin + (pads[e] if pads is not None else 0.0)
             sink = SPRING_SQUASH[min(k, len(SPRING_SQUASH) - 1)] if pressed else 0
-            if x0 < b[2] + margin and b[0] - margin < x1 and y0 + sink < b[3] + margin and b[1] - margin < y1 + sink:
+            if x0 < b[2] + m_e and b[0] - m_e < x1 and y0 + sink < b[3] + m_e and b[1] - m_e < y1 + sink:
                 return e
     following = falling
     for _ in range(240):
@@ -1121,7 +1123,7 @@ def _footing(x, width, feet, solids, moving):
 
 
 @njit(cache=True)
-def _rollout(m0, x, y, x1, y1, pre_run, hold, direction, solid_paths, paths, stompable, horizon,
+def _rollout(m0, x, y, x1, y1, pre_run, hold, direction, solid_paths, paths, pads, stompable, horizon,
              airborne, steer, steer_direction, safe_after, items, margin):
     """rollout on arrays (``solid_paths``: each solid's box by frame, a
     lift carrying Mario standing on it; from the air when ``airborne``, steering
@@ -1243,7 +1245,7 @@ def _rollout(m0, x, y, x1, y1, pre_run, hold, direction, solid_paths, paths, sto
                         # throws him: watched that long, pressed down with it)
                         on = after[i, 4] > NO_SPRING
                         threat = _reached(nx, top - height, nx + width, top, m, paths, down, frame,
-                                          max(safe_after, SPRING_THROW) if on else safe_after, after, margin, on)
+                                          max(safe_after, SPRING_THROW) if on else safe_after, after, margin, on, pads)
                         if threat == SLID_OFF:
                             return _FELL, frame, nx, top - height, nx + width, top, -1, -1, stomped, got, bumped
                         if threat >= 0:
@@ -1255,8 +1257,9 @@ def _rollout(m0, x, y, x1, y1, pre_run, hold, direction, solid_paths, paths, sto
             if (down >> e) & 1:
                 continue
             b = paths[e, min(frame + 1, last)]
-            if not (nx < b[2] + margin and b[0] - margin < nx + width
-                    and ny < b[3] + margin and b[1] - margin < ny + height):
+            m_e = margin + pads[e]
+            if not (nx < b[2] + m_e and b[0] - m_e < nx + width
+                    and ny < b[3] + m_e and b[1] - m_e < ny + height):
                 continue
             touching = nx < b[2] and b[0] < nx + width and ny < b[3] and b[1] < ny + height
             across = min(nx + width, b[2]) - max(nx, b[0])
@@ -1297,15 +1300,16 @@ def blocked(x: float, start: float, width: float, top: float, feet: float, solid
 
 
 def _packed(enemies: Sequence[Enemy], frames: int) -> tuple:
-    """(paths [enemies, frames + 1, 4], stompable) for the compiled core:
-    each enemy's predicted path (or its straight course when none is)."""
+    """(paths [enemies, frames + 1, 4], pads [enemies], stompable) for the
+    compiled core: each enemy's predicted path (or its straight course when
+    none is) and its uncertainty pad."""
     paths = np.zeros((len(enemies), frames + 1, 4))
     for i, e in enumerate(enemies):
         path = np.asarray(e.path, np.float64) if e.path is not None else _straight(e, frames)
         n = min(len(path), frames + 1)
         paths[i, :n] = path[:n]
         paths[i, n:] = path[n - 1]
-    return paths, np.array([e.stompable for e in enemies], np.bool_)
+    return paths, np.array([e.pad for e in enemies], np.float64), np.array([e.stompable for e in enemies], np.bool_)
 
 
 def _outcome(raw, solids: Sequence[Solid], enemies: Sequence[Enemy], items: Sequence[Enemy] = ()) -> Outcome:
@@ -1338,10 +1342,10 @@ def rollout(motion: NESPlayerMotion, body: tuple, pre_run: int, hold: int, direc
     and ``direction`` after, until something ends it; enemies kept
     ``berth`` wider, a landing safe once none reaches him within
     ``safe_after`` frames."""
-    paths, stompable = _packed(enemies, horizon + max(safe_after, SPRING_THROW) + 1)
+    paths, pads, stompable = _packed(enemies, horizon + max(safe_after, SPRING_THROW) + 1)
     x, y, x1, y1 = (float(v) for v in body)
     raw = _rollout(_motion_array(motion), x, y, x1, y1, pre_run, hold, direction, _solid_paths(solids, horizon),
-                   paths, stompable, horizon, airborne, steer, steer_direction, safe_after,
+                   paths, pads, stompable, horizon, airborne, steer, steer_direction, safe_after,
                    _item_paths(items, solids, horizon + max(safe_after, SPRING_THROW) + 1, dynamics), float(berth))
     return _outcome(raw, solids, enemies, items)
 
@@ -1416,7 +1420,7 @@ def plan_jump(goal: Optional[Goal], motion: NESPlayerMotion, body: tuple, solids
     aim_throws(enemies, body)
     dynamics.paths(enemies, solids, frames)
     enemies = list(enemies) + coming_throws(enemies, frames)
-    paths, stompable = _packed(enemies, frames)
+    paths, pads, stompable = _packed(enemies, frames)
     item_paths = _item_paths(items, solids, frames, dynamics)
     m, packed_solids = _motion_array(motion), _solid_paths(solids, horizon)
     x, y, x1, y1 = (float(v) for v in body)
@@ -1435,7 +1439,7 @@ def plan_jump(goal: Optional[Goal], motion: NESPlayerMotion, body: tuple, solids
         if k == len(tries) and best is not None:
             break
         after = 0 if k >= len(tries) else direction
-        raw = _rollout(m, x, y, x1, y1, pre_run, hold, after, packed_solids, paths, stompable, horizon,
+        raw = _rollout(m, x, y, x1, y1, pre_run, hold, after, packed_solids, paths, pads, stompable, horizon,
                        False, steer, steer_direction, safe_after, item_paths, float(berth))
         if raw[0] != _LANDED:  # every goal ends standing
             continue
@@ -1446,7 +1450,7 @@ def plan_jump(goal: Optional[Goal], motion: NESPlayerMotion, body: tuple, solids
         # Robust: it still meets the goal from ROBUST_SHIFT pixels further
         # back (the error of a seen position).
         back = ROBUST_SHIFT * direction
-        again = _rollout(m, x - back, y, x1 - back, y1, pre_run, hold, after, packed_solids, paths,
+        again = _rollout(m, x - back, y, x1 - back, y1, pre_run, hold, after, packed_solids, paths, pads,
                          stompable, horizon, False, steer, steer_direction, safe_after, item_paths, float(berth))
         robust = again[0] == _LANDED and (
             goal is None or _meets(goal, _outcome(again, solids, enemies, items), enemies) is not None)
@@ -1507,7 +1511,7 @@ def plan_flight(goal: Optional[Goal], motion: NESPlayerMotion, body: tuple, soli
     aim_throws(enemies, body)
     dynamics.paths(enemies, solids, frames)
     enemies = list(enemies) + coming_throws(enemies, frames)
-    paths, stompable = _packed(enemies, frames)
+    paths, pads, stompable = _packed(enemies, frames)
     item_paths = _item_paths(items, solids, frames, dynamics)
     m, packed_solids = _motion_array(motion), _solid_paths(solids, HORIZON)
     x, y, x1, y1 = (float(v) for v in body)
@@ -1517,7 +1521,7 @@ def plan_flight(goal: Optional[Goal], motion: NESPlayerMotion, body: tuple, soli
     ]
     best, best_key, fallback = None, None, None
     for hold, steer, d in tries:
-        raw = _rollout(m, x, y, x1, y1, 0, hold, direction, packed_solids, paths, stompable, HORIZON,
+        raw = _rollout(m, x, y, x1, y1, 0, hold, direction, packed_solids, paths, pads, stompable, HORIZON,
                        True, steer, d, safe_after, item_paths, float(berth))
         if raw[0] != _LANDED:
             continue
@@ -1542,7 +1546,7 @@ def plan_flight(goal: Optional[Goal], motion: NESPlayerMotion, body: tuple, soli
     if fallback is not None:
         return fallback[1]
     for hold, steer, d in tries:
-        raw = _rollout(m, x, y, x1, y1, 0, hold, direction, packed_solids, paths, stompable, HORIZON,
+        raw = _rollout(m, x, y, x1, y1, 0, hold, direction, packed_solids, paths, pads, stompable, HORIZON,
                        True, steer, d, LAST_RESORT_SAFE, item_paths, float(berth))
         if raw[0] != _LANDED:
             continue

@@ -52,6 +52,10 @@ artifacts/block_smb/full_curve_*
 !/artifacts/block_smb/cuda_start_20260626_1447/
 !/artifacts/block_smb/known_good_scripted_seed20260622/
 !/artifacts/block_smb/real_block_vit_seed20260622/
+!/artifacts/block_smb/learned_dynamics.json
+/artifacts/block_pong/*
+/artifacts/pong/*
+!/artifacts/pong/distilled_world.json
 /artifacts/full_smb/*
 !/artifacts/full_smb/documented_benchmark_seed0/
 !/artifacts/full_smb/p3a_env_check.json

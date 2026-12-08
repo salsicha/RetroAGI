@@ -43,14 +43,15 @@ def test_no_network_runs_inside_the_controller():
     # The controller, its jump planner, the motion model and the models of
     # how other things move: plain arithmetic, fit for a fast control loop.
     modules = imported("retroagi/domains/smb/controller.py", "retroagi/domains/smb/planner.py",
-                       "retroagi/domains/smb/physics.py", "retroagi/framework/observed_dynamics.py")
+                       "retroagi/domains/smb/physics.py", "retroagi/framework/observed_dynamics.py",
+                       "retroagi/framework/self_motion.py")
     assert not [m for m in modules if m.split(".")[0] in DEEP_LEARNING]
     assert not [m for m in modules if m.startswith(("retroagi.framework.outcome_network", "retroagi.domains.smb.perception"))]
 
 
 def test_no_network_runs_inside_pongs_controller():
     modules = imported("retroagi/domains/pong/controller.py", "retroagi/domains/pong/block_pong.py",
-                       "retroagi/domains/pong/knob.py")
+                       "retroagi/domains/pong/knob.py", "retroagi/domains/pong/distilled_world.py")
     assert not [m for m in modules if m.split(".")[0] in DEEP_LEARNING]
     assert not [m for m in modules if m.startswith("retroagi.framework.outcome_network")]
 
@@ -58,7 +59,7 @@ def test_no_network_runs_inside_pongs_controller():
 def test_block_pong_has_nothing_of_the_real_game_in_it():
     # No emulator, no network, no picture: its rules and its practice worlds only.
     modules = imported("retroagi/domains/pong/block_pong.py", "retroagi/domains/pong/knob.py",
-                       "retroagi/domains/pong/world.py")
+                       "retroagi/domains/pong/world.py", "retroagi/domains/pong/distilled_world.py")
     assert not [m for m in modules if m.split(".")[0] in (*DEEP_LEARNING, "retro", "pygame")]
     assert not [m for m in modules if m.startswith("retroagi.domains.pong.real")]
 

@@ -145,11 +145,14 @@ def test_a_thing_in_the_air_that_does_not_fall_flies_through_everything():
 
 def test_super_mario_bros_takes_either_dynamics_model_by_name():
     rules = registry.load("smb")
-    assert rules.controller().dynamics is RULES and rules.chosen == {"dynamics": "rules", "menu": "usual"}
+    assert rules.controller().dynamics is RULES and rules.chosen == {"dynamics": "rules", "menu": "usual", "sim": "clean"}
     observed = registry.load("smb", ("dynamics=observed",))
     assert isinstance(observed.controller().dynamics, ObservedDynamics)
     assert observed.controller().dynamics is not observed.controller().dynamics  # (a new one each play)
-    assert registry.used(observed) == ("dynamics=observed", "menu=usual")
+    assert registry.used(observed) == ("dynamics=observed", "menu=usual", "sim=clean")
+    learned = registry.load("smb", ("dynamics=learned",))
+    assert isinstance(learned.controller().dynamics, ObservedDynamics)
+    assert learned.controller().dynamics.uncertainty_pad is True
     with pytest.raises(ValueError):
         registry.load("smb", ("dynamics=guessed",))
     # A controller made from another's knows what that one's model has learned, and learns apart from it.
@@ -192,3 +195,67 @@ def test_a_vision_track_gives_its_places_through_a_turn():
 
     track = Track((10, 20, 26, 36), "walker", moves=[(-1, 0), (-1, 0), (1, 0), (1, 2)])
     assert track.places(100.0, 50.0) == ((100.0, 48.0), (99.0, 48.0), (98.0, 48.0), (99.0, 48.0), (100.0, 50.0))
+
+
+def test_ballistic_projectile_passes_through_solids_under_gravity():
+    """A projectile thrown through a brick floor keeps falling under its
+    identified gravity without stopping on solids."""
+    model = ObservedDynamics()
+    brick = Solid(100, 140, 300, 156)
+    places, x, y, vy = [], 180.0, 120.0, -1.0
+    for _ in range(52):
+        places.append((x, y))
+        x += 1.0
+        vy += 0.08
+        y += vy
+    proj = shown(model, places, [GROUND, brick], width=8, height=8, kind="proj")
+    assert model.seen["proj"].through is True
+    assert model.seen["proj"].gravity == pytest.approx(0.08, abs=0.02)
+    model.paths([proj], [GROUND, brick], 20)
+    # Continues accelerating downward through everything.
+    assert proj.path[20][1] > proj.box[1] + 20 * (vy - 0.5)
+
+
+def test_ledge_patroller_learns_to_turn_back_at_ledge_ends():
+    """A walker that reverses at both ends of a raised ledge without walls
+    learns turns_at_edge and stays on the ledge instead of walking off."""
+    model = ObservedDynamics()
+    ledge = Solid(100, 140, 180, 156)
+    places = (walk(120, 130, 1.0, 55) + walk(174, 130, -1.0, 68)
+              + walk(106, 130, 1.0, 68) + walk(174, 130, -1.0, 40))
+    pacer = shown(model, places, [GROUND, ledge], width=12, height=10, kind="pacer")
+    assert model.seen["pacer"].turns_at_edge is True
+    model.paths([pacer], [GROUND, ledge], 80)
+    assert all(p[1] == pytest.approx(130.0, abs=1.0) for p in pacer.path)
+    assert min(p[0] for p in pacer.path) >= ledge.x0 - 8
+
+
+def test_circular_orbit_is_identified_from_track_alone():
+    """A rotating hazard moving in a circle is predicted along its orbit from
+    its recent track with no domain-specific hub or turn inputs."""
+    import math
+
+    model = ObservedDynamics()
+    cx, cy, r, omega = 200.0, 140.0, 32.0, 0.08
+    places = [(cx + r * math.cos(omega * t), cy + r * math.sin(omega * t)) for t in range(20)]
+    orb = shown(model, places, [GROUND], width=8, height=8, kind="orb")
+    model.paths([orb], [GROUND], 24)
+    theta_end = omega * (19 + 24)
+    assert orb.path[24][0] == pytest.approx(cx + r * math.cos(theta_end), abs=1.5)
+    assert orb.path[24][1] == pytest.approx(cy + r * math.sin(theta_end), abs=1.5)
+
+
+def test_priors_save_reload_and_passive_uncertainty_pad(tmp_path):
+    """Learned priors round-trip through JSON, and passive prediction errors
+    drive a positive uncertainty safety pad."""
+    model = ObservedDynamics(uncertainty_pad=True)
+    # Jittery unpredictable motion drives a positive passive error pad.
+    places = [(100.0 + 3.0 * t + (6.0 if t % 5 == 0 else -4.0), 180.0) for t in range(40)]
+    erratic = shown(model, places, [GROUND], width=10, height=10, kind="erratic")
+    assert model.seen["erratic"].err_samples > 0
+    assert model.uncertainty(erratic) > 0.0
+    out = tmp_path / "priors.json"
+    model.save_priors(out)
+    reloaded = ObservedDynamics.from_priors(out, uncertainty_pad=True)
+    assert reloaded.seen["erratic"].err_samples == model.seen["erratic"].err_samples
+    assert reloaded.uncertainty(erratic) == pytest.approx(model.uncertainty(erratic))

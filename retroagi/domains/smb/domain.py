@@ -35,6 +35,7 @@ TRY_POWER_UPS = 0.5
 PROBE_SURFACES = 3
 PROBE_PROGRESS = 16
 DEFAULT_VISION = "data/full_vit/full_vit_scene.pth"
+DEFAULT_LEARNED_DYNAMICS = "artifacts/block_smb/learned_dynamics.json"
 
 
 class SuperMarioBros:
@@ -65,6 +66,10 @@ class SuperMarioBros:
             "rules": lambda: RULES,
             "observed": lambda: ObservedDynamics(gravity=ENEMY_GRAVITY, fastest=ENEMY_FALL, reach=FEET_BELOW + 2,
                                                  wall_depth=WALL_DEPTH, ignored=("edge",)),
+            "learned": lambda: ObservedDynamics.from_priors(
+                DEFAULT_LEARNED_DYNAMICS, gravity=ENEMY_GRAVITY, fastest=ENEMY_FALL,
+                reach=FEET_BELOW + 2, wall_depth=WALL_DEPTH, ignored=("edge",), uncertainty_pad=True,
+            ),
         },
         "menu": {name: (lambda m=menu: m) for name, menu in MENUS.items()},
         "sim": {"clean": lambda: False, "noisy": lambda: True},

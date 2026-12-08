@@ -3324,3 +3324,43 @@ improved with its own data.)
 5. **What a model may keep from one play to the next** is the user's to
    decide: its memory starts empty at each play, and what it learns of a
    type in one play would serve the next.
+
+## Phase 3: learned, online-adapting dynamics and self-motion identification (2026-12-08)
+
+`retroagi/framework/observed_dynamics.py` now learns per-type dynamics priors
+from passive practice-world observation (`--use dynamics=learned`, persisted
+to `artifacts/block_smb/learned_dynamics.json`) while continuing to adapt
+online during play — with no hand-written enemy motion rules and zero
+deep-learning imports:
+
+- **Ballistic projectiles & fountains:** entities passing through solids under
+  gravity (`through` decided statistically from solid-pass vs solid-rest frame
+  counts, with leading flat frames trimmed before fitting gravity so walking
+  off a ledge does not dilute curvature).
+- **Ledge-turning patrol:** distinguishes edge-turning patrollers from
+  ledge-falling walkers automatically and reverses them at supporting edges.
+- **Circular orbits:** fits constant-speed circular orbits directly from tracks
+  (rejecting linear-x parabolas) without reading domain-specific hub coordinates.
+- **Passive prediction-error margins:** evaluates 8-frame predictions passively
+  and widens the planner's hazard clearance (`Enemy.pad`) for high-error types.
+
+Across all 14 Block SMB entity types, passive observation recovers the true
+gravities and bounces cleanly (`walker` and `pacer` `g=0.200`, `hopper`
+`g=0.120` & `bounce=3.19`, `fountain` `g=0.109`, `thrown` `g=0.0625`,
+`thrower` `g=0.250`, `jumper` `g=0.0586`, `plant` `pace=0.55` & `out=4.0`,
+`turner` orbiting).
+
+Scored with the same unchanged ensemble (`ens7_dr_20261208.pt`):
+
+| Benchmark | `dynamics=observed` | `dynamics=learned` (Phase 3) | `dynamics=rules` (hand-written) |
+|---|---|---|---|
+| Untouched Block SMB (`120k`, 400 plays) | 272 / 400 (68.0%, 118 deaths) | **309 / 400 (77.3%, 83 deaths)** | 351 / 400 (87.8%, 40 deaths) |
+| Real SMB memory, all 8 levels (64 plays) | — | **27 / 64 (42.2%)**, 1-1: **8/8**, 8-1: **1/8** | 31 / 64 (48.4%) |
+| Real SMB memory, held-out 4-1/6-1/7-1/8-1 (32 plays) | — | **12 / 32 (37.5%)** | 14 / 32 (43.8%) |
+
+In addition, `retroagi/framework/self_motion.py` adds domain-agnostic passive
+self-motion identification: from raw `(x, y, direction, jump, grounded, run)`
+interaction trajectories alone, it recovers Mario's walk and run top speeds
+(`1.50`, `2.50`), accelerations, terminal fall speed (`4.25`), and slow/fast
+jump takeoff and gravity regimes, matching `NESPlayerMotion` across unseen
+jump arcs (`scripts/tests/test_self_motion.py`).

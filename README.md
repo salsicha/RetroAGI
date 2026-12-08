@@ -309,6 +309,10 @@ python -m retroagi.framework.play --domain smb --level Level1-1 --source vision 
 # Pong: learn in Block Pong, then play the real game from the screen
 DOMAIN=pong scripts/learn_in_block_smb.sh NAME
 python -m retroagi.framework.play --domain pong --level Start --source vision --model data/outcome/outcome_pong1.pt
+# Phase 4: distill Block Pong from bounded interaction, then play with --use world=distilled
+python -m retroagi.domains.pong.distill --output artifacts/pong/distilled_world.json
+# Phase 3: identify entity dynamics priors from practice worlds (--use dynamics=learned)
+python -m retroagi.framework.observed_dynamics --domain smb --output artifacts/block_smb/learned_dynamics.json
 # run the tests
 python -m pytest scripts/tests
 ```
@@ -330,7 +334,8 @@ retroagi/
     agent.py                     # the loop: state, chooser, controller, one action a frame
     outcome_network.py           # predicts every choice's outcome in one pass
     chooser.py                   # the fixed priorities on those predictions
-    observed_dynamics.py         # a dynamics model fitted to what is seen of each thing
+    observed_dynamics.py         # learned + online-adapting entity dynamics with uncertainty margins
+    self_motion.py               # passive self-motion kinematics identification from interaction
     registry.py                  # domains by name; their parts' alternatives (--use PART=NAME)
     sampling.py, training.py     # outcomes measured in practice worlds; the network trained on them
     practice.py, bench.py, play.py   # practice worlds, obstacle benches, whole levels
@@ -346,6 +351,7 @@ retroagi/
   domains/pong/                  # Pong (the Atari 2600 cartridge)
     domain.py                    # the game as the framework sees it
     block_pong.py, knob.py       # Block Pong: the game's rules in plain arithmetic
+    distill.py, distilled_world.py  # Stage 1 AI world distiller and compiled fast Distilled Block Pong
     world.py                     # its practice worlds: points from random situations
     controller.py, choices.py    # returns with a part of the paddle, rests; the state as numbers
     game.py, real.py             # the real game in the emulator, read from its memory or the screen
