@@ -15,14 +15,25 @@ and the chooser's rule on it never decides anything).
 """
 
 from copy import copy
+from pathlib import Path
 
 from retroagi.framework.chooser import OutcomeChooser
 
 from .choices import SPACE
 from .controller import Controller
+from .distilled_world import DistilledController, DistilledPongModel, DistilledPongWorld
 from .game import STAY
 from .scripted_chooser import ScriptedChooser
 from .world import PRACTICES, RETURN, BlockPongWorld, TruthSource, random_situation
+
+DEFAULT_DISTILLED = "artifacts/pong/distilled_world.json"
+
+
+def _load_distilled(path: str = DEFAULT_DISTILLED) -> DistilledPongModel:
+    p = Path(path)
+    if p.exists():
+        return DistilledPongModel.load(p)
+    return DistilledPongModel()
 
 
 class Pong:
@@ -36,16 +47,35 @@ class Pong:
     pace = RETURN / 240  # a return in the time the ball takes across and back
     space = SPACE
     sources = ("memory", "vision")
-    parts: dict = {}
-    chosen: dict = {}
+    parts: dict = {"world": {"hand": None, "distilled": _load_distilled}}
+    chosen: dict = {"world": "hand"}
     network_parts = ()
 
     def using(self, **choices) -> "Pong":
-        for part in choices:
-            raise ValueError(f"no {part} part with alternatives in Pong")
-        return copy(self)
+        out = copy(self)
+        out.chosen = dict(self.chosen)
+        for part, name in choices.items():
+            if part not in self.parts:
+                raise ValueError(f"no {part} part with alternatives in Pong")
+            if name not in self.parts[part]:
+                raise ValueError(f"no {name!r} for {part} in Pong: one of {tuple(self.parts[part])}")
+            out.chosen[part] = name
+        out._distilled_model = None
+        return out
 
-    def controller(self) -> Controller:
+    def _model(self):
+        if self.chosen.get("world") != "distilled":
+            return None
+        cached = getattr(self, "_distilled_model", None)
+        if cached is None:
+            cached = self.parts["world"]["distilled"]()
+            self._distilled_model = cached
+        return cached
+
+    def controller(self):
+        model = self._model()
+        if model is not None:
+            return DistilledController(model)
         return Controller()
 
     def chooser(self, predictor, mode: str) -> OutcomeChooser:
@@ -56,7 +86,10 @@ class Pong:
 
     practices = PRACTICES
 
-    def practice(self, seed: int, kind: str = "level") -> BlockPongWorld:
+    def practice(self, seed: int, kind: str = "level"):
+        model = self._model()
+        if model is not None:
+            return DistilledPongWorld(model, model.random_situation(seed, kind), kind)
         return BlockPongWorld(random_situation(seed, kind), kind)
 
     def truth_source(self) -> TruthSource:

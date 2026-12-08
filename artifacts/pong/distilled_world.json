@@ -1,0 +1,62 @@
+{
+  "ball_vx": 1,
+  "bottom_wall": 206,
+  "bounce_table": {
+    "-1": -2,
+    "-2": -2,
+    "-3": -2,
+    "-4": -3,
+    "0": -2,
+    "1": -1,
+    "10": 1,
+    "11": 1,
+    "12": 1,
+    "13": 2,
+    "14": 2,
+    "15": 2,
+    "16": 2,
+    "2": -1,
+    "3": -1,
+    "4": -1,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 1
+  },
+  "even_row_catch": true,
+  "knob_intercept": null,
+  "knob_slope": null,
+  "opp_rest": 8,
+  "opp_step": 2,
+  "our_bottom": 219,
+  "our_cadence": 2,
+  "our_reach": [
+    -2,
+    16
+  ],
+  "our_top": 38,
+  "our_turn_x": [
+    188,
+    192
+  ],
+  "past_them": 52,
+  "past_us": 205,
+  "serve_wait": 63,
+  "serve_x_left": 127,
+  "serve_x_right": 129,
+  "serve_y_down": 127,
+  "serve_y_up": 125,
+  "their_reach": [
+    -4,
+    13
+  ],
+  "their_serve_top": 125,
+  "their_turn_x": [
+    64,
+    68
+  ],
+  "top_wall": 45,
+  "wall_nudge": 1,
+  "win": 21
+}

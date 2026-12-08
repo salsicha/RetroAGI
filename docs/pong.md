@@ -241,8 +241,54 @@ With a stand-in for the network that sees exactly what the screen allows
 (heights in two-line rows), the tracker settles on the exact state in
 5,971 of 5,979 frames of Block Pong (`scripts/tests/test_pong_seeing.py`).
 
+## Distilling Block Pong from interaction (2026-12-08)
+
+Block Pong above was measured and written by hand. As the first end-to-end
+proof of the two-stage distillation thesis ([roadmap.md](roadmap.md), Phase 4),
+`retroagi/domains/pong/distill.py` now distills a complete, fast Block Pong
+automatically from bounded exploratory play in the real emulator — with no
+hand-written wall bounds, paddle zones, bounce table, opponent cadence, or
+serve timing — and compiles the discovered rules into
+`retroagi/domains/pong/distilled_world.py` (`--use world=distilled`).
+
+**Stage 1: world distillation from bounded interaction.** Playing 16,000
+exploratory frames in the emulator (about 13 seconds) recovers:
+
+| Rule | Real game | Distilled (`artifacts/pong/distilled_world.json`) |
+|---|---|---|
+| Ball horizontal speed, walls, wall bounce nudge | `1`, `(45, 206)`, `1` | `1`, `(45, 206)`, `1` |
+| Our paddle contact x-zone, height range, cadence | `(188, 192)`, `(38, 219)`, `2` | `(188, 192)`, `(38, 219)`, `2` |
+| Opponent contact x-zone, step, hidden rest cadence | `(64, 68)`, `2`, `8` | `(64, 68)`, `2`, `8` |
+| Scoring x-lines and serve wait | `205`, `52`, `63` | `205`, `52`, `63` |
+| Bounce speed table (`-4` to `+16`, 21 offsets) | 6 bands (`-3` to `+2`) | **21 of 21 offsets exact** |
+
+On 5,000 held-out frames of real Atari Pong, the distilled world agrees
+exactly on **99.94%** of ball frames (**100.00%** within 2 pixels),
+**100.00%** of our paddle frames, **99.94%** of opponent frames, and
+**100.00%** of scores, while running in plain arithmetic at **310,000 to
+702,000 frames a second** (5,100× to 11,700× real-time) with no emulator or
+deep-learning imports. A companion unsupervised pixel mode (`--source pixels`)
+also discovers the playfield walls, ball, agent paddle (by action-motion
+correlation), opponent paddle, speeds, and period-8 rest cadence directly
+from raw RGB screens with zero game-memory reads.
+
+**Stage 2: policy training and zero-shot transfer.** Using the framework's
+unchanged commands inside `--domain pong --use world=distilled` (where both
+the practice world and the fast controller use only the distilled rules):
+
+- Sampling 250 random points and 300 return scenes (14,533 choices) took 19
+  seconds; training a fresh outcome network for 15,000 steps took about 3
+  minutes (`artifacts/block_pong/outcome_distilled_1/outcome.pt`).
+- On the distilled practice exam: **100 of 100** random points won and
+  **100 of 100** return scenes passed.
+- Deployed zero-shot to real Atari Pong (`--use world=distilled`): won
+  **21 to 0** in **4 of 4** plays from game memory and **4 of 4** plays from
+  the screen alone (8,658 to 8,676 frames a game, zero points conceded).
+
 ## Next
 
-1. A third domain, or back to Super Mario Bros with what Pong showed: a
-   controller exact in the practice world's own rules, and a tracker that
-   keeps every state the screen allows rather than one guess.
+1. Scale Stage 1 world distillation to Super Mario Bros: combine passive
+   self-motion identification (`framework/self_motion.py`) and learned entity
+   dynamics (`framework/observed_dynamics.py`) with procedural motif grammar
+   discovery from bounded interaction.
+2. Validate the full distilled pipeline on a third unseen domain (Phase 5).
