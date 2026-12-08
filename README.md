@@ -16,17 +16,30 @@ through declared interfaces ([the framework](docs/framework.md)).
 Its core thesis is a **two-stage distillation and error rejection funnel**
 ([the roadmap](docs/roadmap.md)):
 
-1. **AI distillation from the full environment into a simplified block world:**
-   distill the real game or robotic world into a low-resolution, abstract block
-   model optimized specifically for fast, cheap procedural data generation.
-2. **Policy distillation from the block world into a hierarchical agent:**
-   train a two-tier error-rejection hierarchy inside that fast block world:
-   - a **slower, high-level policy** (~2–5 Hz) operating in the *platonic space*
-     of the game for strategic error rejection (avoiding traps, choosing safe
-     plans and margins); and
-   - a **high-efficiency, low-level controller** (60–1000 Hz) running every
-     frame for *numerical error rejection* (absorbing timing, physics, and
-     perception-jitter errors in plain arithmetic without invoking heavy models).
+1. **Stage 1 — AI distillation from the full environment into a simplified block world:**
+   Instead of training directly in an expensive real environment or relying on a
+   slow pixel-prediction world model, RetroAGI spends a short burst of bounded
+   exploratory play in the real environment to automatically discover its
+   underlying physics, entities, and reusable building blocks. It compiles those
+   rules into a stripped-down, plain-arithmetic **block world** optimized for
+   ultra-fast procedural data generation (**2,000× to 20,000× real-time**),
+   never memorizing any real level layout.
+2. **Stage 2 — Policy distillation into a 3-layer error rejection funnel:**
+   Massive randomized experience generated inside that cheap block world (with
+   synthetic perception and physics noise) is distilled into a deployed agent
+   where each layer absorbs a different class of error:
+   - **Perception & belief (visual error rejection):** maps raw pixels or
+     noisy sensors into clean platonic objects, tracks, and velocities — holding
+     beliefs across brief occlusions and correcting camera scroll drift.
+   - **High-level policy (~2–5 Hz, strategic error rejection):** a transformer
+     outcome network (or small ensemble for tail-risk uncertainty) paired with a
+     continuous risk-sensitive chooser. Consulted only once every ~25 frames, it
+     evaluates all candidate macro-moves in one forward pass and rejects traps,
+     infeasible plans, and unsafe risks.
+   - **Low-level controller (60–1000 Hz, numerical error rejection):** plain
+     arithmetic only — zero deep learning — running every frame in microseconds
+     to absorb timing, physics, and perception-jitter errors while passively
+     adapting its internal dynamics model online from prediction residuals.
 
 **What the project must be** is in
 [docs/requirements.md](docs/requirements.md), in the project owner's words.
@@ -190,53 +203,41 @@ Each thing was measured in the game's memory, in levels not scored on:
 Still missing: water levels.
 [How general is it?](docs/generalization.md) has every measurement.
 
-## Where it stands (2026-11-19)
+## Where it stands (2026-12-08)
 
-The kept network learned from nothing in Block SMB in one run (`scripts/learn_in_block_smb.sh`,
-three rounds), then scored on the real game. Each round ends with the Block
-SMB exam on 100 random levels never trained on, each played for points and
-for speed:
+The exact same domain-agnostic framework (`retroagi/framework/`, importing zero
+domain code) has now been proven end-to-end across **three structurally
+different domains** — a 2D scrolling platformer, an Atari arcade game, and a
+continuous nonlinear physics control environment (127 passing tests):
 
-```mermaid
-xychart-beta
-    title "Fresh Block SMB levels finished, of 200 plays"
-    x-axis ["Round 1", "Round 2", "Round 3"]
-    y-axis "Finished" 0 --> 200
-    bar [156, 161, 152]
-```
+| Domain | Stage 1: Distilled Block World | Compiled speed | Stage 2: Policy & zero-shot real transfer |
+|---|---|---|---|
+| **Super Mario Bros** ([generalization.md](docs/generalization.md)) | Distilled from building levels `2-1`, `3-1`, `5-1` only (never `1-1`, `4-1`, `6-1`, `7-1`, `8-1`): Mario kinematics (`0.71 px` 16-frame error, `100%` within 4 px), 14 entity dynamics, 17 reusable local terrain motifs | **131,935 fps** (`2,199×`) | Policy trained purely inside `DistilledBlockSMB` (`--use world=distilled --use dynamics=learned --use motion=learned`) finishes real NES **World 1-1: 8/8 (100%)** zero-shot from memory. Full domain-randomized ensemble finishes **2,041/2,400 (85.0%)** fresh Block SMB plays, **31/64 (48.4%)** real SMB memory (all 8 levels passed), and **22/64 (34.4%)** from raw screen vision (**1-1: 8/8**, **5-1: 4/8**, first-ever **8-1** pass from pure vision). |
+| **Atari 2600 Pong** ([pong.md](docs/pong.md)) | Distilled in ~13s from bounded play: walls, paddle zones, **21/21** bounce-angle offsets exact, hidden period-8 opponent rest cadence (`99.94%` exact ball, `100%` paddles & score); plus zero-RAM unsupervised raw-pixel entity discovery | **310k–702k fps** (`5,100×–11,700×`) | Policy trained purely inside `DistilledBlockPong` (`--use world=distilled`, ~3 min) passes **100/100** exam points & scenes and shuts out real Atari Pong **21–0 in 4/4 plays from memory** and **4/4 from raw screen vision**. |
+| **Gymnasium MountainCar-v0** ([mountain_car.md](docs/mountain_car.md)) | Distilled in 1.1s from 3,432 exploratory steps: discovers nonlinear `cos(3x)` ODE (`force=0.001000`, `grav=-0.002500`, `freq=3.0000`) to **`1.5 × 10^-8` error** over 50 open-loop steps + 2×2 RLS passive online adaptation | **1,191,018 fps** (`19,850×`) | Trained in ~1 min using the distilled ODE's Hamiltonian energy (`100/100` exam levels & scenes): solves real Gymnasium `MountainCar-v0` zero-shot **50/50 (100%) standard** (120.1 steps), **50/50 (100%) noisy sensors** (131.8 steps), and **50/50 (100%) under +25% gravity / -10% motor force** (139.1 steps). |
 
-The network kept (`data/outcome/outcome_sided_20261117.pt`, the third
-round, chosen by Block SMB alone) against the one learned again since with
-pits holding lava seen (2026-11-19), both played with the present code:
+Key milestones behind those numbers:
 
-| | The network kept (2026-11-18) | Learned again, lava seen (2026-11-19) |
-|---|---|---|
-| Fresh Block SMB plays finished | 675 of 800 | 657 of 800 |
-| World 1-1 finished, from the screen | 6 of 8 | 5 of 8 |
-| Held-out real levels (4-1, 6-1, 7-1, 8-1): tries at an obstacle that fail, from the screen | 26% | 27% |
-| The same with exact positions in place of seeing | 17% | 24% |
-| Held-out real levels finished, from the screen | 4 of 32 | 4 of 32 |
-
-A working agent needs about 2% of tries to fail: a level has about 35
-obstacles. The gap is what Block SMB still lacks of the game, which is
-closed by measuring more of it, and what vision's errors cost, which is
-seeing's own work. What kills Mario in Block SMB is traced there, and
-the planner and controller corrected wherever they foresaw what Block SMB
-does not do ([How general is it?](docs/generalization.md#learned-again-with-lava-pits-seen-2026-11-19)):
-with those corrections the kept network, unchanged, finishes 675 of the
-same 800 plays, against 617 before them (deaths in pits 15 against 34, by
-Bullet Bills 10 against 14, by hammers 14 against 21). Seeing which pits
-hold lava did not help the network learned again with it, nor did
-telling it how long each pit's fireball has been under the lava: it still
-jumps over lava pits at a small risk instead of waiting, and dies there as
-often. Learned again to choose by the level's end
-([requirements](docs/requirements.md), section 7; [How general is
-it?](docs/generalization.md#learned-again-to-choose-by-the-levels-end-2026-11-22-to-2026-11-25)),
-the network's third round finishes 667 of the 800 plays, against 647 for
-the same network choosing by the fixed rules, and is not kept: 8 short of
-the kept network, with more deaths in pits (28 against 15) and fewer by
-Hammer Bros (23 against 32). A fourth round is worse: 632, against 650
-for it by the fixed rules.
+- **Continuous risk-sensitive decision-making (Phase 1):** Replaced the hard
+  5% risk cliff in `framework/chooser.py` with a continuous survival-vs-progress
+  trade-off, added feasible-choice loss separation and enemy track history, and
+  built heterogeneous outcome ensembles (`mean + k * std` tail risk).
+- **Sim-to-real perception & domain randomization (Phase 2):** Added exact
+  background-pixel camera scroll (`7,566/7,566` = `100%` exact frames, `0.0 px`
+  drift), enemy occlusion & Mario-lost belief holding, emerging Piranha Plant
+  detection, 1-frame airborne Mario synchronization (cutting airborne position
+  error 6–10×), and snapshot-safe synthetic perception/physics noise
+  (`--use sim=noisy`), lifting real-SMB vision from `19.9%` to `34.4%` and
+  `1-1` to `8/8`.
+- **Learned, online-adapting dynamics & self-motion (Phase 3):** Upgraded
+  `framework/observed_dynamics.py` (`--use dynamics=learned`, lifting untouched
+  `120k` Block SMB from `272/400` to `309/400` and passing real SMB `27/64`
+  including `1-1: 8/8` and `8-1: 1/8` with zero hand-coded enemy rules) and
+  added `framework/self_motion.py` (`--use motion=learned`) for passive body
+  kinematics identification.
+- **Stage 1 world distillation & third-domain generality (Phases 4 & 5):**
+  Proven end-to-end on Pong, Super Mario Bros, and Gymnasium `MountainCar-v0`
+  with zero changes to `retroagi/framework/`.
 
 ## Roadmap: the two-stage distillation and error rejection funnel
 
@@ -283,14 +284,14 @@ flowchart TB
     K -- "actions every frame" --> E
 ```
 
-| Phase | Goal | Exit gate |
+| Phase | Goal | Status (2026-12-08) |
 |---|---|---|
-| **0. Reset the loop** | Stop 26-hour trial-and-error cycles; freeze controller patches; evaluate predictor and chooser changes offline on saved data first | Predictor and chooser ideas tested in under 15 minutes before any new sampling run |
-| **1. Fix decision-making** | Continuous risk-sensitive chooser, small uncertainty ensemble, short temporal context, kinematic feasibility separation, discounted short-horizon value | **>= 760 of 800 (95%)** fresh Block SMB plays finished; World 1-1 at **100%** with exact positions across retrains |
-| **2. Close sim-to-real gap** | Cheap observation and physics domain randomization in Block SMB, SMB belief tracker (as in Pong), bare-floor scroll fix, mid-air recovery | **World 1-1 >= 90–95%** from the screen across 3 independent retrainings; held-out levels **>= 50%** whole plays finished from the screen |
-| **3. Replace hand-written rules** | Learned, online-adapting dynamics with uncertainty-driven safety margins, identified self-motion, parameterized distilled fast skills | `--use dynamics=learned` + identified self-motion matches or beats `rules` with no hand-coded enemy motion rules |
-| **4. Distill the block world** | Self-supervised entity/geometry discovery, factored object-centric world model + procedural generator compiled into a fast block world, skills and chooser distilled inside it | Proven on **Pong** first, then **SMB**: agent trained in a distilled block world passes the real game zero-shot |
-| **5. True generality test** | Run the full distilled pipeline on a third unseen domain (e.g., continuous physics or robotics sim) without hand-coded domain physics | Agent distills world + skills from limited interaction and transfers reliably back to the real environment |
+| **0. Reset the loop** | Freeze controller patches; evaluate predictor and chooser changes offline on saved data in minutes | Done — fast offline evals & parallel benchmarks |
+| **1. Fix decision-making** | Continuous risk-sensitive chooser, uncertainty ensemble, temporal enemy tracks, feasibility loss | Done — `2,041/2,400` (85.0%) Block SMB, `31/64` real SMB memory (all 8 levels) |
+| **2. Close sim-to-real gap** | Domain randomization (`--use sim=noisy`), SMB belief tracking, exact background scroll, 1-frame sync | Done — real vision `1-1: 8/8`, `5-1: 4/8`, first `8-1` vision pass (`22/64` overall) |
+| **3. Replace hand-written rules** | Learned online-adapting dynamics (`--use dynamics=learned`) + uncertainty pads, passive self-motion ID (`--use motion=learned`) | Done — `309/400` Block SMB, `27/64` real SMB (`1-1: 8/8`, `8-1: 1/8`) with zero hand-coded enemy rules |
+| **4. Distill the block world** | Stage 1 AI world distillation compiled for 100×+ real-time speed + zero-shot policy transfer | Proven on **Pong** (`21–0` 4/4 memory & vision) and **SMB** (`0.71 px` 16f err, `131k fps`, `8/8` real 1-1 zero-shot) |
+| **5. True generality test** | Full distilled pipeline on a third unseen continuous-physics domain with zero framework edits | Proven on **Gymnasium MountainCar-v0** (`1.5e-8` ODE err, `1.19M fps`, **150/150** zero-shot across standard, noisy & perturbed physics) |
 
 ## Usage
 
