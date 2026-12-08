@@ -105,6 +105,7 @@ class OutcomeConfig:
     layers: int = 4
     heads: int = 4
     dropout: float = 0.0
+    norm_first: bool = False
     # How many of each group's numbers the network reads (the first ones;
     # empty: all of them). A network trained before a group gained numbers
     # reads fewer.
@@ -123,7 +124,8 @@ class OutcomeNetwork(nn.Module):
         self.reads = tuple(config.reads) or tuple(g.width for g in spec.groups)
         self.inputs = nn.ModuleList(nn.Linear(read, w) for read in self.reads)
         self.kind = nn.Embedding(len(spec.groups), w)
-        layer = nn.TransformerEncoderLayer(w, config.heads, 4 * w, dropout=config.dropout, batch_first=True)
+        layer = nn.TransformerEncoderLayer(w, config.heads, 4 * w, dropout=config.dropout, batch_first=True,
+                                           norm_first=config.norm_first)
         self.encoder = nn.TransformerEncoder(layer, config.layers)
         self.outputs = nn.ModuleList(nn.Linear(w, g.heads * n) for g in spec.groups)
         if n > AFTER:

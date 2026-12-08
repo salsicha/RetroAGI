@@ -399,7 +399,7 @@ def measure(model, data: Data, batch: int = 8192) -> dict:
 def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = STEPS, batch: int = BATCH,
           seed: int = 0, config: OutcomeConfig = OutcomeConfig(), half_life: float = 0.0,
           focus: float = FOCUS, weight_decay: float = 0.01, amp: bool = False,
-          eval_every: int = 0) -> dict:
+          eval_every: int = 0, grad_clip: float = 0.0) -> dict:
     torch.manual_seed(seed)
     device = select_device("auto")
     spec = domain.space.spec
@@ -428,10 +428,15 @@ def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = 
         drawn.learned(rows, chances_missed(predicted.float(), target.float()))
         if use_amp:
             scaler.scale(loss).backward()
+            if grad_clip > 0.0:
+                scaler.unscale_(optimizer)
+                nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             scaler.step(optimizer)
             scaler.update()
         else:
             loss.backward()
+            if grad_clip > 0.0:
+                nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             optimizer.step()
         schedule.step()
         if step % period == 0 or step == steps:
@@ -469,6 +474,8 @@ def main(argv=None) -> int:
     parser.add_argument("--layers", type=int, default=defaults.layers, help="transformer layers")
     parser.add_argument("--heads", type=int, default=defaults.heads, help="attention heads a layer")
     parser.add_argument("--dropout", type=float, default=defaults.dropout, help="transformer dropout")
+    parser.add_argument("--norm-first", action="store_true", help="use Pre-LN transformer layers")
+    parser.add_argument("--grad-clip", type=float, default=0.0, help="clip gradient norm (0: disabled)")
     parser.add_argument("--weight-decay", type=float, default=0.01, help="AdamW weight decay")
     parser.add_argument("--seed", type=int, default=0, help="random seed")
     parser.add_argument("--amp", action="store_true", help="use fp16 mixed precision on CUDA")
@@ -481,10 +488,11 @@ def main(argv=None) -> int:
                         help="do not learn how the task ends (outcomes sampled with --then 0)")
     args = parser.parse_args(argv)
     config = OutcomeConfig(width=args.width, layers=args.layers, heads=args.heads, dropout=args.dropout,
-                           outputs=FIRST_PREDICTIONS if args.no_ends else 0)
+                           norm_first=args.norm_first, outputs=FIRST_PREDICTIONS if args.no_ends else 0)
     final = train(registry.chosen(args), args.data, args.fresh, args.output, args.steps, args.batch,
                   seed=args.seed, config=config, half_life=args.half_life, focus=args.focus,
-                  weight_decay=args.weight_decay, amp=args.amp, eval_every=args.eval_every)
+                  weight_decay=args.weight_decay, amp=args.amp, eval_every=args.eval_every,
+                  grad_clip=args.grad_clip)
     print(json.dumps(final["fresh"], indent=1))
     return 0
 

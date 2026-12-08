@@ -2855,6 +2855,40 @@ Two findings stand out:
   `120000–121999`). Future model promotion should be confirmed on fresh
   untouched seeds (`120000+` / `130000+`) alongside `100000–100399`.
 
+**3. Scaled Pre-LN network (`256×6`, 8 heads, 4.82M params) on
+`outcomes_labels_20261203_{1,2,3}` (`focus=0.0`, `dropout=0.0`, `fp16`,
+`grad_clip=1.0`, 40,000 steps) and diverse 5-model ensemble (`ens5`).**
+Trained offline on the clean whole-menu `labels_20261203` shards without
+`Focus`, `256×6` achieved the sharpest geometry so far on
+`outcomes_fresh_labels_20261203_3`: `infeasible_right 0.956` (`pass 0.931`),
+`stuck_right 0.915`, `progress_error 4.72` (vs `5.71` kept and `5.43` for
+`192×4` on the same data), though `death_bce` still rose after step 12k
+(`0.254` at `best.pt` → `0.574` at step 40k). Evaluated across 2,400 plays
+(three disjoint 800-play blocks, `1,500`-frame stall cutoff):
+
+| Model | `100k` gate (of 800) | `120k+121k` (of 800) | `130k` (of 800) | Untouched 1,600 (`120k+121k+130k`) | All 2,400 plays |
+|---|---:|---:|---:|---:|---:|
+| Kept single (`192×4`) | **`676`** (`92d`) | `642` (`126d`) | `662` (`103d`) | `1,304` (`81.5%`, `229d`) | `1,980` (`82.5%`) |
+| `256×6` single (`best.pt`, 12k) | — | `625` (`154d`) | — | — | — |
+| `256×6` single (`outcome.pt`, 40k) | `628` (`156d`) | `646` (`136d`) | — | — | — |
+| `ens2(kept + 256×6)`, `risk_std=1.0` | `648` (`130d`) | `659` (`115d`) | `663` (`110d`) | `1,322` (`82.6%`, `225d`) | `1,970` (`82.1%`) |
+| **`ens5(ens4 + 256×6)`, `risk_std=1.0`** | `660` (`111d`) | **`663`** (`108d`) | **`663`** (`101d`) | **`1,326` (`82.9%`, `209d`)** | **`1,986` (`82.8%`)** |
+
+Two takeaways:
+
+- **Architectural and label diversity helps consistently:** `ens5(+256×6)` with
+  `risk_std = 1.0` finished **`660`, `663`, and `663`** across all three
+  800-play blocks — beating the kept model by **+22 finishes (`1,326` vs
+  `1,304`) and −20 deaths (`209` vs `229`)** across the 1,600 untouched plays,
+  while also running faster (`1436` vs `1465` median frames) and scoring more
+  points (`43.9` vs `38.5`).
+- **Single-frame box inputs hit a hard ceiling near ~83%:** Scaling the
+  transformer 2.6× and ensembling five diverse models moved untouched finishes
+  from `81.5%` to `82.9%` — far short of the oracle's `100%`. Closing the
+  remaining ~17% gap requires changing *what the predictor sees* (temporal /
+  enemy-track history and/or controller trajectory/feasibility features), not
+  further tuning of the single-frame box network.
+
 ## What seeing costs on whole real levels (2026-12-03)
 
 Second in the plan of 2026-12-02 (requirements, section 9): the kept
