@@ -98,7 +98,17 @@ SURFACE_KINDS = ("ground", "pipe", "block", "question", "moving", "edge", "sprin
 # has been seen at all. (Last, so a network trained before reads the
 # numbers it knew.)
 LAVA_UNSEEN = 320
-MARIO_WIDTH, SURFACE_WIDTH, ENEMY_WIDTH, ITEM_WIDTH = 7, 4 + len(SURFACE_KINDS) + 2, 7 + len(ENEMY_KINDS), 6
+# Enemy temporal/role features appended after ENEMY_KINDS (last, so older
+# networks with reads[2] == 7 + len(ENEMY_KINDS) ignore them cleanly):
+# throws (Hammer Bro), track age (frames seen, capped at TRACK_AGE),
+# displacement over the last 8 and 16 frames (dx8, dy8, dx16, dy16), and
+# vertical span (max y - min y) over the track.
+TRACK_AGE = 64
+ENEMY_TRACK_FEATURES = 7
+MARIO_WIDTH = 7
+SURFACE_WIDTH = 4 + len(SURFACE_KINDS) + 2
+ENEMY_WIDTH = 7 + len(ENEMY_KINDS) + ENEMY_TRACK_FEATURES
+ITEM_WIDTH = 6
 # The network's inputs are scaled to about one: x by the screen's width, y
 # by its height, speeds by 4 pixels a frame.
 X, Y, SPEED = 256.0, 240.0, 4.0
@@ -118,7 +128,9 @@ def spec_of(menu: Menu) -> ChoiceSpec:
                        (X, Y, X, Y) + (1.0,) * len(SURFACE_KINDS) + (float(LAVA_UNSEEN), 1.0),
                        present=(4, SURFACE_WIDTH)),
             TokenGroup("enemies", ENEMY_SLOTS, ENEMY_WIDTH, 3 * cares,
-                       (X, Y, X, Y, SPEED, SPEED, 1.0) + (1.0,) * len(ENEMY_KINDS), present=(0, ENEMY_WIDTH)),
+                       (X, Y, X, Y, SPEED, SPEED, 1.0) + (1.0,) * len(ENEMY_KINDS)
+                       + (1.0, float(TRACK_AGE), 32.0, 32.0, 64.0, 64.0, 64.0),
+                       present=(0, 7 + len(ENEMY_KINDS))),
             TokenGroup("items", ITEM_SLOTS, ITEM_WIDTH, cares, (X, Y, X, Y, SPEED, SPEED), present=(0, ITEM_WIDTH)),
         ),
         kinds=(
@@ -166,9 +178,21 @@ def tokens(state: State) -> tuple:
             surfaces[k, 5 + len(SURFACE_KINDS)] = 1.0
         slots[s.ref] = k
     near = sorted(state.enemies, key=lambda e: abs(e.box[0] - x))
+    track_col = 7 + len(ENEMY_KINDS)
     for k, e in enumerate(near[:ENEMY_SLOTS]):
         enemies[k, :7] = (e.box[0] - x, e.box[1], e.box[2] - x, e.box[3], e.vx, e.vy, float(e.stompable))
         enemies[k, 7 + ENEMY_KINDS.index(e.kind)] = 1.0
+        enemies[k, track_col] = float(e.throws)
+        if e.track:
+            tr = e.track
+            n = len(tr)
+            x_now, y_now = tr[-1]
+            x8, y8 = tr[max(0, n - 9)]
+            x16, y16 = tr[max(0, n - 17)]
+            ys = [pt[1] for pt in tr]
+            enemies[k, track_col + 1:track_col + 7] = (
+                min(n, TRACK_AGE), x_now - x8, y_now - y8, x_now - x16, y_now - y16, max(ys) - min(ys),
+            )
         slots[e.ref] = k
     items = np.zeros((ITEM_SLOTS, ITEM_WIDTH), np.float32)
     for k, i in enumerate(sorted(state.items, key=lambda i: abs(i.box[0] - x))[:ITEM_SLOTS]):

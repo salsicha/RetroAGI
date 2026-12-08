@@ -286,7 +286,9 @@ def save_ensemble(models: Sequence[OutcomeNetwork], path: str, log: Sequence = (
     """Save an ensemble of outcome networks sharing one choice space at ``path``."""
     first = models[0]
     configs = [{**asdict(m.config), "reads": list(m.reads), "outputs": m.n} for m in models]
-    torch.save({"configs": configs, "spec": asdict(first.spec), "models": [m.state_dict() for m in models],
+    specs = [asdict(m.spec) for m in models]
+    torch.save({"configs": configs, "spec": asdict(first.spec), "specs": specs,
+                "models": [m.state_dict() for m in models],
                 "log": list(log), "parts": dict(parts or {}), "risk_std": float(risk_std)}, path)
 
 
@@ -314,8 +316,9 @@ def load_models(path: str, device="cpu") -> tuple:
         parts = saved.get("parts", {})
         if "models" in saved:
             risk_std = float(saved.get("risk_std", 0.0))
-            for cfg, sd in zip(saved["configs"], saved["models"]):
-                models.append(_build_model(saved["spec"], cfg, sd, parts, device))
+            specs = saved.get("specs") or [saved["spec"]] * len(saved["models"])
+            for sp, cfg, sd in zip(specs, saved["configs"], saved["models"]):
+                models.append(_build_model(sp, cfg, sd, parts, device))
         else:
             models.append(_build_model(saved["spec"], saved["config"], saved["model"], parts, device))
     return models, risk_std

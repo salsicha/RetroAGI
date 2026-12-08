@@ -360,3 +360,69 @@ def test_ensemble_predictor_averages_and_adds_death_uncertainty(tmp_path):
     chooser = network_choosers(DOMAIN, str(tmp_path / "ens.pt"), device="cpu")("speed_run")
     chooser.decide(state)
     assert np.allclose(chooser.last[1], p_ucb, atol=1e-5)
+
+
+def test_feasible_chances_loss_ignores_infeasible_death_finished_stuck():
+    torch.manual_seed(0)
+    predicted = torch.randn(32, 7)
+    target = torch.zeros(32, 7)
+    target[:16, 1] = 1.0  # first half infeasible
+    target[16:, 0] = (torch.rand(16) > 0.5).float()
+    target[16:, 3] = (torch.rand(16) > 0.5).float()
+    target[:, 4:] = torch.randn(32, 3)
+    loss_a = loss_of(predicted, target, feasible_chances=True)
+    # Changing death/finished/stuck targets on infeasible rows must not change loss.
+    mutated = target.clone()
+    mutated[:16, [0, 2, 3]] = 1.0
+    loss_b = loss_of(predicted, mutated, feasible_chances=True)
+    assert torch.allclose(loss_a, loss_b)
+    # Changing infeasible target on infeasible rows MUST change loss.
+    mutated2 = target.clone()
+    mutated2[:16, 1] = 0.0
+    assert not torch.allclose(loss_a, loss_of(predicted, mutated2, feasible_chances=True))
+
+
+def test_enemy_track_and_throws_features_are_encoded_and_backward_compatible():
+    from retroagi.domains.smb.choices import ENEMY_WIDTH, TRACK_AGE, tokens as smb_tokens
+    from retroagi.domains.smb.controller import State
+    from retroagi.domains.smb.physics import NESPlayerMotion
+    from retroagi.domains.smb.planner import ENEMY_KINDS, Enemy, Solid
+
+    floor = Solid(0, 208, 400, 240, "ground", ("ground", 0))
+    track = tuple((150.0 - 0.5 * k, 180.0 - (k % 5) * 2.0) for k in range(20))
+    bro = Enemy((140, 172, 148, 196), -0.5, 0.0, ("enemies", 0), kind="walker", track=track, throws=True)
+    state = State(body=(100, 196, 110, 208), motion=NESPlayerMotion(), grounded=True, solids=[floor], enemies=[bro])
+    toks, slots = smb_tokens(state)
+    e = toks[2][slots[("enemies", 0)]]
+    base = 7 + len(ENEMY_KINDS)
+    assert toks[2].shape[1] == ENEMY_WIDTH == base + 7
+    assert e[base] == 1.0  # throws
+    assert e[base + 1] == min(len(track), TRACK_AGE)
+    assert np.isclose(e[base + 2], track[-1][0] - track[-9][0])
+    assert np.isclose(e[base + 3], track[-1][1] - track[-9][1])
+    assert np.isclose(e[base + 4], track[-1][0] - track[-17][0])
+    assert np.isclose(e[base + 5], track[-1][1] - track[-17][1])
+    assert np.isclose(e[base + 6], max(y for _, y in track) - min(y for _, y in track))
+    # An older model that only reads the first 19 enemy features still checks and predicts cleanly.
+    old_model = OutcomeNetwork(SPEC, OutcomeConfig(width=32, layers=1, heads=2, reads=(7, 14, base, 6))).eval()
+    check(old_model, SPEC)
+    out = predict(old_model, toks, [(0, 0, 0), (1, 0, 0)], "cpu")
+    assert np.isfinite(out).all()
+
+
+def test_heterogeneous_ensemble_saves_and_reloads_per_member_specs(tmp_path):
+    from retroagi.framework.outcome_network import load_models, save_ensemble
+    from retroagi.framework.training import _fit_spec
+
+    narrow_spec = _fit_spec(SPEC, (7, 11, 19, 6))
+    m_old = OutcomeNetwork(narrow_spec, OutcomeConfig(width=32, layers=1, heads=2, reads=(7, 11, 19, 6))).eval()
+    m_new = OutcomeNetwork(SPEC, OutcomeConfig(width=32, layers=1, heads=2, norm_first=True)).eval()
+    save_ensemble([m_old, m_new], str(tmp_path / "het.pt"), risk_std=1.0)
+    loaded, rstd = load_models(str(tmp_path / "het.pt"), "cpu")
+    assert len(loaded) == 2 and rstd == 1.0
+    assert loaded[0].reads == (7, 11, 19, 6) and loaded[1].reads == tuple(g.width for g in SPEC.groups)
+    for m in loaded:
+        check(m, SPEC)
+    toks = tokens()
+    for m in loaded:
+        assert np.isfinite(predict(m, toks, [(0, 0, 0)], "cpu")).all()

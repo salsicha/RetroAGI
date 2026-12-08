@@ -2889,6 +2889,49 @@ Two takeaways:
   enemy-track history and/or controller trajectory/feasibility features), not
   further tuning of the single-frame box network.
 
+**4. Feasible-only binary chance loss (`--feasible-chances`) and 6-model
+ensemble (`ens6_feas_20261207.pt`, 2026-12-08).**
+Half (~50%) of all sampled rows are `infeasible` (never executed; `sampling.py`
+records standing-still survival `died ≈ 0`), yet `loss_of()` trained `death`,
+`finished`, and `stuck` on all rows — contaminating the boundary of risky jumps
+with ~11M fake `death = 0` labels. With `--feasible-chances` (training
+`infeasible` on all rows and `death`/`finished`/`stuck` only on feasible rows),
+a `192×4` network trained offline for 40k steps on `outcomes_labels_20261203`
+(`feas_labels_192x4`) reached **`feasible_death_auc 0.9744`** (zero overfitting
+through 40k), **`feasible_death_bce 0.0225`** (vs `0.0704` kept), and
+**`infeasible_right 0.962`** (beating `256×6`'s `0.956`).
+
+- Alone, `feas_labels_192x4` cut stalls 4.6× (`7–11/800` vs `32`), ran ~100
+  frames faster (`1375/1410`), finished `661/800` on `100k` (+33 over `256×6`),
+  and held steady when relying on the controller's planner instead of the
+  network's `infeasible` filter (`318/400` vs `322/400` on `120k`), confirming
+  clean decoupling of `P(death | feasible)` from `P(infeasible)`.
+- Added to `ens5` as **`ens6(+feas_192×4)` (`risk_std = 1.0`,
+  `artifacts/block_smb/ens6_feas_20261207.pt`)**, it beat every earlier model
+  across all 2,400 Block SMB plays (`1,500`-frame stall cutoff):
+
+| Model (`--stall 1500`) | `100k` gate (of 800) | `120k+121k` (of 800) | `130k` (of 800) | Untouched 1,600 | All 2,400 plays |
+|---|---:|---:|---:|---:|---:|
+| Kept single (`192×4`) | **`676`** (`92d, 32t`) | `642` (`126d, 32t`) | `662` (`103d, 35t`) | `1,304` (`81.5%`) | `1,980` (`82.5%`) |
+| `ens5(+256×6)`, `std=1.0` | `660` (`111d, 29t`) | `663` (`108d, 29t`) | `663` (`101d, 36t`) | `1,326` (`82.9%`) | `1,986` (`82.8%`) |
+| **`ens6(+feas_192×4)`, `std=1.0`** | `674` (`105d, 21t`) | **`671`** (`103d, 26t`) | **`665`** (`103d, 32t`) | **`1,336` (`83.5%`, +32)** | **`2,010` (`83.75%`, +30)** |
+
+- **Real-game scoring transfer (`framework.play`, 4 runs × 2 modes = 8 plays per
+  level, 64 total, scoring only):**
+
+| Real SMB (whole levels) | Kept single model (256 plays, Dec 3) | `ens6_feas_20261207.pt` (64 plays) |
+|---|---:|---:|
+| All 8 levels, exact memory | `76 / 256` (`29.7%`) | **`29 / 64` (`45.3%`)** (`1-1` `8/8`, `5-1` `6/8`, `2-1` `1/8`, `3-1` `0/8`, `4-1` `5/8`, `6-1` `1/8`, `7-1` `2/8`, `8-1` `6/8`) |
+| Held-out 4 levels (`4-1, 6-1, 7-1, 8-1`), memory | `27 / 128` (`21.1%`) | **`14 / 32` (`43.8%`)** (more than 2×; `8-1` `6/8` vs `2/32`) |
+| All 8 levels, from vision | `51 / 256` (`19.9%`) | **`15 / 64` (`23.4%`)** (`1-1` `6/8`, `5-1` `2/8`, `2-1` `0/8`, `3-1` `1/8`, `4-1` `3/8`, `6-1` `2/8`, `7-1` `1/8`, `8-1` `0/8`) |
+| Held-out 4 levels (`4-1, 6-1, 7-1, 8-1`), vision | `16 / 128` (`12.5%`) | **`6 / 32` (`18.8%`)** (+50% relative) |
+
+- Backward-compatible `Enemy.throws` (Hammer Bro flag) and 6 temporal track
+  features (`age`, `dx8`, `dy8`, `dx16`, `dy16`, `y_span`) were also added to
+  `domains/smb/choices.py` (with `throws` parity in `nes/sources.py`) and
+  automatic shard-width trimming added to `training.py`, ready for the next
+  sampling run and Phase 2 observation domain randomization.
+
 ## What seeing costs on whole real levels (2026-12-03)
 
 Second in the plan of 2026-12-02 (requirements, section 9): the kept

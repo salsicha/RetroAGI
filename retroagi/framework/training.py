@@ -77,6 +77,7 @@ from .outcome_network import (
     OutcomeConfig,
     PREDICTIONS,
     OutcomeNetwork,
+    TokenGroup,
     all_cells,
     cell_count,
     pick,
@@ -152,6 +153,7 @@ class Data:
             raise ValueError(f"outcomes in {folder} were sampled for other kinds of choice than the domain's "
                              f"(a row's kind and modifier would mean another choice): {d['kinds']}")
         self.spec = spec
+        self.widths = tuple(d[g.name].shape[-1] for g in spec.groups)
         # (sampled when a group had fewer numbers: zeros for those added since, sampling._joined)
         self.tokens = [torch.as_tensor(np.pad(d[g.name], [(0, 0)] * (d[g.name].ndim - 1)
                                               + [(0, g.width - d[g.name].shape[-1])]), device=device)
@@ -238,7 +240,7 @@ class Data:
             first = torch.cumsum(n, 0) - n
             rows = start[states][owner] + torch.arange(len(owner), device=states.device) - first[owner]
             dense = torch.zeros(len(states), g.slots, g.width, device=states.device)
-            dense[owner, slot[rows].long()] = kept[rows].float()
+            dense[owner, slot[rows].long()] = kept[rows, :g.width].float()
             tokens.append(dense)
         return tokens
 
@@ -257,11 +259,27 @@ class Data:
             return torch.where(found, reach, nan), torch.where(found, lost, nan)
 
 
-def loss_of(predicted, target, weight=None):
+def _fit_spec(spec: ChoiceSpec, widths: tuple) -> ChoiceSpec:
+    """Trim token groups in ``spec`` to the widths actually present in the
+    sampled shards, so appended features absent from older shards are never
+    left with untrained weights or unmasked phantom tokens."""
+    groups = []
+    for g, w in zip(spec.groups, widths):
+        if w < g.width:
+            present = (g.present[0], min(g.present[1], w)) if g.present is not None else None
+            groups.append(TokenGroup(g.name, g.slots, w, g.heads, g.scale[:w], present))
+        else:
+            groups.append(g)
+    return ChoiceSpec(tuple(groups), spec.kinds)
+
+
+def loss_of(predicted, target, weight=None, feasible_chances: bool = False):
     """Cross-entropy on the chances, a Huber loss on the amounts, both only
     where the choice could be carried out and the target is known (the
-    first four chances: always); each choice counted by its ``weight``
-    (all alike if None)."""
+    first four chances: always, or with ``feasible_chances=True`` only
+    ``infeasible`` on all rows and ``death``/``finished``/``stuck`` on
+    feasible choices); each choice counted by its ``weight`` (all alike if
+    None)."""
     first, amounts_now = list(CHANCES[:4]), list(AMOUNTS[:3])
     weight = torch.ones(len(target), device=target.device) if weight is None else weight
 
@@ -270,9 +288,17 @@ def loss_of(predicted, target, weight=None):
         return (each.reshape(len(w), -1).mean(1) * w).sum() / w.sum()
 
     every = torch.ones(len(target), dtype=torch.bool, device=target.device)
-    loss = mean(nn.functional.binary_cross_entropy_with_logits(predicted[:, first], target[:, first],
-                                                                reduction="none"), every)
     feasible = target[:, INFEASIBLE_] < 0.5
+    if feasible_chances:
+        loss = mean(nn.functional.binary_cross_entropy_with_logits(
+            predicted[:, INFEASIBLE_], target[:, INFEASIBLE_], reduction="none"), every)
+        cond = [DEATH_, FINISHED_, STUCK_]
+        if feasible.any():
+            loss = loss + mean(nn.functional.binary_cross_entropy_with_logits(
+                predicted[feasible][:, cond], target[feasible][:, cond], reduction="none"), feasible)
+    else:
+        loss = mean(nn.functional.binary_cross_entropy_with_logits(predicted[:, first], target[:, first],
+                                                                    reduction="none"), every)
     if feasible.any():
         loss = loss + mean(nn.functional.smooth_l1_loss(predicted[feasible][:, amounts_now],
                                                         target[feasible][:, amounts_now], reduction="none"), feasible)
@@ -378,6 +404,8 @@ def measure(model, data: Data, batch: int = 8192) -> dict:
             "deaths": float(t[sel, 0].mean()),
             "death_auc": _auc(chance[sel, 0], t[sel, 0]),
             "death_bce": float(first_bce[sel, 0].mean()),
+            "feasible_death_auc": _auc(chance[feasible, 0], t[feasible, 0]) if feasible.any() else float("nan"),
+            "feasible_death_bce": float(first_bce[feasible, 0].mean()) if feasible.any() else float("nan"),
             "chances_bce": float(first_bce[sel].mean()),
             "death_error": float(np.abs(chance[sel, 0] - t[sel, 0]).mean()),
             "infeasible_right": float(((chance[sel, 1] > 0.5) == (t[sel, 1] > 0.5)).mean()),
@@ -399,13 +427,18 @@ def measure(model, data: Data, batch: int = 8192) -> dict:
 def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = STEPS, batch: int = BATCH,
           seed: int = 0, config: OutcomeConfig = OutcomeConfig(), half_life: float = 0.0,
           focus: float = FOCUS, weight_decay: float = 0.01, amp: bool = False,
-          eval_every: int = 0, grad_clip: float = 0.0) -> dict:
+          eval_every: int = 0, grad_clip: float = 0.0, feasible_chances: bool = False) -> dict:
     torch.manual_seed(seed)
     device = select_device("auto")
     spec = domain.space.spec
     data, fresh = (Data(folder, spec, domain.ends, device, domain.pace, half_life)
                    for folder in (data_folder, eval_folder))
-    model = OutcomeNetwork(spec, config).to(device)
+    fit = _fit_spec(spec, data.widths)
+    if fit != spec:
+        config = copy.copy(config)
+        config.reads = data.widths
+        data.spec = fresh.spec = fit
+    model = OutcomeNetwork(fit, config).to(device)
     ahead = copy.deepcopy(model).eval()
     optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=weight_decay)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, steps)
@@ -414,7 +447,7 @@ def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = 
     Path(output).mkdir(parents=True, exist_ok=True)
     log = []
     drawn = Focus(len(data), focus, device)
-    best_bce, best_state = float("inf"), None
+    best_bce = float("inf")
     period = eval_every if eval_every > 0 else max(1, steps // 10)
     parts = {part: domain.chosen[part] for part in domain.network_parts}
     for step in range(1, steps + 1):
@@ -424,7 +457,7 @@ def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = 
         optimizer.zero_grad()
         with torch.cuda.amp.autocast(enabled=use_amp, dtype=torch.float16):
             predicted, target = data.outputs(model, rows, ahead=ahead if model.n > REACH else None)
-            loss = loss_of(predicted, target, weight)
+            loss = loss_of(predicted, target, weight, feasible_chances=feasible_chances)
         drawn.learned(rows, chances_missed(predicted.float(), target.float()))
         if use_amp:
             scaler.scale(loss).backward()
@@ -443,12 +476,12 @@ def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = 
             measures = measure(model, fresh)
             log.append({"step": step, "loss": float(loss), "fresh": measures})
             a = measures["all"]
-            if a["chances_bce"] < best_bce:
-                best_bce = a["chances_bce"]
-                best_state = copy.deepcopy(model.state_dict())
+            score_bce = a["feasible_death_bce"] if feasible_chances else a["chances_bce"]
+            if score_bce < best_bce:
+                best_bce = score_bce
                 save(model, f"{output}/best.pt", log, parts)
             print(f"step {step} loss {float(loss):.4f} fresh: death auc {a['death_auc']:.3f} "
-                  f"bce {a['death_bce']:.4f} chances_bce {a['chances_bce']:.4f} "
+                  f"feas_auc {a['feasible_death_auc']:.3f} feas_bce {a['feasible_death_bce']:.4f} "
                   f"error {a['death_error']:.3f} infeasible right {a['infeasible_right']:.3f} "
                   f"stuck right {a['stuck_right']:.3f} "
                   f"progress {a['progress_error']:.1f} reach error {a.get('reach_error', float('nan')):.3f} "
@@ -486,13 +519,15 @@ def main(argv=None) -> int:
                         help="the share of each batch drawn by how far off the network is on it (0: all alike)")
     parser.add_argument("--no-ends", action="store_true",
                         help="do not learn how the task ends (outcomes sampled with --then 0)")
+    parser.add_argument("--feasible-chances", action="store_true",
+                        help="train death, finished and stuck only on feasible choices (infeasible on all)")
     args = parser.parse_args(argv)
     config = OutcomeConfig(width=args.width, layers=args.layers, heads=args.heads, dropout=args.dropout,
                            norm_first=args.norm_first, outputs=FIRST_PREDICTIONS if args.no_ends else 0)
     final = train(registry.chosen(args), args.data, args.fresh, args.output, args.steps, args.batch,
                   seed=args.seed, config=config, half_life=args.half_life, focus=args.focus,
                   weight_decay=args.weight_decay, amp=args.amp, eval_every=args.eval_every,
-                  grad_clip=args.grad_clip)
+                  grad_clip=args.grad_clip, feasible_chances=args.feasible_chances)
     print(json.dumps(final["fresh"], indent=1))
     return 0
 

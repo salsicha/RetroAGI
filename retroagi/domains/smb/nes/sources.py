@@ -153,7 +153,7 @@ class MemorySource:
                     self.tracks.pop(k, None)
                     continue
             enemies.append(Enemy(tuple(float(v) for v in box), vx, vy, ("slots", k), slot["stompable"], kind=kind,
-                                 **seen))
+                                 throws=slot["kind"] == 0x05, **seen))
         thrown = hammers(ram, truth["camera"])
         for slot in range(9):
             key = ("misc", slot)
