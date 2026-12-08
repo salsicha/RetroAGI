@@ -392,8 +392,9 @@ class Controller:
     sets ``event`` when the choice has ended. ``dynamics``: its model of how
     the other things move (planner.RULES, written by hand, by default)."""
 
-    def __init__(self, dynamics=RULES):
+    def __init__(self, dynamics=RULES, motion_table=None):
         self.dynamics = dynamics
+        self.motion_table = motion_table
         self.choice: Optional[Choice] = None
         self.plan: Optional[Plan] = None
         self.frame = 0
@@ -405,7 +406,7 @@ class Controller:
     def another(self) -> "Controller":
         """A new controller whose dynamics model knows what this one's has
         learned (a copy: what either learns from here on is its own)."""
-        return Controller(deepcopy(self.dynamics))
+        return Controller(deepcopy(self.dynamics), self.motion_table)
 
     def start(self, choice: Choice, state: State) -> None:
         self.choice, self.plan, self.frame, self.event = choice, None, 0, None
@@ -433,7 +434,7 @@ class Controller:
         care = self.choice.care
         self.plan = plan_jump(goal, state.motion, state.body, state.solids, state.enemies, direction,
                               latest_takeoff=latest_takeoff, items=state.items, dynamics=self.dynamics,
-                              berth=care.berth, safe_after=care.clear)
+                              berth=care.berth, safe_after=care.clear, motion_table=self.motion_table)
         # The plan's first button is pressed this frame (or, from start, the
         # first press).
         self.plan_frame = max(0, self.frame - 1)
@@ -468,7 +469,8 @@ class Controller:
                 care = self.choice.care
                 fallback = plan_jump(None, state.motion, state.body, state.solids, state.enemies,
                                      plan.direction, latest_takeoff=plan.pre_run - step, items=state.items,
-                                     dynamics=self.dynamics, berth=care.berth, safe_after=care.clear)
+                                     dynamics=self.dynamics, berth=care.berth, safe_after=care.clear,
+                                     motion_table=self.motion_table)
                 if fallback is None:
                     return 0
                 self.plan, self.plan_frame, self.event = fallback, max(0, self.frame - 1), None
@@ -519,7 +521,7 @@ class Controller:
         care = self.choice.care
         flight = plan_flight(goal, state.motion, state.body, state.solids, state.enemies, plan.direction,
                              hold_left, aim, items=state.items, dynamics=self.dynamics, berth=care.berth,
-                             safe_after=care.clear)
+                             safe_after=care.clear, motion_table=self.motion_table)
         if flight is None or flight.buttons == rest[:len(flight.buttons)]:
             return plan, step
         if flight.outcome.stomped is None:

@@ -13,14 +13,17 @@ of the game, and nothing they do not.
 """
 
 from copy import copy
+from pathlib import Path
 from typing import Optional
 
 from retroagi.framework.chooser import OutcomeChooser
 from retroagi.framework.observed_dynamics import ObservedDynamics
+from retroagi.framework.self_motion import SelfMotionParams
 
 from .choices import KINDS, MENUS, RUN_BACK, RUN_LONG, Choices
 from .controller import Choice, Controller
-from .planner import ENEMY_FALL, ENEMY_GRAVITY, FEET_BELOW, RULES, WALL_DEPTH, Goal
+from .planner import (DEFAULT_MOTION_TABLE, ENEMY_FALL, ENEMY_GRAVITY, FEET_BELOW, RULES, WALL_DEPTH, Goal,
+                      motion_table_from_params)
 from .scripted_chooser import ScriptedChooser
 from .sim.levels import SCENE_KINDS
 
@@ -36,6 +39,18 @@ PROBE_SURFACES = 3
 PROBE_PROGRESS = 16
 DEFAULT_VISION = "data/full_vit/full_vit_scene.pth"
 DEFAULT_LEARNED_DYNAMICS = "artifacts/block_smb/learned_dynamics.json"
+DEFAULT_DISTILLED_WORLD = "artifacts/smb/distilled_world.json"
+
+
+def _load_learned_motion():
+    p = Path(DEFAULT_DISTILLED_WORLD)
+    if p.exists():
+        import json
+
+        raw = json.loads(p.read_text())
+        if "self_motion" in raw:
+            return motion_table_from_params(SelfMotionParams.from_dict(raw["self_motion"]))
+    return DEFAULT_MOTION_TABLE
 
 
 class SuperMarioBros:
@@ -73,10 +88,13 @@ class SuperMarioBros:
         },
         "menu": {name: (lambda m=menu: m) for name, menu in MENUS.items()},
         "sim": {"clean": lambda: False, "noisy": lambda: True},
+        "motion": {"rules": lambda: DEFAULT_MOTION_TABLE, "learned": _load_learned_motion},
+        "world": {"hand": lambda: "hand", "distilled": lambda: "distilled"},
     }
-    chosen = {"dynamics": "rules", "menu": "usual", "sim": "clean"}
+    chosen = {"dynamics": "rules", "menu": "usual", "sim": "clean", "motion": "rules", "world": "hand"}
     network_parts = ("menu",)
     _spaces: dict = {}
+    _distilled_model = None
 
     @property
     def space(self) -> Choices:
@@ -92,14 +110,18 @@ class SuperMarioBros:
                 raise ValueError(f"no {part} called {name}: {sorted(self.parts.get(part, ())) or 'no such part'}")
         other = copy(self)
         other.chosen = {**self.chosen, **choices}
+        other._distilled_model = None
         return other
 
     def dynamics(self):
         """A new dynamics model of the chosen kind."""
         return self.parts["dynamics"][self.chosen["dynamics"]]()
 
+    def motion_table(self):
+        return self.parts["motion"][self.chosen.get("motion", "rules")]()
+
     def controller(self) -> Controller:
-        return Controller(self.dynamics())
+        return Controller(self.dynamics(), self.motion_table())
 
     def chooser(self, predictor, mode: str) -> OutcomeChooser:
         return OutcomeChooser(predictor, self.space, POINT_VALUE[mode], self.pace)
@@ -115,7 +137,20 @@ class SuperMarioBros:
     # level's layout, which nothing may learn (docs/requirements.md).
     practices = ("level", *SCENE_KINDS)
 
+    def _distilled(self):
+        if self._distilled_model is None:
+            from .distilled_world import DistilledSMBModel
+
+            p = Path(DEFAULT_DISTILLED_WORLD)
+            self._distilled_model = DistilledSMBModel.load(p) if p.exists() else DistilledSMBModel()
+        return self._distilled_model
+
     def practice(self, seed: int, kind: str = "level"):
+        if self.chosen.get("world") == "distilled":
+            from .distilled_world import DistilledSMBWorld
+
+            model = self._distilled()
+            return DistilledSMBWorld(model, model.generate_level(seed, kind))
         from .sim.levels import random_level, skill_scene
         from .sim.world import SimWorld
 
@@ -124,6 +159,10 @@ class SuperMarioBros:
                         seed=seed, jitter_physics=noisy)
 
     def truth_source(self):
+        if self.chosen.get("world") == "distilled":
+            from .distilled_world import DistilledSMBSource
+
+            return DistilledSMBSource()
         from .sim.world import NoisySimSource, SimSource
 
         return NoisySimSource() if self.chosen.get("sim") == "noisy" else SimSource()

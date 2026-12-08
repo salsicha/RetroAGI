@@ -64,9 +64,16 @@ def test_block_pong_has_nothing_of_the_real_game_in_it():
     assert not [m for m in modules if m.startswith("retroagi.domains.pong.real")]
 
 
+def test_mountain_car_distilled_world_and_controller_stay_pure_arithmetic():
+    modules = imported("retroagi/domains/mountain_car/distilled_world.py",
+                       "retroagi/domains/mountain_car/controller.py")
+    assert not [m for m in modules if m.split(".")[0] in (*DEEP_LEARNING, "gymnasium", "gym", "retro", "pygame")]
+    assert not [m for m in modules if m.startswith(("retroagi.framework.outcome_network", "retroagi.domains.mountain_car.real"))]
+
+
 def test_block_smb_has_nothing_of_the_real_game_in_it():
     # Fast and cheap: no emulator, no network, none of the game's pictures or levels.
-    modules = imported("retroagi/domains/smb/sim")
+    modules = imported("retroagi/domains/smb/sim", "retroagi/domains/smb/distilled_world.py")
     assert not [m for m in modules if m.split(".")[0] in (*DEEP_LEARNING, "retro")]
     assert not [m for m in modules if m.startswith("retroagi.domains.smb.nes")]
     code = "".join(path.read_text() for path in Path("retroagi/domains/smb/sim").rglob("*.py"))

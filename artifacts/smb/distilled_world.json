@@ -1,0 +1,1018 @@
+{
+ "body_height": 12.0,
+ "body_width": 10.0,
+ "entity_dynamics": {
+  "0": {
+   "bounce": 3.091960139318867,
+   "edge_turns": 0,
+   "err_rate": 0.07817856550349507,
+   "err_samples": 402,
+   "fastest": 3.122938366780279,
+   "feet": 2.999999999999999,
+   "fell": 3.965105779153775,
+   "gravity": 0.20397473620128154,
+   "ledge_falls": 0,
+   "orbit_frames": 2,
+   "out": null,
+   "pace": null,
+   "runs": [
+    148,
+    15,
+    143,
+    166,
+    126
+   ],
+   "solid_frames": 1462,
+   "through_frames": 18
+  },
+  "13": {
+   "bounce": null,
+   "edge_turns": 0,
+   "err_rate": 0.02502965771724993,
+   "err_samples": 185,
+   "fastest": null,
+   "feet": 4.0,
+   "fell": 0.0,
+   "gravity": null,
+   "ledge_falls": 0,
+   "orbit_frames": 0,
+   "out": 4.0,
+   "pace": 0.5238095238095238,
+   "runs": [],
+   "solid_frames": 103,
+   "through_frames": 3576
+  },
+  "14": {
+   "bounce": 2.8607084958655387,
+   "edge_turns": 0,
+   "err_rate": 0.430300717599137,
+   "err_samples": 94,
+   "fastest": null,
+   "feet": 2.99981875558809,
+   "fell": 3.1389457909263108,
+   "gravity": 0.10967595463923126,
+   "ledge_falls": 0,
+   "orbit_frames": 6,
+   "out": null,
+   "pace": null,
+   "runs": [
+    102
+   ],
+   "solid_frames": 624,
+   "through_frames": 41
+  },
+  "46": {
+   "bounce": null,
+   "edge_turns": 0,
+   "err_rate": 0.24329891896441339,
+   "err_samples": 54,
+   "fastest": null,
+   "feet": null,
+   "fell": 0.0,
+   "gravity": null,
+   "ledge_falls": 0,
+   "orbit_frames": 0,
+   "out": 3.0,
+   "pace": 0.25219941348973607,
+   "runs": [
+    28
+   ],
+   "solid_frames": 0,
+   "through_frames": 260
+  },
+  "6": {
+   "bounce": null,
+   "edge_turns": 0,
+   "err_rate": 0.012879931505138581,
+   "err_samples": 640,
+   "fastest": 3.2380660734356645,
+   "feet": 4.0,
+   "fell": 3.2505494505494505,
+   "gravity": 0.23562684060729694,
+   "ledge_falls": 0,
+   "orbit_frames": 0,
+   "out": null,
+   "pace": null,
+   "runs": [
+    114,
+    217,
+    98,
+    96,
+    108
+   ],
+   "solid_frames": 2165,
+   "through_frames": 0
+  },
+  "walker": {
+   "bounce": null,
+   "edge_turns": 0,
+   "err_rate": 0.012879931505138581,
+   "err_samples": 640,
+   "fastest": 3.2380660734356645,
+   "feet": 4.0,
+   "fell": 3.2505494505494505,
+   "gravity": 0.23562684060729694,
+   "ledge_falls": 0,
+   "orbit_frames": 0,
+   "out": null,
+   "pace": null,
+   "runs": [
+    114,
+    217,
+    98,
+    96,
+    108
+   ],
+   "solid_frames": 2165,
+   "through_frames": 0
+  }
+ },
+ "floor_y": 208.0,
+ "gap_tiles": [
+  4,
+  6,
+  2,
+  5,
+  2,
+  2,
+  5,
+  4,
+  6,
+  3,
+  8,
+  3
+ ],
+ "level_length": 2400.0,
+ "motifs": [
+  {
+   "enemies": [
+    {
+     "etype": "6",
+     "h": 8.0,
+     "stompable": true,
+     "vx": -0.5,
+     "w": 10.0,
+     "x": 144.0,
+     "y": 120.0
+    }
+   ],
+   "has_pit": true,
+   "pit_x0": 96.0,
+   "pit_x1": 160.0,
+   "solids": [
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 0.0,
+     "x1": 16.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 16.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 16.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 16.0,
+     "x1": 64.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 32.0,
+     "x1": 64.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 48.0,
+     "x1": 64.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "ground",
+     "top": 192.0,
+     "x0": 96.0,
+     "x1": 112.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "ground",
+     "top": 176.0,
+     "x0": 112.0,
+     "x1": 128.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "ground",
+     "top": 176.0,
+     "x0": 96.0,
+     "x1": 128.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "ground",
+     "top": 160.0,
+     "x0": 128.0,
+     "x1": 144.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "ground",
+     "top": 144.0,
+     "x0": 144.0,
+     "x1": 160.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "ground",
+     "top": 128.0,
+     "x0": 160.0,
+     "x1": 176.0
+    }
+   ],
+   "tags": [
+    "pit",
+    "pipe",
+    "blocks",
+    "stairs",
+    "enemy"
+   ],
+   "width": 160.0
+  },
+  {
+   "enemies": [
+    {
+     "etype": "0",
+     "h": 12.0,
+     "stompable": true,
+     "vx": -0.5,
+     "w": 12.0,
+     "x": 16.0,
+     "y": 192.0
+    }
+   ],
+   "has_pit": true,
+   "pit_x0": 96.0,
+   "pit_x1": 112.0,
+   "solids": [
+    {
+     "bottom": 96.0,
+     "kind": "block",
+     "top": 80.0,
+     "x0": 16.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 96.0,
+     "kind": "block",
+     "top": 80.0,
+     "x0": 0.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 96.0,
+     "kind": "block",
+     "top": 80.0,
+     "x0": 16.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 96.0,
+     "kind": "block",
+     "top": 80.0,
+     "x0": 0.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 96.0,
+     "kind": "block",
+     "top": 80.0,
+     "x0": 16.0,
+     "x1": 64.0
+    },
+    {
+     "bottom": 96.0,
+     "kind": "block",
+     "top": 80.0,
+     "x0": 32.0,
+     "x1": 64.0
+    },
+    {
+     "bottom": 96.0,
+     "kind": "block",
+     "top": 80.0,
+     "x0": 48.0,
+     "x1": 64.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "ground",
+     "top": 144.0,
+     "x0": 96.0,
+     "x1": 112.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "ground",
+     "top": 176.0,
+     "x0": 112.0,
+     "x1": 128.0
+    }
+   ],
+   "tags": [
+    "pit",
+    "pipe",
+    "blocks",
+    "stairs",
+    "enemy"
+   ],
+   "width": 112.0
+  },
+  {
+   "enemies": [
+    {
+     "etype": "6",
+     "h": 8.0,
+     "stompable": true,
+     "vx": -0.5,
+     "w": 10.0,
+     "x": 8.0,
+     "y": 200.0
+    },
+    {
+     "etype": "6",
+     "h": 8.0,
+     "stompable": true,
+     "vx": -0.5,
+     "w": 10.0,
+     "x": 24.0,
+     "y": 200.0
+    }
+   ],
+   "has_pit": false,
+   "pit_x0": 0.0,
+   "pit_x1": 0.0,
+   "solids": [],
+   "tags": [
+    "enemy"
+   ],
+   "width": 32.0
+  },
+  {
+   "enemies": [
+    {
+     "etype": "13",
+     "h": 8.0,
+     "stompable": false,
+     "vx": -0.5,
+     "w": 10.0,
+     "x": 16.0,
+     "y": 144.0
+    }
+   ],
+   "has_pit": true,
+   "pit_x0": 16.0,
+   "pit_x1": 32.0,
+   "solids": [
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 144.0,
+     "x0": 16.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 144.0,
+     "x0": 16.0,
+     "x1": 48.0
+    }
+   ],
+   "tags": [
+    "pit",
+    "pipe",
+    "enemy"
+   ],
+   "width": 32.0
+  },
+  {
+   "enemies": [],
+   "has_pit": false,
+   "pit_x0": 0.0,
+   "pit_x1": 0.0,
+   "solids": [
+    {
+     "bottom": 96.0,
+     "kind": "question",
+     "top": 80.0,
+     "x0": 16.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "question",
+     "top": 144.0,
+     "x0": 16.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 96.0,
+     "kind": "question",
+     "top": 80.0,
+     "x0": 0.0,
+     "x1": 16.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "question",
+     "top": 144.0,
+     "x0": 0.0,
+     "x1": 16.0
+    },
+    {
+     "bottom": 96.0,
+     "kind": "question",
+     "top": 80.0,
+     "x0": 16.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "question",
+     "top": 144.0,
+     "x0": 16.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 96.0,
+     "kind": "question",
+     "top": 80.0,
+     "x0": 16.0,
+     "x1": 64.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "question",
+     "top": 144.0,
+     "x0": 16.0,
+     "x1": 64.0
+    },
+    {
+     "bottom": 96.0,
+     "kind": "question",
+     "top": 80.0,
+     "x0": 16.0,
+     "x1": 80.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "question",
+     "top": 144.0,
+     "x0": 16.0,
+     "x1": 80.0
+    }
+   ],
+   "tags": [
+    "blocks"
+   ],
+   "width": 32.0
+  },
+  {
+   "enemies": [],
+   "has_pit": false,
+   "pit_x0": 0.0,
+   "pit_x1": 0.0,
+   "solids": [
+    {
+     "bottom": 160.0,
+     "kind": "question",
+     "top": 144.0,
+     "x0": 16.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 144.0,
+     "kind": "question",
+     "top": 128.0,
+     "x0": 64.0,
+     "x1": 80.0
+    },
+    {
+     "bottom": 144.0,
+     "kind": "question",
+     "top": 128.0,
+     "x0": 112.0,
+     "x1": 128.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "ground",
+     "top": 128.0,
+     "x0": 112.0,
+     "x1": 128.0
+    }
+   ],
+   "tags": [
+    "pipe",
+    "blocks"
+   ],
+   "width": 112.0
+  },
+  {
+   "enemies": [
+    {
+     "etype": "14",
+     "h": 12.0,
+     "stompable": true,
+     "vx": -0.5,
+     "w": 12.0,
+     "x": 0.0,
+     "y": 168.0
+    },
+    {
+     "etype": "14",
+     "h": 12.0,
+     "stompable": true,
+     "vx": -0.5,
+     "w": 12.0,
+     "x": 48.0,
+     "y": 184.0
+    }
+   ],
+   "has_pit": false,
+   "pit_x0": 0.0,
+   "pit_x1": 0.0,
+   "solids": [
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 32.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 32.0,
+     "x1": 64.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 32.0,
+     "x1": 80.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 48.0,
+     "x1": 64.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 48.0,
+     "x1": 80.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 64.0,
+     "x1": 80.0
+    }
+   ],
+   "tags": [
+    "blocks",
+    "enemy"
+   ],
+   "width": 80.0
+  },
+  {
+   "enemies": [
+    {
+     "etype": "13",
+     "h": 8.0,
+     "stompable": false,
+     "vx": -0.5,
+     "w": 10.0,
+     "x": 16.0,
+     "y": 152.0
+    },
+    {
+     "etype": "6",
+     "h": 8.0,
+     "stompable": true,
+     "vx": -0.5,
+     "w": 10.0,
+     "x": 80.0,
+     "y": 200.0
+    },
+    {
+     "etype": "13",
+     "h": 8.0,
+     "stompable": false,
+     "vx": -0.5,
+     "w": 10.0,
+     "x": 112.0,
+     "y": 136.0
+    }
+   ],
+   "has_pit": true,
+   "pit_x0": 16.0,
+   "pit_x1": 128.0,
+   "solids": [
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 16.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 16.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 32.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 144.0,
+     "x0": 112.0,
+     "x1": 128.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 144.0,
+     "x0": 112.0,
+     "x1": 144.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 144.0,
+     "x0": 128.0,
+     "x1": 144.0
+    }
+   ],
+   "tags": [
+    "pit",
+    "pipe",
+    "stairs",
+    "enemy"
+   ],
+   "width": 144.0
+  },
+  {
+   "enemies": [],
+   "has_pit": true,
+   "pit_x0": 0.0,
+   "pit_x1": 32.0,
+   "solids": [],
+   "tags": [
+    "pit"
+   ],
+   "width": 32.0
+  },
+  {
+   "enemies": [],
+   "has_pit": true,
+   "pit_x0": 16.0,
+   "pit_x1": 32.0,
+   "solids": [
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 16.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 0.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 16.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 32.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 80.0,
+     "x1": 96.0
+    }
+   ],
+   "tags": [
+    "pit",
+    "pipe",
+    "blocks"
+   ],
+   "width": 96.0
+  },
+  {
+   "enemies": [],
+   "has_pit": true,
+   "pit_x0": 16.0,
+   "pit_x1": 32.0,
+   "solids": [
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 176.0,
+     "x0": 16.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 176.0,
+     "x0": 16.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 176.0,
+     "x0": 32.0,
+     "x1": 48.0
+    }
+   ],
+   "tags": [
+    "pit",
+    "pipe"
+   ],
+   "width": 48.0
+  },
+  {
+   "enemies": [],
+   "has_pit": true,
+   "pit_x0": 16.0,
+   "pit_x1": 32.0,
+   "solids": [
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 144.0,
+     "x0": 16.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 144.0,
+     "x0": 16.0,
+     "x1": 48.0
+    }
+   ],
+   "tags": [
+    "pit",
+    "pipe"
+   ],
+   "width": 32.0
+  },
+  {
+   "enemies": [],
+   "has_pit": false,
+   "pit_x0": 0.0,
+   "pit_x1": 0.0,
+   "solids": [
+    {
+     "bottom": 96.0,
+     "kind": "block",
+     "top": 80.0,
+     "x0": 0.0,
+     "x1": 16.0
+    },
+    {
+     "bottom": 160.0,
+     "kind": "block",
+     "top": 144.0,
+     "x0": 0.0,
+     "x1": 16.0
+    }
+   ],
+   "tags": [
+    "blocks"
+   ],
+   "width": 32.0
+  },
+  {
+   "enemies": [
+    {
+     "etype": "0",
+     "h": 12.0,
+     "stompable": true,
+     "vx": -0.5,
+     "w": 12.0,
+     "x": 8.0,
+     "y": 192.0
+    }
+   ],
+   "has_pit": false,
+   "pit_x0": 0.0,
+   "pit_x1": 0.0,
+   "solids": [],
+   "tags": [
+    "enemy"
+   ],
+   "width": 32.0
+  },
+  {
+   "enemies": [
+    {
+     "etype": "6",
+     "h": 8.0,
+     "stompable": true,
+     "vx": -0.5,
+     "w": 10.0,
+     "x": 8.0,
+     "y": 200.0
+    },
+    {
+     "etype": "6",
+     "h": 8.0,
+     "stompable": true,
+     "vx": -0.5,
+     "w": 10.0,
+     "x": 24.0,
+     "y": 200.0
+    },
+    {
+     "etype": "6",
+     "h": 8.0,
+     "stompable": true,
+     "vx": -0.5,
+     "w": 10.0,
+     "x": 40.0,
+     "y": 200.0
+    }
+   ],
+   "has_pit": false,
+   "pit_x0": 0.0,
+   "pit_x1": 0.0,
+   "solids": [],
+   "tags": [
+    "enemy"
+   ],
+   "width": 48.0
+  },
+  {
+   "enemies": [],
+   "has_pit": true,
+   "pit_x0": 16.0,
+   "pit_x1": 32.0,
+   "solids": [
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 16.0,
+     "x1": 32.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 0.0,
+     "x1": 16.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 16.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 32.0,
+     "x1": 48.0
+    }
+   ],
+   "tags": [
+    "pit",
+    "pipe"
+   ],
+   "width": 48.0
+  },
+  {
+   "enemies": [],
+   "has_pit": true,
+   "pit_x0": 0.0,
+   "pit_x1": 48.0,
+   "solids": [
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 32.0,
+     "x1": 48.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 32.0,
+     "x1": 64.0
+    },
+    {
+     "bottom": 240.0,
+     "kind": "pipe",
+     "top": 160.0,
+     "x0": 48.0,
+     "x1": 64.0
+    }
+   ],
+   "tags": [
+    "pit",
+    "pipe"
+   ],
+   "width": 48.0
+  }
+ ],
+ "pit_y": 240.0,
+ "screen_height": 240,
+ "screen_width": 256,
+ "self_motion": {
+  "accel_run": 0.05704099821746887,
+  "accel_walk": 0.036435436727287634,
+  "air_accel_run": 0.05704099821746887,
+  "air_accel_walk": 0.10822510822511033,
+  "air_decel": 0.049838427547405306,
+  "decel": 0.049838427547405306,
+  "jump_regimes": [
+   {
+    "g_down": 0.4300825593395263,
+    "g_up": 0.12598206391309574,
+    "min_speed": 0.0,
+    "takeoff_vy": -4.028205128205112
+   },
+   {
+    "g_down": 0.5100732600732549,
+    "g_up": 0.13965861724482043,
+    "min_speed": 1.0,
+    "takeoff_vy": -4.128924523752076
+   },
+   {
+    "g_down": 0.6082251082251097,
+    "g_up": 0.15761781167787792,
+    "min_speed": 1.75,
+    "takeoff_vy": -5.0298109010011025
+   }
+  ],
+  "max_fall": 4.25,
+  "max_run": 2.5,
+  "max_walk": 1.5,
+  "run_carry_frames": 10,
+  "skid_decel": 0.09967685509481061,
+  "stomp_vy": -4.0
+ },
+ "stomp_overlap": 2.0,
+ "tile_size": 16
+}

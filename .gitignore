@@ -56,6 +56,11 @@ artifacts/block_smb/full_curve_*
 /artifacts/block_pong/*
 /artifacts/pong/*
 !/artifacts/pong/distilled_world.json
+/artifacts/smb/*
+!/artifacts/smb/distilled_world.json
+/artifacts/block_mountain_car/*
+/artifacts/mountain_car/*
+!/artifacts/mountain_car/distilled_world.json
 /artifacts/full_smb/*
 !/artifacts/full_smb/documented_benchmark_seed0/
 !/artifacts/full_smb/p3a_env_check.json
