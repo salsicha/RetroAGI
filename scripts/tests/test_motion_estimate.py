@@ -103,3 +103,39 @@ def test_screen_scroll_measures_exact_shift_on_bare_floor():
         cam += shift
         est.observe(_scene(standing=True, left=110, right=122), screen=frame_at(cam, 110 + step))
     assert est.camera_position == float(cam)
+
+
+def test_mario_missing_briefly_keeps_camera_scroll_and_belief_box():
+    """When vision drops Mario for 1-2 frames, camera scroll still advances
+    from the screen and Mario's belief box carries forward with zero drift."""
+    import numpy as np
+    from retroagi.domains.smb.perception.state import perceived
+
+    def frame_at(cam_x: int) -> np.ndarray:
+        img = np.full((240, 256, 3), (107, 140, 255), dtype=np.uint8)
+        xs = (np.arange(256) + cam_x) % 16
+        img[208:240, :] = (180, 90, 30)
+        img[208:240, xs == 0] = (60, 20, 0)
+        return img
+
+    est = MotionEstimator()
+    s0 = _scene(standing=True, left=110, right=122)
+    est.observe(s0, screen=frame_at(0))
+    est.executed(2, s0)
+    est.observe(_scene(standing=False, top=170, left=110, right=122), screen=frame_at(2))
+    est.executed(2, _scene(standing=False, top=170, left=110, right=122))
+    # Mario disappears for 2 frames while camera keeps scrolling +2/frame
+    missing = SimpleNamespace(
+        mario=SimpleNamespace(box=None, on_something=False, support="air"),
+        enemies=[], moving_platforms=[], blocks=[], surfaces=[], uncut_surfaces=[], gaps=[],
+        coins=[], power_ups=[], pipes=[],
+    )
+    est.observe(missing, screen=frame_at(4))
+    assert est.camera_position == 4.0
+    assert perceived(est, missing) is not None
+    est.executed(2, missing)
+    est.observe(missing, screen=frame_at(6))
+    assert est.camera_position == 6.0
+    # Mario reappears: scroll from 6 -> 8 is still counted with zero drift
+    est.observe(_scene(standing=False, top=160, left=110, right=122), screen=frame_at(8))
+    assert est.camera_position == 8.0

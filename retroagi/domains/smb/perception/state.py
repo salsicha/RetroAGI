@@ -19,6 +19,7 @@ from retroagi.domains.smb.planner import (
     screen_edge,
 )
 
+from .estimator import HOLD_MARIO
 from .scene_lists import packed_lists
 from .tracks import DEFEATED_NEAR, ESTIMATE_SAMPLES, HOLD_LOST, MEASURED, MIN_HOLD_SEEN, _near_box
 
@@ -188,20 +189,40 @@ def perceived(feedback, scene, items: Optional[ItemTracker] = None) -> Optional[
     - the items are ``items``' (an ItemTracker the caller feeds vision's
       power-ups), none if not given.
     None while vision does not show Mario."""
-    if scene.mario.box is None:
-        return None
-    camera = feedback.camera_position
     box = scene.mario.box
+    held_mario = False
+    if box is None:
+        held = getattr(feedback, "last_mario_box", None)
+        missed = getattr(feedback, "mario_missed", 0)
+        if held is None or not (0 < missed <= HOLD_MARIO):
+            return None
+        box = held
+        held_mario = True
+    camera = feedback.camera_position
     middle = (box[0] + box[2]) / 2 + camera
     drawn_on_screen = box
     big = box[3] - box[1] > BIG_DRAWN
     width, head = (BIG_BODY_WIDTH, BIG_HEAD_ROOM) if big else (BODY_WIDTH, HEAD_ROOM)
     body = (middle - width / 2, box[1] + head, middle + width / 2, box[3])
+    # The NES picture renders the previous frame (t-1) while the button we
+    # pick acts at frame t. Advance Mario's world box by one frame using the
+    # motion model's predicted step for the button just executed (and the
+    # measured 1-pixel airborne sprite offset), bringing Mario within ~0.3 px
+    # of exact game memory on both axes.
+    pred_dx = getattr(feedback, "predicted_dx", None)
+    pred_dy = getattr(feedback, "predicted_dy", None)
+    seen_standing = (not held_mario) and scene.mario.on_something and scene.mario.support != "air"
+    if not held_mario and pred_dx is not None and pred_dy is not None:
+        air_off = 0.0 if (seen_standing and pred_dy >= 0) else -1.0
+        body = (body[0] + pred_dx, body[1] + pred_dy + air_off,
+                body[2] + pred_dx, body[3] + pred_dy + air_off)
     enemies, visible_boxes = [], []
     for t in feedback.tracks.tracks:
         if t.kind == "platform" or t.missed or t.box[0] < LEFT_COLUMNS:
             continue
-        small = min(t.box[2] - t.box[0], t.box[3] - t.box[1]) < MIN_ENEMY
+        is_plant = t.kind == "plant" or t.type == 4
+        w, h = t.box[2] - t.box[0], t.box[3] - t.box[1]
+        small = (w < MIN_ENEMY or h < 1) if is_plant else (min(w, h) < MIN_ENEMY)
         if small and t.box[2] < RIGHT_EDGE:
             continue
         if _inside(t.box, drawn_on_screen):
@@ -215,7 +236,9 @@ def perceived(feedback, scene, items: Optional[ItemTracker] = None) -> Optional[
                 or getattr(t, "seen", 0) < MIN_HOLD_SEEN
                 or t.box[0] < LEFT_COLUMNS or t.box[0] >= 256 or t.box[1] >= 232):
             continue
-        small = min(t.box[2] - t.box[0], t.box[3] - t.box[1]) < MIN_ENEMY
+        is_plant = t.kind == "plant" or t.type == 4
+        w, h = t.box[2] - t.box[0], t.box[3] - t.box[1]
+        small = (w < MIN_ENEMY or h < 1) if is_plant else (min(w, h) < MIN_ENEMY)
         if small and t.box[2] < RIGHT_EDGE:
             continue
         if _inside(t.box, drawn_on_screen):
@@ -246,7 +269,7 @@ def perceived(feedback, scene, items: Optional[ItemTracker] = None) -> Optional[
     return State(
         body=body,
         motion=motion,
-        grounded=(scene.mario.on_something and scene.mario.support != "air") or resting,
+        grounded=(seen_standing and (pred_dy is None or pred_dy >= 0)) or resting,
         solids=solids,
         enemies=enemies,
         ready=feedback.motion_ready,

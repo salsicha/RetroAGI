@@ -446,3 +446,13 @@ def test_warm_start_preserves_predictions_when_input_width_grows(tmp_path):
     y_src = predict(src, toks, [(0, 0, 0), (1, 0, 0)], "cpu")
     y_dst = predict(dst, toks, [(0, 0, 0), (1, 0, 0)], "cpu")
     assert np.allclose(y_src, y_dst, atol=1e-4)
+
+
+def test_weighted_draw_respects_folder_shares():
+    from retroagi.framework.training import _WeightedDraw
+
+    drawer = _WeightedDraw([100, 900], [0.4, 0.6], torch.device("cpu"))
+    rows, w = drawer.draw(1000)
+    assert len(rows) == 1000 and torch.all(w == 1.0)
+    assert int((rows < 100).sum()) == 400
+    assert int((rows >= 100).sum()) == 600

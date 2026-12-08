@@ -149,12 +149,18 @@ WALL_REACH = 3
 # (_wall_stopped): at a pixel a frame or more the model's run covers at
 # least 4, the seen box jitters by a pixel or two.
 WALL_FRAMES, WALL_SLACK = 4, 1
+# Frames to carry Mario's box forward from his motion model when vision
+# transiently drops him (e.g. jumping near the top of the screen or flashing),
+# keeping camera scroll, enemy tracks, and active jumps intact.
+HOLD_MARIO = 4
 
 
 @dataclass
 class MotionEstimator:
     previous: object = None
     previous_band: Optional[np.ndarray] = None
+    last_mario_box: Optional[tuple] = None
+    mario_missed: int = 0
     velocities: deque = field(default_factory=lambda: deque(maxlen=4))
     # The motion model's own moves for the same frames (whole pixels, as
     # seen ones are): their sums differing by 2 or more is a real error.
@@ -215,10 +221,13 @@ class MotionEstimator:
 
     def executed(self, button, scene):
         """Propagate the actual button history, including release and braking."""
-        if scene.mario.box is None:
+        box = scene.mario.box
+        held = box is None and self.last_mario_box is not None and 0 < self.mario_missed <= HOLD_MARIO
+        if box is None and not held:
             self.predicted_dx = self.predicted_dy = None
             self.motion_ready = False
             return
+        use_box = self.last_mario_box if held else box
         direction = 1 if button in (1, 2) else -1 if button in (3, 4) else 0
         # Rising, he is in the air whatever the screen shows: it shows the
         # takeoff a frame late, and run on the ground that frame the model
@@ -226,11 +235,12 @@ class MotionEstimator:
         # one (it had him at 30 where the game kept 24, and a flight check
         # let go of right over 1-1's pit between the last staircases).
         rising = self.motion.y_speed < 0
+        grounded = (not held) and scene.mario.on_something and scene.mario.support != "air" and not rising
         self.predicted_dx, self.predicted_dy, _ = self.motion.advance(
             direction=direction,
             jump=button in (2, 4, 5),
-            grounded=scene.mario.on_something and scene.mario.support != "air" and not rising,
-            y=scene.mario.box[1],
+            grounded=grounded,
+            y=use_box[1],
             run=direction > 0,
         )
 
@@ -239,21 +249,37 @@ class MotionEstimator:
         shift = None
         reckoned = False
         band = _pack_rgb(screen) if screen is not None else None
+        pix_shift = screen_scroll(self.previous_band, band) if (band is not None and self.previous_band is not None) else None
         if scene.mario.box is None:
             self.previous = None
             self.previous_band = band
-            self.feet_velocity = 0.0
-            self._lost()
             self.velocities.clear()
             self.predicted_moves.clear()
+            self.edge_moves.clear()
             self.speed = None
+            if pix_shift is not None:
+                self.camera_position += pix_shift
+            self.tracks.observe(scene, pix_shift)
+            if self.last_mario_box is not None and self.mario_missed < HOLD_MARIO and pix_shift is not None:
+                self.mario_missed += 1
+                dx = self.predicted_dx if self.predicted_dx is not None else self.motion.x_speed / 16.0
+                dy = self.predicted_dy if self.predicted_dy is not None else float(self.motion.y_speed)
+                b = self.last_mario_box
+                self.last_mario_box = (b[0] + dx - pix_shift, b[1] + dy, b[2] + dx - pix_shift, b[3] + dy)
+                self.feet_velocity = float(dy)
+                return
+            self.last_mario_box = None
+            self.mario_missed = 0
+            self.feet_velocity = 0.0
+            self._lost()
             self.predicted_dx = None
+            self.predicted_dy = None
             self.motion_ready = False
-            self.tracks.observe(scene, None)
             return
+        self.mario_missed = 0
+        self.last_mario_box = scene.mario.box
+        shift = pix_shift
         if self.previous is not None and self.previous.mario.box is not None:
-            if band is not None and self.previous_band is not None:
-                shift = screen_scroll(self.previous_band, band)
             if shift is None:
                 shift = camera_shift(self.previous, scene)
             if shift is None:

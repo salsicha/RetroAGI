@@ -145,6 +145,37 @@ def test_enemy_keeps_identity_across_single_frame_kind_flicker():
     assert tracks.tracks[0].identity == first_id
 
 
+def test_emerging_piranha_plant_under_min_enemy_height_is_not_filtered():
+    """An emerging Piranha Plant whose head is 14 px wide and only 2 px tall
+    must stay visible instead of being discarded by MIN_ENEMY."""
+    from retroagi.domains.smb.perception.tracks import VisualTracks
+
+    tracks = VisualTracks()
+    tracks.observe(SimpleNamespace(enemies=[SimpleNamespace(box=(140, 142, 154, 144), kind="plant", type=4)],
+                                   moving_platforms=[]), 0)
+    enemies = _seen_tracks(tracks)
+    assert len(enemies) == 1
+    assert enemies[0].kind == "plant"
+
+
+def test_perceived_advances_mario_one_frame_with_airborne_offset():
+    """With predicted_dx/dy from the motion model, perceived() advances Mario's
+    1-frame-lagged screen box forward onto the current frame (including the
+    1-pixel airborne sprite offset)."""
+    mario = SimpleNamespace(box=(100, 150, 112, 166), on_something=False, support="air")
+    scene = SimpleNamespace(mario=mario, enemies=[], moving_platforms=[], blocks=[], surfaces=[], uncut_surfaces=[],
+                            gaps=[], coins=[], power_ups=[], pipes=[])
+    base = SimpleNamespace(camera_position=200.0, tracks=SimpleNamespace(tracks=[]), feet_velocity=3.0,
+                           motion=NESPlayerMotion(), motion_ready=True)
+    synced = SimpleNamespace(camera_position=200.0, tracks=SimpleNamespace(tracks=[]), feet_velocity=3.0,
+                             motion=NESPlayerMotion(), motion_ready=True, predicted_dx=2.0, predicted_dy=4.0,
+                             mario_missed=0)
+    s_raw = perceived(base, scene)
+    s_sync = perceived(synced, scene)
+    assert s_sync.body[0] == s_raw.body[0] + 2.0
+    assert s_sync.body[3] == s_raw.body[3] + 3.0  # +4.0 dy - 1.0 airborne offset
+
+
 def test_noisy_sim_source_is_snapshot_restore_safe_and_perturbs():
     """NoisySimSource gives bit-identical observations across snapshot/restore
     and perturbs noisy episodes while leaving clean ones exact."""

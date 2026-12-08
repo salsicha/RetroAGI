@@ -449,21 +449,78 @@ def _warm_start(model: OutcomeNetwork, path: str, device: torch.device) -> None:
     model.load_state_dict(dst)
 
 
+def _folder_info(folders, spec: ChoiceSpec) -> tuple[tuple, list]:
+    """Per-folder row counts and minimum group widths across ``folders``."""
+    from pathlib import Path
+
+    folder_list = [folders] if isinstance(folders, (str, Path)) else list(folders)
+    widths = [g.width for g in spec.groups]
+    counts = []
+    for folder in folder_list:
+        total = 0
+        for p in sorted(Path(folder).glob("*.npz")):
+            with np.load(p) as shard:
+                total += len(shard["choices"])
+                for i, g in enumerate(spec.groups):
+                    if g.name in shard:
+                        widths[i] = min(widths[i], shard[g.name].shape[-1])
+        counts.append(total)
+    return tuple(widths), counts
+
+
+class _WeightedDraw:
+    """Draw each batch from multiple data folders in fixed ``shares`` without
+    duplicating shards in memory."""
+
+    def __init__(self, counts: list, shares: list, device):
+        if len(counts) != len(shares):
+            raise ValueError(f"--data-shares length ({len(shares)}) must match --data folders ({len(counts)})")
+        total = sum(shares)
+        if total <= 0 or any(s < 0 for s in shares):
+            raise ValueError(f"--data-shares must be non-negative and sum > 0: {shares}")
+        self.spans = []
+        offset = 0
+        for c in counts:
+            self.spans.append((offset, offset + c))
+            offset += c
+        self.shares = [s / total for s in shares]
+        self.device = device
+
+    def draw(self, batch: int):
+        parts, remaining = [], batch
+        for i, ((lo, hi), share) in enumerate(zip(self.spans, self.shares)):
+            n = remaining if i == len(self.spans) - 1 else int(round(batch * share))
+            n = min(n, remaining)
+            remaining -= n
+            if n > 0 and hi > lo:
+                parts.append(torch.randint(lo, hi, (n,), device=self.device))
+        rows = torch.cat(parts)
+        return rows, torch.ones(len(rows), device=self.device)
+
+    def learned(self, rows, missed):
+        pass
+
+
 def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = STEPS, batch: int = BATCH,
           seed: int = 0, config: OutcomeConfig = OutcomeConfig(), half_life: float = 0.0,
           focus: float = FOCUS, weight_decay: float = 0.01, amp: bool = False,
           eval_every: int = 0, grad_clip: float = 0.0, feasible_chances: bool = False,
-          init: str | None = None, lr: float = LEARNING_RATE) -> dict:
+          init: str | None = None, lr: float = LEARNING_RATE, common_widths: bool = False,
+          data_shares: list | None = None) -> dict:
     torch.manual_seed(seed)
     device = select_device("auto")
     spec = domain.space.spec
+    min_widths, folder_counts = _folder_info(data_folder, spec)
     data, fresh = (Data(folder, spec, domain.ends, device, domain.pace, half_life)
                    for folder in (data_folder, eval_folder))
-    fit = _fit_spec(spec, data.widths)
+    use_widths = min_widths if common_widths else data.widths
+    fit = _fit_spec(spec, use_widths)
     if fit != spec:
         config = copy.copy(config)
-        config.reads = data.widths
+        config.reads = use_widths
         data.spec = fresh.spec = fit
+        data.tokens = [t[..., :w] for t, w in zip(data.tokens, use_widths)]
+        fresh.tokens = [t[..., :w] for t, w in zip(fresh.tokens, use_widths)]
     model = OutcomeNetwork(fit, config).to(device)
     if init:
         _warm_start(model, init, device)
@@ -474,7 +531,7 @@ def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = 
     scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
     Path(output).mkdir(parents=True, exist_ok=True)
     log = []
-    drawn = Focus(len(data), focus, device)
+    drawn = _WeightedDraw(folder_counts, data_shares, device) if data_shares else Focus(len(data), focus, device)
     best_bce = float("inf")
     period = eval_every if eval_every > 0 else max(1, steps // 10)
     parts = {part: domain.chosen[part] for part in domain.network_parts}
@@ -552,6 +609,10 @@ def main(argv=None) -> int:
     parser.add_argument("--init", default=None,
                         help="optional saved checkpoint to warm-start weights from (zero-pads new input features)")
     parser.add_argument("--lr", type=float, default=LEARNING_RATE, help="peak AdamW learning rate")
+    parser.add_argument("--common-widths", action="store_true",
+                        help="trim token groups to the minimum width shared across all --data folders (prevents source leakage)")
+    parser.add_argument("--data-shares", type=float, nargs="+", default=None,
+                        help="per-folder sampling shares matching --data (e.g. 0.4 0.2 0.2 0.2)")
     args = parser.parse_args(argv)
     config = OutcomeConfig(width=args.width, layers=args.layers, heads=args.heads, dropout=args.dropout,
                            norm_first=args.norm_first, outputs=FIRST_PREDICTIONS if args.no_ends else 0)
@@ -559,7 +620,8 @@ def main(argv=None) -> int:
                   seed=args.seed, config=config, half_life=args.half_life, focus=args.focus,
                   weight_decay=args.weight_decay, amp=args.amp, eval_every=args.eval_every,
                   grad_clip=args.grad_clip, feasible_chances=args.feasible_chances,
-                  init=args.init, lr=args.lr)
+                  init=args.init, lr=args.lr, common_widths=args.common_widths,
+                  data_shares=args.data_shares)
     print(json.dumps(final["fresh"], indent=1))
     return 0
 

@@ -3011,6 +3011,62 @@ choices with full 26-wide enemy track/throws features) and warm-start fine-tuned
   detector errors on unseen enemies/plants/Buzzy Beetles and 1-frame delay at
   the fast controller level (not just chooser margins).
 
+**6. Completing Phase 2: Mario-lost continuity, emerging plant visibility,
+1-frame Mario synchronization, and leak-free 32.65M DR training (2026-12-08).**
+A 32-play forensic audit of `ens7_dr_20261208.pt` in vision mode across all
+eight real SMB levels (`26` deaths classified against `MemorySource`) exposed
+three direct perception fixes:
+1. **Emerging Piranha Plant filtering (`perception/state.py`):** `MIN_ENEMY = 6`
+   checked `min(width, height)` on all enemies, discarding **313 frames** of
+   12–16 px wide emerging Piranha Plants whose visible head height was `1–5 px`
+   across three test plays (`2-1`, `5-1`, `8-1`). Plants now require only
+   `width >= MIN_ENEMY` and `height >= 1`.
+2. **Mario-lost camera/track/belief continuity (`perception/estimator.py`,
+   `perception/state.py`):** Whenever vision missed Mario for 1–4 frames (e.g.
+   jumping near the top of the screen), `MotionEstimator.observe()` skipped
+   `camera_position += shift` (causing permanent `-13` to `-15 px` drift on
+   `2-1` and `8-1`), wiped all enemy tracks, and returned `None` (releasing the
+   jump button). Pixel scroll now advances even when Mario is missed, enemy
+   tracks stay alive, and Mario's belief box carries forward for up to 4 frames
+   from `predicted_dx`/`predicted_dy`. Alone, fixes (1)+(2) lifted `ens7_dr`
+   held-out vision from `6/32` (`18.8%`) to `7/32` (`21.9%`).
+3. **1-frame world-space Mario synchronization (`perception/state.py`):**
+   `8/26` (`31%`) of vision deaths came from the 1-frame NES render lag (`3–5.5
+   px` error in mid-air). Earlier work moved only Mario's vertical height (2026-12-03),
+   leaving `x` ~2 px behind and distorting the jump arc. Advancing Mario's world
+   box on **both** axes by `(predicted_dx, predicted_dy - 1 if airborne)` cut
+   airborne error ~6–10× across `1-1`, `5-1`, and `8-1` (`(1.8–2.0, 3.0–3.1) px`
+   → **`(0.24–0.53, 0.29–0.56) px`**) and grounded horizontal error ~2–3×
+   (`1.3–1.8 px` → `0.6–0.7 px`). On the 64-play real-SMB vision benchmark with
+   `ens7_dr_20261208.pt`, finishes jumped from **`15/64` (`23.4%`) → `22/64`
+   (`34.4%`, +73% over kept's `19.9%`)**, held-out vision jumped to **`8/32`
+   (`25.0%`, 2× kept's `12.5%`)**, and World `8-1` average progress jumped 2.75×
+   (`1,390 → 3,828 px`):
+   `1-1: 7/8`, `5-1: 3/8`, `2-1: 2/8`, `3-1: 2/8`, `4-1: 3/8`, `6-1: 5/8`,
+   `7-1: 0/8`, `8-1: 0/8 (avg x=3,828)`.
+
+4. **Leak-free full-data DR training (`--common-widths`, `--data-shares` in
+   `framework/training.py`):** Trained `dr_full_192x4` and `dr_full_256x6` across
+   all 32.65M choices (`outcomes_dr_20261208_1` at 40% share +
+   `outcomes_labels_20261203_{1,2,3}` at 20% each, trimmed to shared
+   `(7, 14, 19, 6)` widths so there is zero dataset-source leakage and zero
+   forgetting of Rounds 1–2):
+   - `dr_full_192x4/best.pt` reached **`feasible_death_auc 0.949`**,
+     **`feasible_death_bce 0.0344`**, **`infeasible_right 0.948`** (beating
+     clean-trained `feas_labels_192x4`'s `0.942` on noisy validation), and
+     gained **+25 plays** standalone on clean `120k` (`321/400` vs `296/400`)
+     and **+22 plays** on noisy `120k` (`261/400` vs `239/400`).
+   - **`ens7_phase2_20261208.pt`** (`ens6 + dr_full_192x4`, `risk_std = 1.0`)
+     matched the all-time real-SMB memory highs on both overall (**`31/64` =
+     `48.4%`**, passing all 8 levels: `1-1: 8, 5-1: 4, 2-1: 2, 3-1: 3, 4-1: 7,
+     6-1: 4, 7-1: 1, 8-1: 2`) and held-out (**`14/32` = `43.8%`**).
+   - **`ens8_phase2_20261208.pt`** (`+ dr_full_256x6`, `risk_std = 1.0`) set a
+     new noisy Block SMB record (**`278/400` = `69.5%`**, only `4` timeouts),
+     scored **`2,034/2,400` (`84.75%`)** on clean Block SMB (`100k: 677`,
+     `120k+121k: 682`, `130k: 675`), and on real-SMB vision hit **`8/8` (`100%`)
+     on World 1-1**, **`4/8` (`50%`) on World 5-1**, and the **first-ever World
+     8-1 completion from pure vision (`1/8`, `avg x=3,028`)** (`16/64` overall).
+
 ## What seeing costs on whole real levels (2026-12-03)
 
 Second in the plan of 2026-12-02 (requirements, section 9): the kept
