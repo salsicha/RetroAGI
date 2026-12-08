@@ -79,3 +79,27 @@ def test_no_wall_no_stop():
     box that seems still (a scroll measured wrong did that in open
     running)."""
     assert _pressed_on([]) == 40
+
+
+def test_screen_scroll_measures_exact_shift_on_bare_floor():
+    """On a bare floor with no static surface landmarks, exact integer scroll
+    is measured from the repeating background bricks even while sprites move."""
+    import numpy as np
+
+    # Build a 240x256 RGB scene with sky and a 16-pixel repeating brick floor.
+    def frame_at(cam_x: int, sprite_x: int) -> np.ndarray:
+        img = np.full((240, 256, 3), (107, 140, 255), dtype=np.uint8)
+        xs = (np.arange(256) + cam_x) % 16
+        img[208:240, :] = (180, 90, 30)
+        img[208:240, xs == 0] = (60, 20, 0)
+        img[224, :] = (60, 20, 0)
+        # Moving foreground sprite that does not scroll with the camera
+        img[176:192, sprite_x:sprite_x + 12] = (255, 0, 0)
+        return img
+
+    est = MotionEstimator()
+    cam = 0
+    for step, shift in enumerate((0, 1, 2, 3, 2, 0, 3)):
+        cam += shift
+        est.observe(_scene(standing=True, left=110, right=122), screen=frame_at(cam, 110 + step))
+    assert est.camera_position == float(cam)

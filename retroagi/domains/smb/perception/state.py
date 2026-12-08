@@ -20,7 +20,7 @@ from retroagi.domains.smb.planner import (
 )
 
 from .scene_lists import packed_lists
-from .tracks import ESTIMATE_SAMPLES, MEASURED
+from .tracks import DEFEATED_NEAR, ESTIMATE_SAMPLES, HOLD_LOST, MEASURED, MIN_HOLD_SEEN, _near_box
 
 # Perceived enemies whose speed is not yet known (tracks.MEASURED: a track
 # found again gave a Goomba walking at Mario +1.2 pixels a frame from 5
@@ -129,6 +129,39 @@ class ItemTracker:
         return out
 
 
+def _enemy_from_track(t, camera: float, body: tuple) -> Enemy:
+    world = (t.box[0] + camera, t.box[1], t.box[2] + camera, t.box[3])
+    kind = TYPE_KINDS.get(t.type, "walker" if t.kind == "walker" else "plant" if t.kind == "plant" else "flier")
+    if t.type == HAMMER_BRO_TYPE:
+        world = hammer_bro_box(world)
+    elif kind in ("walker", "hopper"):
+        world = _collision_box(world)
+    elif kind == "plant":
+        world = _plant_box(world)
+    elif kind == "thrown":
+        world = thrown_box(world)
+    if kind == "hopper" and len(t.moves) >= MEASURED:
+        # From its moves, bounces included, as the memory source reads
+        # its places: every bounce reverses its course and starts the
+        # averaged samples again (read from them, a Paratroopa just
+        # bounced stood still for MEASURED frames, and a flight over it
+        # at 8-1 was pulled back short of it, under its fall).
+        recent = t.moves[-ESTIMATE_SAMPLES:]
+        vx = sum(dx for dx, _ in recent) / len(recent)
+        vy = hopper_speed([dy for _, dy in t.moves])
+    elif t.estimate is not None:
+        vx, vy = t.estimate
+    elif kind in ("walker", "hopper"):
+        vx, vy = (-WALK if world[0] > body[0] else WALK), 0.0
+    else:
+        vx, vy = 0.0, 0.0  # a plant or anything else: still until measured
+    if t.type == SPINY_TYPE and vy > EGG_SEEN:  # (its vx: the walk it will start on landing, toward Mario)
+        kind, vx = "egg", (EGG_WALK if (world[0] + world[2]) / 2 < (body[0] + body[2]) / 2 else -EGG_WALK)
+    stompable = (kind in ("walker", "hopper") and t.type != SPINY_TYPE) or t.type in (BULLET_TYPE, LAKITU_TYPE)
+    return Enemy(world, vx, vy, ("enemies", t.identity), stompable=stompable, kind=kind,
+                 track=t.places(world[0], world[1]), type=t.type, throws=t.type == HAMMER_BRO_TYPE)
+
+
 def perceived(feedback, scene, items: Optional[ItemTracker] = None) -> Optional[State]:
     """The controller's state from what vision shows (``scene``) and the
     executor's estimates (``feedback``, smb_spatial_feedback.SpatialFeedback,
@@ -141,7 +174,9 @@ def perceived(feedback, scene, items: Optional[ItemTracker] = None) -> Optional[
       the frames beside 1-1's fourth pipe);
     - the solids are vision's, none inside Mario's drawn box, floor gaps
       hidden by enemies joined, and the screen's left edge, a wall;
-    - the enemies are its tracks seen this frame, each of the planner's
+    - the enemies are its tracks seen this frame (plus recently-seen tracks
+      held forward through brief 1..HOLD_LOST frame vision dropouts when
+      still on screen and not defeated or just stomped), each of the planner's
       kinds (TYPE_KINDS), a walker's and a plant's collision box inside its
       drawn one (_collision_box, _plant_box), none starting in the
       LEFT_COLUMNS, none smaller than MIN_ENEMY away from the right edge and
@@ -162,7 +197,7 @@ def perceived(feedback, scene, items: Optional[ItemTracker] = None) -> Optional[
     big = box[3] - box[1] > BIG_DRAWN
     width, head = (BIG_BODY_WIDTH, BIG_HEAD_ROOM) if big else (BODY_WIDTH, HEAD_ROOM)
     body = (middle - width / 2, box[1] + head, middle + width / 2, box[3])
-    enemies = []
+    enemies, visible_boxes = [], []
     for t in feedback.tracks.tracks:
         if t.kind == "platform" or t.missed or t.box[0] < LEFT_COLUMNS:
             continue
@@ -171,36 +206,31 @@ def perceived(feedback, scene, items: Optional[ItemTracker] = None) -> Optional[
             continue
         if _inside(t.box, drawn_on_screen):
             continue  # part of Mario's own sprite (big Mario's top half read as an enemy)
-        world = (t.box[0] + camera, t.box[1], t.box[2] + camera, t.box[3])
-        kind = TYPE_KINDS.get(t.type, "walker" if t.kind == "walker" else "plant" if t.kind == "plant" else "flier")
-        if t.type == HAMMER_BRO_TYPE:
-            world = hammer_bro_box(world)
-        elif kind in ("walker", "hopper"):
-            world = _collision_box(world)
-        elif kind == "plant":
-            world = _plant_box(world)
-        elif kind == "thrown":
-            world = thrown_box(world)
-        if kind == "hopper" and len(t.moves) >= MEASURED:
-            # From its moves, bounces included, as the memory source reads
-            # its places: every bounce reverses its course and starts the
-            # averaged samples again (read from them, a Paratroopa just
-            # bounced stood still for MEASURED frames, and a flight over it
-            # at 8-1 was pulled back short of it, under its fall).
-            recent = t.moves[-ESTIMATE_SAMPLES:]
-            vx = sum(dx for dx, _ in recent) / len(recent)
-            vy = hopper_speed([dy for _, dy in t.moves])
-        elif t.estimate is not None:
-            vx, vy = t.estimate
-        elif kind in ("walker", "hopper"):
-            vx, vy = (-WALK if world[0] > body[0] else WALK), 0.0
-        else:
-            vx, vy = 0.0, 0.0  # a plant or anything else: still until measured
-        if t.type == SPINY_TYPE and vy > EGG_SEEN:  # (its vx: the walk it will start on landing, toward Mario)
-            kind, vx = "egg", (EGG_WALK if (world[0] + world[2]) / 2 < (body[0] + body[2]) / 2 else -EGG_WALK)
-        stompable = (kind in ("walker", "hopper") and t.type != SPINY_TYPE) or t.type in (BULLET_TYPE, LAKITU_TYPE)
-        enemies.append(Enemy(world, vx, vy, ("enemies", t.identity), stompable=stompable, kind=kind,
-                             track=t.places(world[0], world[1]), type=t.type, throws=t.type == HAMMER_BRO_TYPE))
+        visible_boxes.append(t.box)
+        enemies.append(_enemy_from_track(t, camera, body))
+    defeated_boxes = [e.box for e in getattr(scene, "enemies", ()) if e.kind == "defeated"]
+    mx_scr = (drawn_on_screen[0] + drawn_on_screen[2]) / 2
+    for t in getattr(feedback.tracks, "lost", ()):
+        if (t.kind == "platform" or not (1 <= t.missed <= HOLD_LOST)
+                or getattr(t, "seen", 0) < MIN_HOLD_SEEN
+                or t.box[0] < LEFT_COLUMNS or t.box[0] >= 256 or t.box[1] >= 232):
+            continue
+        small = min(t.box[2] - t.box[0], t.box[3] - t.box[1]) < MIN_ENEMY
+        if small and t.box[2] < RIGHT_EDGE:
+            continue
+        if _inside(t.box, drawn_on_screen):
+            continue
+        if any(_near_box(t.box, other, DEFEATED_NEAR) for other in visible_boxes + defeated_boxes):
+            continue
+        # Mario just bounced right above it: he stomped it, not a dropout.
+        tx_scr = (t.box[0] + t.box[2]) / 2
+        if feedback.feet_velocity <= -2 and abs(tx_scr - mx_scr) <= 18 and abs(drawn_on_screen[3] - t.box[1]) <= 24:
+            continue
+        enemy = _enemy_from_track(t, camera, body)
+        # A sinking plant that disappeared went back into its pipe.
+        if enemy.kind == "plant" and enemy.vy > 0.1:
+            continue
+        enemies.append(enemy)
     # Nothing solid lies inside Mario's own drawn box: at the screen's left
     # edge, parts of his cut-off sprite read as a 3-pixel pipe.
     drawn = (box[0] + camera, box[1], box[2] + camera, box[3])

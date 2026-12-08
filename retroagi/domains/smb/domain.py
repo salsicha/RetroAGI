@@ -67,8 +67,9 @@ class SuperMarioBros:
                                                  wall_depth=WALL_DEPTH, ignored=("edge",)),
         },
         "menu": {name: (lambda m=menu: m) for name, menu in MENUS.items()},
+        "sim": {"clean": lambda: False, "noisy": lambda: True},
     }
-    chosen = {"dynamics": "rules", "menu": "usual"}
+    chosen = {"dynamics": "rules", "menu": "usual", "sim": "clean"}
     network_parts = ("menu",)
     _spaces: dict = {}
 
@@ -113,12 +114,14 @@ class SuperMarioBros:
         from .sim.levels import random_level, skill_scene
         from .sim.world import SimWorld
 
-        return SimWorld(random_level(seed) if kind == "level" else skill_scene(seed, kind))
+        noisy = self.chosen.get("sim") == "noisy"
+        return SimWorld(random_level(seed) if kind == "level" else skill_scene(seed, kind),
+                        seed=seed, jitter_physics=noisy)
 
     def truth_source(self):
-        from .sim.world import SimSource
+        from .sim.world import NoisySimSource, SimSource
 
-        return SimSource()
+        return NoisySimSource() if self.chosen.get("sim") == "noisy" else SimSource()
 
     def explore(self, state, candidates, rng) -> Optional[Choice]:
         """Collect an item on screen, or bump a question block in reach,

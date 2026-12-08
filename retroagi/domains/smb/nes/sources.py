@@ -203,7 +203,7 @@ class VisionSource:
 
         with torch.no_grad():
             self.scene = self.vision.scene([world.screen])[0]
-        self.feedback.observe(self.scene)
+        self.feedback.observe(self.scene, screen=world.screen)
         camera = self.feedback.camera_position
         self.items.observe([(b[0] + camera, b[1], b[2] + camera, b[3]) for b in self.scene.power_ups])
         state = perceived(self.feedback, self.scene, self.items)

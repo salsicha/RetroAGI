@@ -62,8 +62,27 @@ TURN_PIXELS, TURN_MOVES, TURN_WAIT = 2, 2, 8
 # as every state source keeps a thing's track (planner.TRACK_FRAMES).
 # A track not seen in a frame (vision missed it, or it crossed another) is
 # kept this many frames, moved by its velocity, and found again near there
-# with its identity and velocity.
+# with its identity and velocity. While missed for up to HOLD_LOST frames
+# (after at least MIN_HOLD_SEEN visual sightings), perception still reports
+# its forward-propagated belief box unless a defeated sprite shows near it
+# (DEFEATED_NEAR pixels) or it leaves the screen.
 LOST_FRAMES = 8
+HOLD_LOST = 4
+MIN_HOLD_SEEN = 2
+DEFEATED_NEAR = 14
+
+
+def _compatible(a: str, b: str) -> bool:
+    """Whether two visual kinds can belong to the same tracked object:
+    platforms and plants never mix with other kinds, while walkers and
+    "other" enemies may flicker between labels on a single frame."""
+    return a == b or {a, b} == {"walker", "other"}
+
+
+def _near_box(a: tuple, b: tuple, limit: float = DEFEATED_NEAR) -> bool:
+    ax, ay = (a[0] + a[2]) / 2, (a[1] + a[3]) / 2
+    bx, by = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+    return abs(ax - bx) <= limit and abs(ay - by) <= limit
 
 
 @dataclass
@@ -74,6 +93,8 @@ class Track:
     identity: int = 0
     # Frames since it was last seen (0: seen this frame).
     missed: int = 0
+    # Number of frames this track has actually been seen by vision.
+    seen: int = 1
     # Its object type as vision last told it (EnemyView.type; -1 not told).
     type: int = -1
     # Its move each frame it has been followed (world pixels), oldest first.
@@ -157,6 +178,7 @@ class VisualTracks:
         frame's move against a track's course is no turn (it reset every
         track's speed on 5-1's bare floor)."""
         objects = [(e.box, e.kind, e.type) for e in scene.enemies if e.kind != "defeated"]
+        defeated = [e.box for e in scene.enemies if e.kind == "defeated"]
         objects += [(b, "platform", -1) for b in scene.moving_platforms]
         # Tracks unseen since an earlier frame move on by their velocity (and
         # the scroll) to where they should be now.
@@ -172,26 +194,30 @@ class VisualTracks:
             matches = []
             if scroll is not None:
                 for i, old in enumerate(self.tracks):
-                    if i in used or old.kind != kind:
+                    if i in used or not _compatible(old.kind, kind):
                         continue
                     dx, dy = _shift(old.box, box, scroll)
                     if abs(dx) <= 8 and abs(dy) <= 8:
-                        matches.append((abs(dx) + abs(dy), i, dx, dy))
+                        penalty = 0.0 if old.kind == kind else 0.5
+                        matches.append((abs(dx) + abs(dy) + penalty, i, dx, dy))
             matches.sort()
             track = Track(box, kind, identity=self.next_identity)
             self.next_identity += 1
             if matches and (len(matches) == 1 or matches[1][0] - matches[0][0] > 1):
-                _, i, dx, dy = matches[0]
+                score, i, dx, dy = matches[0]
                 old = self.tracks[i]
                 # Do not let observation order transfer a target identity to
                 # a neighbour when two visible objects both match this track.
-                shifts = [_shift(old.box, other, scroll) for other, other_kind, _ in objects if other_kind == kind]
-                competitors = sorted(abs(a) + abs(b) for a, b in shifts if abs(a) <= 8 and abs(b) <= 8)
+                competitors = sorted(
+                    abs(a) + abs(b) + (0.0 if old.kind == other_kind else 0.5)
+                    for other, other_kind, _ in objects if _compatible(old.kind, other_kind)
+                    for a, b in (_shift(old.box, other, scroll),) if abs(a) <= 8 and abs(b) <= 8
+                )
                 if len(competitors) > 1 and competitors[1] - competitors[0] <= 1:
                     track.type = seen_type
                     updated.append(track)
                     continue
-                if abs(dx) + abs(dy) != competitors[0]:
+                if score != competitors[0]:
                     track.type = seen_type
                     updated.append(track)
                     continue
@@ -200,6 +226,8 @@ class VisualTracks:
                 # Flights may hold a reference to this particular walker.
                 track = old
                 track.box = box
+                track.kind = kind
+                track.seen += 1
                 track.follow((dx, dy), reckoned)
                 track.moves = (old.moves + [(dx, dy)])[-TRACK_FRAMES:]
             elif not matches:
@@ -209,7 +237,8 @@ class VisualTracks:
         if scroll is None:
             self.lost = []
         else:
-            # Seen last frame but not now: kept where they should be next.
+            # Seen last frame but not now: kept where they should be next,
+            # unless a defeated sprite sits there or they left the screen.
             missing = [t for i, t in enumerate(self.tracks) if i not in used]
             for old in missing:
                 vx, vy = old.estimate or old.velocity or (0.0, 0.0)
@@ -217,7 +246,10 @@ class VisualTracks:
             kept = []
             for old in missing + [t for t in lost if t.identity not in found]:
                 old.missed += 1
-                if old.missed <= LOST_FRAMES:
+                b = old.box
+                off_screen = b[2] <= 0 or b[0] >= 256 or b[1] >= 232 or b[3] <= 0
+                killed = any(_near_box(b, d) for d in defeated)
+                if old.missed <= LOST_FRAMES and not off_screen and not killed:
                     kept.append(old)
             self.lost = kept
         self.tracks = updated
@@ -227,9 +259,9 @@ class VisualTracks:
         predicted box is within 8 pixels, unambiguously), with its identity
         and velocity, the movement over the gap added as one sample; or
         None."""
-        shifts = [(_shift(old.box, box), j) for j, old in enumerate(lost)
-                  if old.kind == kind and old.identity not in found]
-        near = sorted((abs(a) + abs(b), j) for (a, b), j in shifts if abs(a) <= 8 and abs(b) <= 8)
+        shifts = [(_shift(old.box, box), j, 0.0 if old.kind == kind else 0.5) for j, old in enumerate(lost)
+                  if _compatible(old.kind, kind) and old.identity not in found]
+        near = sorted((abs(a) + abs(b) + pen, j) for (a, b), j, pen in shifts if abs(a) <= 8 and abs(b) <= 8)
         if not near or (len(near) > 1 and near[1][0] - near[0][0] <= 1):
             return None
         old = lost[near[0][1]]
@@ -239,7 +271,8 @@ class VisualTracks:
         sample = (vx + sx / gap, vy + sy / gap)
         old.samples = (old.samples + [sample])[-ESTIMATE_SAMPLES:]
         old.moves = (old.moves + [sample] * gap)[-TRACK_FRAMES:]
-        old.box, old.missed = box, 0
+        old.box, old.kind, old.missed = box, kind, 0
+        old.seen += 1
         found.add(old.identity)
         return old
 

@@ -16,6 +16,9 @@ A controller built on the estimate adds what it needs through the hooks
 
 from collections import Counter, deque
 from dataclasses import dataclass, field
+from typing import Optional
+
+import numpy as np
 
 from retroagi.domains.smb.physics import NESPlayerMotion
 
@@ -31,6 +34,46 @@ from .tracks import VisualTracks
 # from the buttons pressed (taken for none, the camera estimate stood still,
 # Mario seemed to crawl and a Koopa to run at 1.6 pixels a frame).
 SCROLL_FROM = 77
+# Screen rows below the top HUD used to measure exact integer rightward camera
+# scroll directly from successive RGB pictures (works on bare floors too, where
+# floor bricks, clouds, hills and bushes still move rigidly with the camera).
+SCROLL_ROWS = slice(40, 236)
+MAX_SCROLL = 5
+SCROLL_MIN_MATCH = 0.55
+
+
+def _pack_rgb(screen: np.ndarray) -> np.ndarray:
+    """Pack the RGB band below the HUD into one 32-bit value per pixel."""
+    band = screen[SCROLL_ROWS]
+    return (
+        band[..., 0].astype(np.uint32)
+        | (band[..., 1].astype(np.uint32) << 8)
+        | (band[..., 2].astype(np.uint32) << 16)
+    )
+
+
+def screen_scroll(before: np.ndarray, after: np.ndarray) -> Optional[int]:
+    """Exact integer rightward camera scroll (0..MAX_SCROLL pixels) between
+    two packed RGB bands (``_pack_rgb``), judged by horizontal pixel edges so
+    flat sky does not sway the match and moving sprites or blinking tiles do
+    not break it. Returns None when no shift explains at least
+    SCROLL_MIN_MATCH of the edges (e.g. a scene cut or blank screen)."""
+    if before.shape != after.shape or before.shape[1] <= MAX_SCROLL + 2:
+        return None
+    edges = before[:, 1:] != before[:, :-1]
+    n = before.shape[1] - 1 - MAX_SCROLL
+    best_s, best_rate = 0, -1.0
+    for s in range(MAX_SCROLL + 1):
+        e = edges[:, s:s + n]
+        count = int(e.sum())
+        if count == 0:
+            continue
+        same = (before[:, s:s + n] == after[:, :n]) & (before[:, s + 1:s + n + 1] == after[:, 1:n + 1])
+        rate = int((e & same).sum()) / count
+        if rate > best_rate:
+            best_rate = rate
+            best_s = s
+    return best_s if best_rate >= SCROLL_MIN_MATCH else None
 
 
 def terrain_edges(scene):
@@ -111,6 +154,7 @@ WALL_FRAMES, WALL_SLACK = 4, 1
 @dataclass
 class MotionEstimator:
     previous: object = None
+    previous_band: Optional[np.ndarray] = None
     velocities: deque = field(default_factory=lambda: deque(maxlen=4))
     # The motion model's own moves for the same frames (whole pixels, as
     # seen ones are): their sums differing by 2 or more is a real error.
@@ -190,12 +234,14 @@ class MotionEstimator:
             run=direction > 0,
         )
 
-    def observe(self, scene):
+    def observe(self, scene, screen: Optional[np.ndarray] = None):
         self.tracked = False
         shift = None
         reckoned = False
+        band = _pack_rgb(screen) if screen is not None else None
         if scene.mario.box is None:
             self.previous = None
+            self.previous_band = band
             self.feet_velocity = 0.0
             self._lost()
             self.velocities.clear()
@@ -206,7 +252,10 @@ class MotionEstimator:
             self.tracks.observe(scene, None)
             return
         if self.previous is not None and self.previous.mario.box is not None:
-            shift = camera_shift(self.previous, scene)
+            if band is not None and self.previous_band is not None:
+                shift = screen_scroll(self.previous_band, band)
+            if shift is None:
+                shift = camera_shift(self.previous, scene)
             if shift is None:
                 # Outside the camera-follow column, displacement is visible
                 # directly. Do not interpret a scrolling, centred Mario as rest.
@@ -319,3 +368,4 @@ class MotionEstimator:
             # is left alone: the screen shows the takeoff a frame late.
             self.motion.vertical_contact()
         self.previous = scene
+        self.previous_band = band

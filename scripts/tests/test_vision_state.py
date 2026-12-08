@@ -105,3 +105,68 @@ def test_a_walker_that_turns_walks_back_at_its_speed():
     (goomba,) = _seen_tracks(tracks)
     assert len(tracks.tracks[0].samples) < 8
     assert 0.3 < goomba.vx < 0.7
+
+
+def test_transiently_missed_enemy_is_held_and_dropped_when_defeated():
+    """An enemy seen for several frames that flickers out of vision for 1..4
+    frames stays in the perceived state with its identity and predicted box,
+    and is dropped immediately if a defeated sprite shows in its place."""
+    from retroagi.domains.smb.perception.tracks import VisualTracks
+
+    tracks = VisualTracks()
+    for t in range(10):
+        tracks.observe(_goomba_scene(180 - t), 0)
+    (before,) = _seen_tracks(tracks)
+    empty = SimpleNamespace(enemies=[], moving_platforms=[])
+    tracks.observe(empty, 0)
+    (held,) = _seen_tracks(tracks)
+    assert held.ref == before.ref
+    assert held.box[0] < before.box[0]
+
+    # Defeated sprite where it was: dropped immediately.
+    defeated = SimpleNamespace(
+        enemies=[SimpleNamespace(box=(168, 193, 184, 209), kind="defeated", type=-1)],
+        moving_platforms=[],
+    )
+    tracks.observe(defeated, 0)
+    assert _seen_tracks(tracks) == []
+
+
+def test_enemy_keeps_identity_across_single_frame_kind_flicker():
+    """A walker misclassified as 'other' on a single frame keeps its track."""
+    from retroagi.domains.smb.perception.tracks import VisualTracks
+
+    tracks = VisualTracks()
+    tracks.observe(SimpleNamespace(enemies=[SimpleNamespace(box=(150, 193, 166, 209), kind="walker", type=0)],
+                                   moving_platforms=[]), 0)
+    first_id = tracks.tracks[0].identity
+    tracks.observe(SimpleNamespace(enemies=[SimpleNamespace(box=(149, 193, 165, 209), kind="other", type=0)],
+                                   moving_platforms=[]), 0)
+    assert tracks.tracks[0].identity == first_id
+
+
+def test_noisy_sim_source_is_snapshot_restore_safe_and_perturbs():
+    """NoisySimSource gives bit-identical observations across snapshot/restore
+    and perturbs noisy episodes while leaving clean ones exact."""
+    from retroagi.domains.smb.domain import DOMAIN
+    from retroagi.domains.smb.sim.world import NoisySimSource, SimSource
+
+    domain = DOMAIN.using(sim="noisy")
+    # Find a noisy seed (about 70% of seeds)
+    clean_src = SimSource()
+    noisy_src = NoisySimSource(clean_share=0.0, drop_prob=0.0)
+    world = domain.practice(7, "level")
+    world.reset()
+    for _ in range(5):
+        world.step(1)
+    saved = world.snapshot()
+    s1 = noisy_src.read(world)
+    clean_s = clean_src.read(world)
+    assert s1.body != clean_s.body
+    for _ in range(10):
+        world.step(2)
+    world.restore(saved)
+    s2 = noisy_src.read(world)
+    assert s1.body == s2.body
+    assert s1.motion.x_speed == s2.motion.x_speed
+    assert [(e.ref, e.box, e.vx, e.vy) for e in s1.enemies] == [(e.ref, e.box, e.vx, e.vy) for e in s2.enemies]

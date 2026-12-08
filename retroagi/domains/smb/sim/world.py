@@ -37,8 +37,10 @@ def in_sight(env, thing: dict) -> bool:
 
 
 class SimWorld:
-    def __init__(self, scenario: dict):
+    def __init__(self, scenario: dict, seed: int = 0, jitter_physics: bool = False):
         self.scenario = scenario
+        self.seed = seed
+        self.jitter_physics = jitter_physics
         self.env = MarioScenarioEnv(world_width=scenario["world_width"])
         self.env.draws = False
         # Frames a play of the level may take.
@@ -48,10 +50,19 @@ class SimWorld:
 
     def reset(self) -> None:
         self.env.reset(scenario=self.scenario)
+        if self.jitter_physics and _u01(self.seed, 0, 1) >= NOISE_CLEAN_SHARE:
+            for k, e in enumerate(self.env.enemies):
+                if e.get("speed"):
+                    e["speed"] = float(e["speed"]) * (0.9 + 0.2 * _u01(self.seed, k, 9000))
+        m = self.env.mario
+        m["prev"] = (m["x"], m["y"], m["w"], m["h"], bool(m["on_ground"]))
         self._track()
 
     def step(self, action: int) -> Step:
+        m = self.env.mario
+        prev = (m["x"], m["y"], m["w"], m["h"], bool(m["on_ground"]))
         _, _, terminated, truncated, info = self.env.step(action)
+        self.env.mario["prev"] = prev
         self._track()
         if not (terminated or truncated):
             return Step()
@@ -218,4 +229,98 @@ class SimSource:
             lava=[Solid(max(x0, left), LAVA_TOP, min(x1, right), env.height, "lava", ("lava", k),
                         unseen=_unseen(env, x0, x1))
                   for k, (x0, x1) in enumerate(env.lava) if x1 > left and x0 < right],
+        )
+
+
+NOISE_CLEAN_SHARE = 0.30
+
+
+def _u01(a: int, b: int, c: int = 0) -> float:
+    """Fast deterministic uniform float in [0, 1) from integer keys
+    (snapshot/restore-safe, zero mutable RNG state)."""
+    x = ((a * 0x9E3779B97F4A7C15) ^ (b * 0xBF58476D1CE4E5B9) ^ (c * 0x94D049BB133111EB)) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    x = x ^ (x >> 31)
+    return (x >> 11) * (1.0 / (1 << 53))
+
+
+class NoisySimSource(SimSource):
+    """Observation domain randomization over SimSource: fast synthetic
+    perception errors matching real-SMB vision measurements (1-frame lag with
+    +1 px airborne vertical offset, Mario & enemy box jitter, velocity noise,
+    and short correlated enemy dropouts). Stateless wrt world.snapshot/restore
+    so outcome sampling and candidate branching remain exact."""
+
+    def __init__(self, clean_share: float = NOISE_CLEAN_SHARE, delay_share: float = 0.70,
+                 mario_xy: float = 1.0, mario_vx: int = 2, enemy_xy: float = 2.0,
+                 enemy_v: float = 0.18, drop_prob: float = 0.06, drop_burst: int = 3,
+                 plant_min_exposed: float = 8.0):
+        self.clean_share = clean_share
+        self.delay_share = delay_share
+        self.mario_xy = mario_xy
+        self.mario_vx = mario_vx
+        self.enemy_xy = enemy_xy
+        self.enemy_v = enemy_v
+        self.drop_prob = drop_prob
+        self.drop_burst = max(1, drop_burst)
+        self.plant_min_exposed = plant_min_exposed
+
+    def read(self, world: SimWorld) -> State:
+        state = super().read(world)
+        seed = int(getattr(world, "seed", 0))
+        if _u01(seed, 0, 1) < self.clean_share:
+            return state
+        sev = 0.5 + 0.5 * _u01(seed, 0, 2)
+        delayed = _u01(seed, 0, 3) < self.delay_share
+        step = int(world.env.steps)
+
+        body = state.body
+        prev = world.env.mario.get("prev")
+        if delayed and prev is not None:
+            px, py, pw, ph, p_ground = prev
+            y_off = 1.0 if not p_ground else 0.0
+            body = (px, py + y_off, px + pw, py + ph + y_off)
+        jx = (_u01(seed, step, 10) * 2.0 - 1.0) * self.mario_xy * sev
+        body = (body[0] + jx, body[1], body[2] + jx, body[3])
+
+        motion = copy(state.motion)
+        motion.x_speed += round((_u01(seed, step, 11) * 2.0 - 1.0) * self.mario_vx * sev)
+
+        burst = step // self.drop_burst
+        enemies = []
+        for e in state.enemies:
+            eid = int(e.ref[1]) if isinstance(e.ref, tuple) and len(e.ref) > 1 else 0
+            if (e.kind == "plant" and self.plant_min_exposed > 0
+                    and eid < len(world.env.enemies)
+                    and world.env.enemies[eid].get("exposed", 99) < self.plant_min_exposed * sev):
+                continue
+            if self.drop_prob > 0 and _u01(seed, burst, 1000 + eid) < self.drop_prob * sev:
+                continue
+            box = e.box
+            track = e.track
+            if delayed and track and len(track) >= 2:
+                lx = track[-2][0] - track[-1][0]
+                ly = track[-2][1] - track[-1][1]
+                box = (box[0] + lx, box[1] + ly, box[2] + lx, box[3] + ly)
+                track = track[:-1]
+            dx = (_u01(seed, step, 2000 + eid) * 2.0 - 1.0) * self.enemy_xy * sev
+            dy = (_u01(seed, step, 3000 + eid) * 2.0 - 1.0) * self.enemy_xy * sev
+            dvx = (_u01(seed, step, 4000 + eid) * 2.0 - 1.0) * self.enemy_v * sev
+            dvy = (_u01(seed, step, 5000 + eid) * 2.0 - 1.0) * self.enemy_v * sev
+            enemies.append(Enemy(
+                (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy),
+                e.vx + dvx, e.vy + dvy, e.ref,
+                stompable=e.stompable, kind=e.kind, track=track, type=e.type,
+                hub=e.hub, turn=e.turn, level=e.level, throws=e.throws,
+            ))
+
+        return State(
+            body=body,
+            motion=motion,
+            grounded=state.grounded,
+            solids=state.solids,
+            enemies=enemies,
+            items=state.items,
+            lava=state.lava,
         )
