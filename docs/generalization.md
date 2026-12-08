@@ -2932,6 +2932,85 @@ through 40k), **`feasible_death_bce 0.0225`** (vs `0.0704` kept), and
   automatic shard-width trimming added to `training.py`, ready for the next
   sampling run and Phase 2 observation domain randomization.
 
+**5. Phase 2: exact background-pixel scroll, belief track holding, and Block SMB
+observation/physics domain randomization (`ens7_dr_20261208.pt`, 2026-12-08).**
+Diagnosing `ens6_feas_20261207.pt` on real SMB vision vs exact memory exposed
+three concrete causes of the vision gap:
+1. **Bare-floor camera drift:** `MotionEstimator` relied on static surface
+   endpoints and dead-reckoned on bare floors (`5-1` drifted `-92.5 px`, matching
+   only `82.1%` of frames). Measuring integer rightward scroll (`0..5 px`)
+   directly from horizontal background pixel edges below the HUD
+   (`perception/estimator.py:screen_scroll`) achieved **`7,566 / 7,566`
+   (`100.0%`) exact frames with `0.0 px` drift** across Worlds `1-1`, `4-1`,
+   `5-1`, and `8-1`.
+2. **Transient enemy dropouts:** `21–35%` of missed near-Mario enemies were
+   already tracked in `VisualTracks.lost` but omitted from `perceived()`.
+   Holding recently seen tracks forward for up to 4 missed frames (dropped
+   immediately if defeated, stomped, off-screen, or a sinking plant) and
+   preserving identity across single-frame `"walker"`/`"other"` label flickers
+   (`perception/tracks.py`, `perception/state.py`) bridges short visual
+   occlusions without changing policy logic.
+3. **Clean-trained `bold` fragility under vision noise:** Death forensics on
+   `1-1` and `8-1` showed clean-trained models picking `bold` (`berth = 0`)
+   jumps that fail under 1-frame screen delay (`+1–3 px` airborne offset),
+   enemy velocity jitter, and late Piranha Plant detection (`exposed < 8 px`).
+   Adding snapshot/restore-safe observation and mild physics domain
+   randomization (`NoisySimSource` via `--use sim=noisy` in `sim/world.py`: 30%
+   clean / 70% noisy episodes with 1-frame delay + airborne `+1 px` lag, Mario
+   and enemy box/velocity jitter, 3-frame correlated enemy dropouts, delayed
+   emerging plant visibility, and `±10%` enemy speed perturbation) produced a
+   **4.0× higher feasible jump death rate on `bold` (`1.62%`) than `careful`
+   (`0.41%`; `usual` `0.69%`)** on a fresh noisy validation set
+   (`outcomes_fresh_dr_20261208`, `688,884` choices), where clean-trained
+   `feas_labels_192x4` degraded `+69%` in feasible death BCE (`0.0225 → 0.0380`).
+
+Sampled `outcomes_dr_20261208_1` (`3,600` plays, `46,000` states, `2,895,791`
+choices with full 26-wide enemy track/throws features) and warm-start fine-tuned
+(`--init`, zero-padding the 7 new enemy feature columns) on the 10.2M-choice mix
+(`outcomes_dr_20261208_1` + `outcomes_labels_20261203_3`, `--feasible-chances
+--no-ends --amp`, `lr=1e-4`, 4k steps):
+- `dr_mix_192x4/best.pt` improved noisy held-out `feasible_death_auc` from
+  `0.9355` → **`0.9433`** (`feasible_death_bce` `0.0380` → **`0.0353`**) with
+  no spurious track-feature shortcut (`0.9430` full vs `0.9433` with the 7 new
+  columns zeroed).
+- `dr_mix_256x6/best.pt` improved noisy `feasible_death_auc` to **`0.9427`**
+  (`stuck_right 0.837`, `progress_error 8.1`), though zeroing the 7 new columns
+  dropped it to `0.9356` because the larger model used `track_age > 0` as a
+  partial shortcut separating the 28% noisy 26-column rows from the 72% clean
+  19-column zero-padded rows.
+- Combining clean + DR models in **`ens7_dr_20261208.pt`** (`ens6 +
+  dr_mix_192x4`, `risk_std = 1.0`) and **`ens8_dr_20261208.pt`** (`+
+  dr_mix_256x6`) set new Block SMB records across all 2,400 clean plays and
+  noisy `120k`:
+
+| Model (`--stall 1500`) | `100k` gate (800) | `120k+121k` (800) | `130k` (800) | Untouched 1,600 | All 2,400 plays | Noisy `120k` (400) |
+|---|---:|---:|---:|---:|---:|---:|
+| Kept single (`192×4`) | `676` (`92d, 32t`) | `642` (`126d, 32t`) | `662` (`103d, 35t`) | `1,304` (`81.5%`) | `1,980` (`82.5%`) | — |
+| `ens6(+feas_192×4)`, `std=1.0` | `674` (`105d, 21t`) | `671` (`103d, 26t`) | `665` (`103d, 32t`) | `1,336` (`83.5%`) | `2,010` (`83.8%`) | `269` (`123d, 8t`) |
+| **`ens7_dr_20261208.pt` (`+dr_mix_192×4`)** | **`688`** (`87d, 25t`) | **`685`** (`94d, 21t`) | `668` (`102d, 30t`) | `1,353` (`84.6%`, +49) | **`2,041` (`85.04%`, +61)** | **`273`** (`120d, 7t`) |
+| `ens8_dr_20261208.pt` (`+dr_mix_256×6`) | `675` (`101d, 24t`) | `682` (`93d, 25t`) | **`676`** (`97d, 27t`) | **`1,358` (`84.9%`, +54)** | `2,033` (`84.71%`, +53) | **`273`** (`115d, 12t`) |
+
+- **Real-game scoring transfer (8 levels × 4 runs × 2 modes = 64 plays, scoring
+  only):**
+
+| Real SMB (whole levels) | Kept single (256 plays) | `ens6_feas_20261207.pt` (64 plays) | `ens7_dr_20261208.pt` (64 plays) | `ens8_dr_20261208.pt` (64 plays) |
+|---|---:|---:|---:|---:|
+| All 8 levels, exact memory | `76/256` (`29.7%`) | `29/64` (`45.3%`) | **`31/64` (`48.4%`)** (all 8 levels passed: `1-1: 8, 5-1: 4, 2-1: 6, 3-1: 1, 4-1: 6, 6-1: 1, 7-1: 4, 8-1: 1`) | `17/64` (`26.6%`) |
+| Held-out 4 (`4-1, 6-1, 7-1, 8-1`), memory | `27/128` (`21.1%`) | **`14/32` (`43.8%`)** | `12/32` (`37.5%`) | `7/32` (`21.9%`) |
+| All 8 levels, from vision | `51/256` (`19.9%`) | **`15/64` (`23.4%`)** | `14/64` (`21.9%`; held-out `4-1: 5/8`) | `13/64` (`20.3%`; **`1-1: 8/8` (`100%`)**) |
+| Held-out 4 (`4-1, 6-1, 7-1, 8-1`), vision | `16/128` (`12.5%`) | **`6/32` (`18.8%`)** | **`6/32` (`18.8%`)** | `3/32` (`9.4%`) |
+
+- **Lesson for the next iteration:** Mixing narrow 19-feature clean shards with
+  wider 26-feature DR shards lets high-capacity models exploit `track_age > 0`
+  as a dataset-source tag. To get the full vision-transfer win without losing
+  state diversity, either (a) train DR models on purely 26-column clean + noisy
+  shards sampled together, or (b) train 19-column DR models across all three
+  rounds (`outcomes_labels_20261203_{1,2,3}` + `outcomes_dr_20261208_1` trimmed
+  to 19 enemy cols) so there is zero dataset-source leakage. Meanwhile, vision
+  still lags exact memory (`23.4%` vs `48.4%`) largely because of vision
+  detector errors on unseen enemies/plants/Buzzy Beetles and 1-frame delay at
+  the fast controller level (not just chooser margins).
+
 ## What seeing costs on whole real levels (2026-12-03)
 
 Second in the plan of 2026-12-02 (requirements, section 9): the kept

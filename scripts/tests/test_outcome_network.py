@@ -426,3 +426,23 @@ def test_heterogeneous_ensemble_saves_and_reloads_per_member_specs(tmp_path):
     toks = tokens()
     for m in loaded:
         assert np.isfinite(predict(m, toks, [(0, 0, 0)], "cpu")).all()
+
+
+def test_warm_start_preserves_predictions_when_input_width_grows(tmp_path):
+    """Warm-starting a wider-feature network from a narrower checkpoint
+    zero-pads the newly appended feature columns so step-0 predictions match."""
+    from retroagi.framework.training import _fit_spec, _warm_start
+
+    old_widths = (7, 14, 19, 6)
+    old_spec = _fit_spec(SPEC, old_widths)
+    src = OutcomeNetwork(old_spec, OutcomeConfig(width=32, layers=1, heads=2, reads=old_widths)).eval()
+    ckpt = tmp_path / "src.pt"
+    save(src, ckpt)
+
+    dst = OutcomeNetwork(SPEC, OutcomeConfig(width=32, layers=1, heads=2)).eval()
+    _warm_start(dst, str(ckpt), torch.device("cpu"))
+
+    toks = tokens()
+    y_src = predict(src, toks, [(0, 0, 0), (1, 0, 0)], "cpu")
+    y_dst = predict(dst, toks, [(0, 0, 0), (1, 0, 0)], "cpu")
+    assert np.allclose(y_src, y_dst, atol=1e-4)

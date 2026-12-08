@@ -424,10 +424,36 @@ def measure(model, data: Data, batch: int = 8192) -> dict:
     return out
 
 
+def _warm_start(model: OutcomeNetwork, path: str, device: torch.device) -> None:
+    """Copy weights from a saved single-model checkpoint into ``model``,
+    zero-initializing any newly appended input feature columns (e.g. enemy
+    track/throws features) so predictions at step 0 match the source model."""
+    from .outcome_network import load_models
+
+    src_models, _ = load_models(path, device)
+    src = src_models[0].state_dict()
+    dst = model.state_dict()
+    for k, v in dst.items():
+        if k not in src:
+            continue
+        s = src[k]
+        if s.shape == v.shape:
+            dst[k] = s.to(v.dtype)
+        elif k.startswith("encoders.") and k.endswith(".weight") and s.shape[0] == v.shape[0] and s.shape[1] < v.shape[1]:
+            w = torch.zeros_like(v)
+            w[:, :s.shape[1]] = s.to(v.dtype)
+            dst[k] = w
+        elif k.startswith("heads.") and s.ndim == v.ndim and all(a >= b for a, b in zip(s.shape, v.shape)):
+            slices = tuple(slice(0, b) for b in v.shape)
+            dst[k] = s[slices].to(v.dtype)
+    model.load_state_dict(dst)
+
+
 def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = STEPS, batch: int = BATCH,
           seed: int = 0, config: OutcomeConfig = OutcomeConfig(), half_life: float = 0.0,
           focus: float = FOCUS, weight_decay: float = 0.01, amp: bool = False,
-          eval_every: int = 0, grad_clip: float = 0.0, feasible_chances: bool = False) -> dict:
+          eval_every: int = 0, grad_clip: float = 0.0, feasible_chances: bool = False,
+          init: str | None = None, lr: float = LEARNING_RATE) -> dict:
     torch.manual_seed(seed)
     device = select_device("auto")
     spec = domain.space.spec
@@ -439,8 +465,10 @@ def train(domain, data_folder: str, eval_folder: str, output: str, steps: int = 
         config.reads = data.widths
         data.spec = fresh.spec = fit
     model = OutcomeNetwork(fit, config).to(device)
+    if init:
+        _warm_start(model, init, device)
     ahead = copy.deepcopy(model).eval()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=weight_decay)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, steps)
     use_amp = bool(amp and device.type == "cuda")
     scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
@@ -521,13 +549,17 @@ def main(argv=None) -> int:
                         help="do not learn how the task ends (outcomes sampled with --then 0)")
     parser.add_argument("--feasible-chances", action="store_true",
                         help="train death, finished and stuck only on feasible choices (infeasible on all)")
+    parser.add_argument("--init", default=None,
+                        help="optional saved checkpoint to warm-start weights from (zero-pads new input features)")
+    parser.add_argument("--lr", type=float, default=LEARNING_RATE, help="peak AdamW learning rate")
     args = parser.parse_args(argv)
     config = OutcomeConfig(width=args.width, layers=args.layers, heads=args.heads, dropout=args.dropout,
                            norm_first=args.norm_first, outputs=FIRST_PREDICTIONS if args.no_ends else 0)
     final = train(registry.chosen(args), args.data, args.fresh, args.output, args.steps, args.batch,
                   seed=args.seed, config=config, half_life=args.half_life, focus=args.focus,
                   weight_decay=args.weight_decay, amp=args.amp, eval_every=args.eval_every,
-                  grad_clip=args.grad_clip, feasible_chances=args.feasible_chances)
+                  grad_clip=args.grad_clip, feasible_chances=args.feasible_chances,
+                  init=args.init, lr=args.lr)
     print(json.dumps(final["fresh"], indent=1))
     return 0
 
