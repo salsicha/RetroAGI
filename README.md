@@ -6,10 +6,12 @@ plays the real game from the screen's picture alone. The game stands in for
 a robot's real situation, where nothing can be trained by trial and error.
 
 The project is a game-neutral framework (`retroagi/framework`) with Super
-Mario Bros as its first domain (`retroagi/domains/smb`) and Pong as its
-second (`retroagi/domains/pong`, [docs/pong.md](docs/pong.md)). It is built from
-an adaptive controller and interchangeable models, composed through
-declared interfaces ([the framework](docs/framework.md)).
+Mario Bros as its first domain (`retroagi/domains/smb`), Pong as its second
+(`retroagi/domains/pong`, [docs/pong.md](docs/pong.md)), and Gymnasium
+Mountain Car as its third continuous-physics domain
+(`retroagi/domains/mountain_car`, [docs/mountain_car.md](docs/mountain_car.md)).
+It is built from an adaptive controller and interchangeable models, composed
+through declared interfaces ([the framework](docs/framework.md)).
 
 Its core thesis is a **two-stage distillation and error rejection funnel**
 ([the roadmap](docs/roadmap.md)):
@@ -309,8 +311,11 @@ python -m retroagi.framework.play --domain smb --level Level1-1 --source vision 
 # Pong: learn in Block Pong, then play the real game from the screen
 DOMAIN=pong scripts/learn_in_block_smb.sh NAME
 python -m retroagi.framework.play --domain pong --level Start --source vision --model data/outcome/outcome_pong1.pt
-# Phase 4: distill Block Pong from bounded interaction, then play with --use world=distilled
+# Phase 4: distill Block Pong and Block SMB from bounded interaction
 python -m retroagi.domains.pong.distill --output artifacts/pong/distilled_world.json
+python -m retroagi.domains.smb.distill --output artifacts/smb/distilled_world.json
+# Phase 5: distill MountainCar-v0 from bounded interaction (~1s)
+python -m retroagi.domains.mountain_car.distill --output artifacts/mountain_car/distilled_world.json
 # Phase 3: identify entity dynamics priors from practice worlds (--use dynamics=learned)
 python -m retroagi.framework.observed_dynamics --domain smb --output artifacts/block_smb/learned_dynamics.json
 # run the tests
@@ -347,6 +352,7 @@ retroagi/
     scripted_chooser.py          # a hand-written chooser, the yardstick
     perception/                  # the vision network, tracking, vision to state
     sim/                         # Block SMB: the simulator, random levels and skill scenes
+    distill.py, distilled_world.py  # Stage 1 SMB world/motif distiller and compiled fast Distilled Block SMB
     nes/                         # the real game: emulator, game memory, obstacle benches
   domains/pong/                  # Pong (the Atari 2600 cartridge)
     domain.py                    # the game as the framework sees it
@@ -356,6 +362,10 @@ retroagi/
     controller.py, choices.py    # returns with a part of the paddle, rests; the state as numbers
     game.py, real.py             # the real game in the emulator, read from its memory or the screen
     vision.py, seeing.py         # the vision network for its screen; following the exact state from it
+  domains/mountain_car/          # Mountain Car (Gymnasium MountainCar-v0: Phase 5 third domain)
+    distill.py, distilled_world.py  # nonlinear ODE distiller, compiled block world, 2x2 RLS online ID
+    controller.py, choices.py    # plain-arithmetic macro-skills; Hamiltonian energy choice space
+    domain.py, real.py           # framework domain adapter and Gymnasium wrapper (Standard & Perturbed)
   legacy/                        # retired code, kept running; nothing above imports it
 scripts/
   vit/, vision/                  # train and measure the vision networks
