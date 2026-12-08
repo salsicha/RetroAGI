@@ -2705,12 +2705,12 @@ they died (one in a run the network gave 98% to die, a different play by
 then). As with the refusals and the landings with room above, round 3
 dies in pits less and finishes more, and the kept network finishes fewer.
 
-### Learned again with all three (2026-12-06 to 2026-12-08)
+### Learned again with all three (2026-12-06 to 2026-12-07)
 
 Each of the three changes above helps round 3 and costs the kept
 network, which learned on the controller and planner as they were. Whether
-they help a network that learns with them is asked by learning one from
-nothing with all three (`fixes3_20261206`, by the fixed priorities, as
+they help a network that learns with them was to be asked by learning one
+from nothing with all three (`fixes3_20261206`, by the fixed priorities, as
 `labels_20261203` was), in these forms:
 
 - a run back, or a wait, that braking cannot stop short of a pit is
@@ -2738,9 +2738,13 @@ bars (17 against 8) and Hammer Bros (19 against 14), and finishes 6 plays
 more. The kept network dies 139 times against 95: more often in pits (23
 against 11), by Bowser (9 against 2), Koopas (12 against 7), lava
 fireballs and hammers (18 each against 14), less often by Bullet Bills (4
-against 11). The network learned
-with the three is to be judged on the same 800 plays, with the three, against
-the kept network's 694 without them.
+against 11).
+
+That learning was stopped on 2026-12-07, at the owner's word, after 17
+hours and 43 minutes, still sampling its first round (its random levels
+sampled, its skill scenes not all): no round was trained, so there is no
+network learned with the three to judge. The three are not in the code;
+the kept network, with the controller and planner as they were, stays.
 
 ### Continuous risk chooser tried and not kept (2026-12-07)
 

@@ -89,7 +89,7 @@ flowchart TB
 
 ### Phase 0: Reset the iteration loop
 
-- Stop adding edge-case patches to [controller.py](../retroagi/domains/smb/controller.py) and [planner.py](../retroagi/domains/smb/planner.py) once the in-flight `fixes3_20261206` retraining finishes.
+- Stop adding edge-case patches to [controller.py](../retroagi/domains/smb/controller.py) and [planner.py](../retroagi/domains/smb/planner.py) now. The `fixes3_20261206` retraining, which tried the last three, was stopped on 2026-12-07 before its first round trained; those three changes are not on main.
 - Separate fast model iteration from slow multi-round sampling: test chooser rules, loss functions, ensembles, and architectures on already-sampled shards and the Block SMB exam in minutes before running a 24-hour sampling pass.
 - Ensure real-game whole-level evaluation uses distinct start states rather than 48-frame-aliased starts that repeat the same play ([generalization.md](generalization.md#mario-s-height-in-the-air-2026-12-03-to-2026-12-04)).
 
