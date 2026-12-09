@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Optional
 
 from retroagi.framework.chooser import OutcomeChooser
+from retroagi.framework.fast_skill import CompiledSkillPolicy
 from retroagi.framework.observed_dynamics import ObservedDynamics
 from retroagi.framework.self_motion import SelfMotionParams
 
@@ -40,6 +41,12 @@ PROBE_PROGRESS = 16
 DEFAULT_VISION = "data/full_vit/full_vit_scene.pth"
 DEFAULT_LEARNED_DYNAMICS = "artifacts/block_smb/learned_dynamics.json"
 DEFAULT_DISTILLED_WORLD = "artifacts/smb/distilled_world.json"
+DEFAULT_FAST_SKILL = "artifacts/smb/fast_skill.json"
+
+
+def _load_fast_skill():
+    p = Path(DEFAULT_FAST_SKILL)
+    return CompiledSkillPolicy.load(p) if p.exists() else None
 
 
 def _load_learned_motion():
@@ -90,11 +97,13 @@ class SuperMarioBros:
         "sim": {"clean": lambda: False, "noisy": lambda: True},
         "motion": {"rules": lambda: DEFAULT_MOTION_TABLE, "learned": _load_learned_motion},
         "world": {"hand": lambda: "hand", "distilled": lambda: "distilled"},
+        "controller": {"search": lambda: False, "distilled": lambda: True},
     }
-    chosen = {"dynamics": "rules", "menu": "usual", "sim": "clean", "motion": "rules", "world": "hand"}
+    chosen = {"dynamics": "rules", "menu": "usual", "sim": "clean", "motion": "rules", "world": "hand", "controller": "search"}
     network_parts = ("menu",)
     _spaces: dict = {}
     _distilled_model = None
+    _fast_skill_cache = None
 
     @property
     def space(self) -> Choices:
@@ -120,8 +129,23 @@ class SuperMarioBros:
     def motion_table(self):
         return self.parts["motion"][self.chosen.get("motion", "rules")]()
 
+    def _fast_skill(self):
+        if self._fast_skill_cache is None:
+            self._fast_skill_cache = _load_fast_skill()
+            if self._fast_skill_cache is None:
+                from .distill import distill_smb_fast_skill
+
+                self._fast_skill_cache, _ = distill_smb_fast_skill()
+                self._fast_skill_cache.save(DEFAULT_FAST_SKILL)
+        return self._fast_skill_cache
+
     def controller(self) -> Controller:
-        return Controller(self.dynamics(), self.motion_table())
+        use_skill = self.parts["controller"][self.chosen.get("controller", "search")]()
+        return Controller(
+            self.dynamics(),
+            self.motion_table(),
+            fast_skill=self._fast_skill() if use_skill else None,
+        )
 
     def chooser(self, predictor, mode: str) -> OutcomeChooser:
         return OutcomeChooser(predictor, self.space, POINT_VALUE[mode], self.pace)

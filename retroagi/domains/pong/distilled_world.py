@@ -13,6 +13,9 @@ from pathlib import Path
 import random
 from typing import Dict, Optional, Tuple
 
+import numpy as np
+
+from retroagi.framework.fast_skill import CompiledSkillPolicy
 from retroagi.framework.interfaces import Step
 
 from .block_pong import Frame, PongState
@@ -302,12 +305,82 @@ class DistilledPongWorld:
         pass
 
 
+def predict_arrival_y(state: PongState, model: DistilledPongModel) -> Tuple[int, float]:
+    """Closed-form exact wall-bounce arrival height at ``model.our_turn_x[0]``
+    using only the distilled wall bounds and wall nudge (0.0 px error vs
+    ``DistilledPongModel.step``, zero rollout search)."""
+    dx = max(0, model.our_turn_x[0] - state.ball_x)
+    frames = dx // max(1, model.ball_vx)
+    lo = model.top_wall
+    hi = model.bottom_wall
+    y = int(state.ball_y)
+    sp = int(state.speed)
+    rem = frames
+    for _ in range(8):
+        if rem <= 0 or sp == 0:
+            break
+        if sp > 0:
+            if y >= hi:
+                sp = -sp
+                y = y - model.wall_nudge + sp
+                rem -= 1
+                continue
+            steps = (hi - y + sp - 1) // sp  # exact ceil((hi - y) / sp)
+            if rem <= steps:
+                y += sp * rem
+                break
+            y += sp * steps
+            rem -= steps
+        else:
+            if y <= lo:
+                sp = -sp
+                y = y + model.wall_nudge + sp
+                rem -= 1
+                continue
+            asp = -sp
+            steps = (y - lo + asp - 1) // asp
+            if rem <= steps:
+                y += sp * rem
+                break
+            y += sp * steps
+            rem -= steps
+    return frames, float(y)
+
+
+def pong_skill_features(
+    state: PongState, phase: str, goal_top: float, frames_left: int, model: DistilledPongModel
+) -> np.ndarray:
+    """Compact 9-D pure-NumPy observation vector for Pong's compiled fast skill
+    (invariant to fresh vs warmed-up knob step)."""
+    k_read = float(model.knob_target(state.knob.charge))
+    first = state.knob.charge % FULL or FULL
+    tgt_c = min(range(first, TOP, FULL), key=lambda c: abs(model.knob_target(c) - 1 - int(round(goal_top))))
+    c_gap = float(tgt_c - state.knob.charge)
+    return np.array(
+        [
+            (goal_top - state.ours) / 60.0,
+            (goal_top - k_read) / 60.0,
+            float(np.clip(c_gap / 60.0, -3.0, 3.0)),
+            c_gap / 1500.0,
+            (state.ours - k_read) / 60.0,
+            state.knob.charge / float(TOP),
+            float(frames_left) / 150.0,
+            1.0 if phase == "meet" else 0.0,
+            1.0 if phase == "rest" else 0.0,
+        ],
+        dtype=np.float32,
+    )
+
+
 class DistilledController:
     """Fast reactive Pong controller powered solely by ``DistilledPongModel``
-    (zero hand-coded Pong physics constants, zero deep learning)."""
+    (zero hand-coded Pong physics constants, zero deep learning). When
+    ``fast_skill`` is provided, replaces multi-frame rollout search with a
+    compiled pure-NumPy MLP (<0.015 ms/step)."""
 
-    def __init__(self, model: DistilledPongModel):
+    def __init__(self, model: DistilledPongModel, fast_skill: Optional[CompiledSkillPolicy] = None):
         self.model = model
+        self.fast_skill = fast_skill
         self.aim = model.aim_offsets()
         self.rests = model.rest_tops()
         self.middle = self.rests[1]
@@ -318,12 +391,13 @@ class DistilledController:
         self.returns = 0
         self.plan = None
         self.frame = 0
+        self._goal_top = float(self.middle)
 
     def observe(self, state) -> None:
         pass
 
     def another(self) -> "DistilledController":
-        return DistilledController(self.model)
+        return DistilledController(self.model, fast_skill=self.fast_skill)
 
     def _next_step(self, knob: Knob) -> int:
         if not knob.held:
@@ -393,12 +467,25 @@ class DistilledController:
         self.choice, self.event, self.returns = choice, None, state.returns
         if choice.kind == "rest":
             self.phase = "rest"
+            self._goal_top = float(self.rests[choice.part])
             self.target = self._charge_for(self.rests[choice.part], state.knob)
             if self._coming(state):
                 self.event = "turned"
             return
         self.phase, self.frame = "meet", 0
         if self._coming(state):
+            if self.fast_skill is not None:
+                frames_left, ay = predict_arrival_y(state, self.model)
+                goal_top = ay - self.aim[choice.part]
+                if self.model.our_top - 4 <= goal_top <= self.model.our_bottom + 4:
+                    # Check coarse kinematic reachability in O(1) without rollout search.
+                    tgt_c = self._charge_for(int(round(goal_top)), state.knob)
+                    if abs(tgt_c - state.knob.charge) <= max(frames_left, 1) * FULL + 3 * FULL:
+                        self._goal_top = float(goal_top)
+                        self.plan = None
+                        return
+                self.event = "infeasible"
+                return
             want = self.model.band(self.aim[choice.part])
             for plan in self._plans(state, choice.part):
                 met = self._meeting(state, plan)
@@ -408,6 +495,29 @@ class DistilledController:
         self.event = "infeasible"
 
     def press(self, state: PongState) -> int:
+        if self.fast_skill is not None:
+            frames_left = 0
+            if self.phase == "meet":
+                self.frame += 1
+                if state.returns > self.returns:
+                    self.phase = "away"
+                    self._goal_top = float(self.middle)
+                elif state.ball_y == 0 or state.ball_x > self.model.our_turn_x[1] or state.across <= 0:
+                    self.event = "missed"
+                    return STAY
+                else:
+                    frames_left, ay = predict_arrival_y(state, self.model)
+                    self._goal_top = float(ay - self.aim[self.choice.part])
+            if self.phase == "away":
+                if state.ball_y == 0:
+                    self.event = "scored"
+                    return STAY
+                if state.across > 0:
+                    self.event = "returned"
+            if self.phase == "rest" and self._coming(state):
+                self.event = "turned"
+            feats = pong_skill_features(state, self.phase or "rest", self._goal_top, frames_left, self.model)
+            return int(self.fast_skill.act(feats))
         if self.phase == "meet":
             self.target = self._target_of(self.plan, self.frame)
             self.frame += 1

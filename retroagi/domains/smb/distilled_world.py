@@ -631,8 +631,13 @@ class DistilledSMBSource:
         frame = int(world.frame)
         apply_noise = self.noisy and _u01(seed, 0, 7) >= 0.30
 
+        valid_kinds = ("ground", "pipe", "block", "question", "moving", "edge", "spring", "lava")
         solids = [
-            Solid(s["x0"], s["top"], s["x1"], s["bottom"], s["kind"], ("solids", k))
+            Solid(
+                s["x0"], s["top"], s["x1"], s["bottom"],
+                s["kind"] if s["kind"] in valid_kinds else "ground",
+                ("solids", k),
+            )
             for k, s in enumerate(world.solids)
             if s["x1"] > left and s["x0"] < right
         ]

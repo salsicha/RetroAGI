@@ -21,7 +21,17 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .distilled_world import DistilledPongModel
+from retroagi.framework.fast_skill import CompiledSkillPolicy, distill_fast_skill
+
+from .controller import Choice
+from .distilled_world import (
+    PARTS,
+    DistilledController,
+    DistilledPongModel,
+    DistilledPongWorld,
+    pong_skill_features,
+    predict_arrival_y,
+)
 from .game import DOWN, STAY, UP
 
 
@@ -678,6 +688,97 @@ def verify_against_real_pong(model: DistilledPongModel, frames: int = 5000, seed
         "fps": n_bench / max(dt, 1e-9),
         "realtime_x": (n_bench / max(dt, 1e-9)) / 60.0,
     }
+
+
+def distill_pong_fast_skill(
+    model: DistilledPongModel,
+    n_episodes: int = 180,
+    hidden: int = 48,
+    steps: int = 1800,
+    seed: int = 7,
+) -> Tuple[CompiledSkillPolicy, dict]:
+    """Distill Pong's multi-frame rollout search planner inside
+    ``DistilledPongWorld`` into a tiny compiled pure-NumPy ``CompiledSkillPolicy``
+    (<0.015 ms/step, zero rollout search, zero PyTorch)."""
+    rng = np.random.default_rng(seed)
+    X_rows = []
+    Y_rows = []
+    teacher = DistilledController(model)
+
+    for ep in range(n_episodes):
+        st = model.random_situation(ep * 13 + seed, "level" if (ep % 2 == 0) else "return")
+        if ep % 4 == 0:
+            # Include fresh-knob starts (step=0, held=False) matching RealPong resets.
+            from .knob import Knob
+
+            st.knob = Knob()
+        world = DistilledPongWorld(model, st, "level")
+        world.reset()
+        for _ in range(4):
+            s = world.state
+            if teacher._coming(s):
+                part = int(PARTS[int(rng.integers(len(PARTS)))])
+                choice = Choice("return", part)
+            else:
+                choice = Choice("rest", int(rng.integers(3)))
+            teacher.start(choice, s)
+            if teacher.event is not None:
+                continue
+            for _ in range(180):
+                s = world.state
+                phase = teacher.phase or "rest"
+                if phase == "meet":
+                    frames_left, ay = predict_arrival_y(s, model)
+                    goal_top = float(ay - teacher.aim[choice.part])
+                elif phase == "away":
+                    frames_left, goal_top = 0, float(teacher.middle)
+                else:
+                    frames_left, goal_top = 0, float(teacher.rests[choice.part])
+                act = teacher.press(s)
+                if teacher.event is not None:
+                    break
+                X_rows.append(pong_skill_features(s, phase, goal_top, frames_left, model))
+                Y_rows.append(int(act))
+                if world.step(act).over:
+                    break
+            if world.state.points != st.points:
+                break
+
+    X = np.asarray(X_rows, dtype=np.float32)
+    Y = np.asarray(Y_rows, dtype=np.int64)
+    # Balance UP/DOWN/STAY classes so rare movement frames aren't drowned out by STAY.
+    idx_stay = np.where(Y == STAY)[0]
+    idx_up = np.where(Y == UP)[0]
+    idx_dn = np.where(Y == DOWN)[0]
+    per_cls = max(len(idx_up), len(idx_dn), 4000)
+    sel = np.concatenate(
+        [
+            rng.choice(idx_stay, size=min(per_cls, len(idx_stay)), replace=False),
+            rng.choice(idx_up, size=per_cls, replace=True),
+            rng.choice(idx_dn, size=per_cls, replace=True),
+        ]
+    )
+    rng.shuffle(sel)
+    t0 = time.perf_counter()
+    policy = distill_fast_skill(
+        X[sel],
+        Y[sel],
+        mode="discrete",
+        hidden=hidden,
+        steps=steps,
+        batch_size=256,
+        lr=5e-3,
+        seed=seed,
+    )
+    train_s = time.perf_counter() - t0
+    acc = float(np.mean(np.argmax(policy.forward(X), axis=1) == Y))
+    sample = X[0]
+    t1 = time.perf_counter()
+    n_bench = 20_000
+    for _ in range(n_bench):
+        policy.act(sample)
+    ms_per_step = (time.perf_counter() - t1) * 1000.0 / n_bench
+    return policy, {"train_s": train_s, "samples": len(X), "acc": acc, "ms_per_step": ms_per_step}
 
 
 def main(argv=None) -> int:

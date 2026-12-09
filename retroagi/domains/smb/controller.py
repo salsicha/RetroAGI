@@ -29,6 +29,10 @@ from copy import copy, deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Optional
 
+import numpy as np
+
+from retroagi.framework.fast_skill import CompiledSkillPolicy
+
 from .physics import NESPlayerMotion
 from .planner import (
     BLOCK_KINDS,
@@ -387,14 +391,101 @@ def stopping_distance(motion: NESPlayerMotion, direction: int) -> float:
     return abs(total)
 
 
+def smb_skill_features(state: State, choice: Choice, frame: int = 0) -> np.ndarray:
+    """Compact 20-D pure-NumPy feature vector for SMB's compiled fast-skill
+    jump executor (zero search rollouts, zero deep-learning imports)."""
+    mx = 0.5 * (state.body[0] + state.body[2])
+    my = state.body[3]
+    goal = choice.goal
+    gx0, gx1, gy = mx + 48.0, mx + 64.0, my
+    g_kind = goal.kind if goal is not None else "land"
+    if goal is not None:
+        if g_kind in ("land", "bump"):
+            gx0, gx1 = float(goal.x0), float(goal.x1)
+            gy = float(goal.top) if goal.top is not None else float(my)
+            if goal.prefer == "near":
+                tx = gx0 + 8.0
+            elif goal.prefer == "far":
+                tx = gx1 - 8.0
+            else:
+                tx = 0.5 * (gx0 + gx1)
+        else:
+            thing = next((e for e in state.enemies + state.items if e.ref == goal.ref), None)
+            if thing is not None:
+                gx0, gx1 = float(thing.box[0]), float(thing.box[2])
+                gy = float(thing.box[1])
+                tx = 0.5 * (gx0 + gx1) + (24.0 * goal.side if g_kind == "pass" else 0.0)
+            else:
+                tx = mx + 32.0 * (goal.side or 1)
+    else:
+        tx = float(choice.x)
+
+    # Nearest enemy ahead/around Mario.
+    near_e = min(
+        state.enemies,
+        key=lambda e: abs(0.5 * (e.box[0] + e.box[2]) - mx) + abs(e.box[1] - my),
+        default=None,
+    )
+    if near_e is not None:
+        edx = (0.5 * (near_e.box[0] + near_e.box[2]) - mx) / 80.0
+        edy = (near_e.box[1] - my) / 80.0
+        evx, evy = float(near_e.vx) / 3.0, float(near_e.vy) / 5.0
+        estomp = 1.0 if near_e.stompable else 0.0
+    else:
+        edx, edy, evx, evy, estomp = 2.0, 0.0, 0.0, 0.0, 0.0
+
+    # Local geometry ahead: distance to nearest pit edge and height of any wall/pipe ahead.
+    dir_sign = 1 if tx >= mx else -1
+    pit_dist = 80.0
+    wall_h = 0.0
+    for dx_probe in (8.0, 16.0, 24.0, 36.0, 48.0, 64.0):
+        px = mx + dir_sign * dx_probe
+        has_floor = any(s.x0 <= px <= s.x1 and s.top >= my - 4.0 and s.kind != "lava" for s in state.solids)
+        if not has_floor and pit_dist == 80.0:
+            pit_dist = dx_probe
+        for s in state.solids:
+            if s.x0 - 4.0 <= px <= s.x1 + 4.0 and s.top < my - 4.0 and s.bottom > my - 24.0:
+                wall_h = max(wall_h, my - s.top)
+
+    return np.array(
+        [
+            float(np.clip((tx - mx) / 80.0, -2.5, 2.5)),
+            float(np.clip((gx0 - mx) / 80.0, -2.5, 2.5)),
+            float(np.clip((gx1 - mx) / 80.0, -2.5, 2.5)),
+            float(np.clip((gy - my) / 80.0, -2.5, 2.5)),
+            float(state.motion.x_speed) / 40.0,
+            float(state.motion.y_speed + state.motion.y_force / 256.0) / 5.0,
+            1.0 if state.grounded else 0.0,
+            1.0 if (state.body[3] - state.body[1] > 18.0) else 0.0,
+            1.0 if g_kind == "land" else 0.0,
+            1.0 if g_kind == "stomp" else 0.0,
+            1.0 if g_kind == "pass" else 0.0,
+            1.0 if g_kind == "bump" else 0.0,
+            float(choice.care.berth) / 6.0,
+            float(frame) / 50.0,
+            float(np.clip(edx, -2.5, 2.5)),
+            float(np.clip(edy, -2.5, 2.5)),
+            evx,
+            evy,
+            estomp,
+            pit_dist / 80.0,
+            float(np.clip(wall_h / 64.0, 0.0, 2.0)),
+        ],
+        dtype=np.float32,
+    )
+
+
 class Controller:
     """One choice at a time; ``press(state)`` gives this frame's button and
     sets ``event`` when the choice has ended. ``dynamics``: its model of how
-    the other things move (planner.RULES, written by hand, by default)."""
+    the other things move (planner.RULES, written by hand, by default). When
+    ``fast_skill`` is provided, jumps execute via a tiny compiled pure-NumPy
+    MLP (<0.015 ms/step) instead of ``planner.plan_jump`` search."""
 
-    def __init__(self, dynamics=RULES, motion_table=None):
+    def __init__(self, dynamics=RULES, motion_table=None, fast_skill: Optional[CompiledSkillPolicy] = None):
         self.dynamics = dynamics
         self.motion_table = motion_table
+        self.fast_skill = fast_skill
         self.choice: Optional[Choice] = None
         self.plan: Optional[Plan] = None
         self.frame = 0
@@ -406,7 +497,7 @@ class Controller:
     def another(self) -> "Controller":
         """A new controller whose dynamics model knows what this one's has
         learned (a copy: what either learns from here on is its own)."""
-        return Controller(deepcopy(self.dynamics), self.motion_table)
+        return Controller(deepcopy(self.dynamics), self.motion_table, fast_skill=self.fast_skill)
 
     def start(self, choice: Choice, state: State) -> None:
         self.choice, self.plan, self.frame, self.event = choice, None, 0, None
@@ -414,7 +505,13 @@ class Controller:
         self.flown = False  # Mario seen in the air since the jump took off
         self.touched = False  # and seen on something since
         if choice.verb == "jump":
-            self._plan(state)
+            if self.fast_skill is None:
+                self._plan(state)
+            elif choice.goal is not None and choice.goal.kind in ("land", "bump"):
+                # Coarse O(1) reachability guard without calling plan_jump search.
+                mx = 0.5 * (state.body[0] + state.body[2])
+                if choice.goal.x1 < mx - 140 or choice.goal.x0 > mx + 180:
+                    self.event = "infeasible"
         elif choice.verb == "wait" and state.grounded and not _thrown_clear(state, choice.care, choice.frames, self.dynamics):
             self.event = "infeasible"
         elif choice.verb == "run" and state.grounded and _stops_on_spring(state, choice):
@@ -453,6 +550,16 @@ class Controller:
         return self._wait(state)
 
     def _jump(self, state: State) -> int:
+        if self.fast_skill is not None:
+            self.stood = self.stood + 1 if state.grounded else 0
+            self.flown = self.flown or (not state.grounded)
+            if self.flown and self.stood >= LANDING_FRAMES and self.frame > 3:
+                self.event = "landed"
+                return 0
+            if self.frame >= 75:
+                self.event = "landed"
+                return 0
+            return int(self.fast_skill.act(smb_skill_features(state, self.choice, self.frame)))
         plan = self.plan
         step = self.frame - 1 - self.plan_frame
         taken_off = step >= plan.pre_run

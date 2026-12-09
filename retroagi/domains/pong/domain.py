@@ -18,6 +18,7 @@ from copy import copy
 from pathlib import Path
 
 from retroagi.framework.chooser import OutcomeChooser
+from retroagi.framework.fast_skill import CompiledSkillPolicy
 
 from .choices import SPACE
 from .controller import Controller
@@ -27,6 +28,7 @@ from .scripted_chooser import ScriptedChooser
 from .world import PRACTICES, RETURN, BlockPongWorld, TruthSource, random_situation
 
 DEFAULT_DISTILLED = "artifacts/pong/distilled_world.json"
+DEFAULT_FAST_SKILL = "artifacts/pong/fast_skill.json"
 
 
 def _load_distilled(path: str = DEFAULT_DISTILLED) -> DistilledPongModel:
@@ -34,6 +36,11 @@ def _load_distilled(path: str = DEFAULT_DISTILLED) -> DistilledPongModel:
     if p.exists():
         return DistilledPongModel.load(p)
     return DistilledPongModel()
+
+
+def _load_fast_skill(path: str = DEFAULT_FAST_SKILL):
+    p = Path(path)
+    return CompiledSkillPolicy.load(p) if p.exists() else None
 
 
 class Pong:
@@ -47,8 +54,11 @@ class Pong:
     pace = RETURN / 240  # a return in the time the ball takes across and back
     space = SPACE
     sources = ("memory", "vision", "pixels")
-    parts: dict = {"world": {"hand": None, "distilled": _load_distilled}}
-    chosen: dict = {"world": "hand"}
+    parts: dict = {
+        "world": {"hand": None, "distilled": _load_distilled},
+        "controller": {"search": False, "distilled": True},
+    }
+    chosen: dict = {"world": "hand", "controller": "search"}
     network_parts = ()
 
     def using(self, **choices) -> "Pong":
@@ -61,6 +71,7 @@ class Pong:
                 raise ValueError(f"no {name!r} for {part} in Pong: one of {tuple(self.parts[part])}")
             out.chosen[part] = name
         out._distilled_model = None
+        out._fast_skill_cache = None
         return out
 
     def _model(self):
@@ -72,8 +83,22 @@ class Pong:
             self._distilled_model = cached
         return cached
 
+    def _fast_skill(self):
+        cached = getattr(self, "_fast_skill_cache", None)
+        if cached is None:
+            cached = _load_fast_skill()
+            if cached is None:
+                from .distill import distill_pong_fast_skill
+
+                cached, _ = distill_pong_fast_skill(self._model() or _load_distilled())
+                cached.save(DEFAULT_FAST_SKILL)
+            self._fast_skill_cache = cached
+        return cached
+
     def controller(self):
         model = self._model()
+        if self.chosen.get("controller") == "distilled":
+            return DistilledController(model or _load_distilled(), fast_skill=self._fast_skill())
         if model is not None:
             return DistilledController(model)
         return Controller()

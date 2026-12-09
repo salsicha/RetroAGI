@@ -145,3 +145,33 @@ def test_discrete_smb_jump_reactive_skill_distillation():
         policy.act(sample)
     ms_per_step = (time.perf_counter() - t0) * 1000.0 / n_bench
     assert ms_per_step < 0.08, f"discrete SMB fast skill too slow: {ms_per_step:.4f} ms/step"
+
+
+def test_pong_distilled_fast_skill_zero_search_arrival_and_execution():
+    from retroagi.domains.pong.distilled_world import DistilledController, DistilledPongModel, predict_arrival_y
+    from retroagi.domains.pong.domain import DOMAIN as PONG
+
+    m = DistilledPongModel.load("artifacts/pong/distilled_world.json")
+    search_ctrl = DistilledController(m)
+    for seed in range(50):
+        s = m.random_situation(seed, "return")
+        if search_ctrl._coming(s):
+            a1 = search_ctrl._arrival(s)
+            if a1 is not None:
+                a2 = predict_arrival_y(s, m)
+                assert a1[0] == a2[0] and abs(a1[1] - a2[1]) == 0.0
+
+    dom = PONG.using(world="distilled", controller="distilled")
+    ctrl = dom.controller()
+    assert ctrl.fast_skill is not None
+    # Verify fast skill returns balls inside DistilledPongWorld with zero rollout search.
+    passed = 0
+    for seed in range(15):
+        w = dom.practice(seed, "return")
+        ag = Agent(dom.truth_source(), dom.behaviour, dom.controller, dom.idle)
+        ag.reset(seed, "points")
+        res = play(w, ag, 1000, 0)
+        if res["end"] in ("passed", "finished"):
+            passed += 1
+    assert passed >= 12, f"Pong distilled fast skill only passed {passed}/15 return scenes"
+
