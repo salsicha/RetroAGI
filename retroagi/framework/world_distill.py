@@ -339,26 +339,39 @@ def extract_pixel_entities(
     """Extract ``(mover_x, mover_y, agent_y, [other_y, ...])`` in raw screen
     coordinates from one RGB frame using ``layout`` (zero RAM)."""
     y0, y1 = layout.play_y_min, layout.play_y_max
+    play_rgb = screen[y0:y1].astype(np.int16)
     diff = np.any(
-        np.abs(screen[y0:y1].astype(np.int16) - layout.background[y0:y1].astype(np.int16)) > 10,
+        np.abs(play_rgb - layout.background[y0:y1].astype(np.int16)) > 10,
         axis=2,
     )
     h_play, w = diff.shape
 
-    def bar_top(band: Tuple[int, int]) -> Optional[int]:
+    def bar_info(band: Tuple[int, int]):
         x0, x1 = max(0, band[0]), min(w, band[1] + 1)
-        ys = np.where(diff[:, x0:x1].any(axis=1))[0]
-        return int(ys.min() + y0) if len(ys) >= 4 else None
+        patch_mask = diff[:, x0:x1]
+        ys, xs = np.where(patch_mask)
+        if len(ys) < 4:
+            return None, None
+        # Unsupervised bar color: median RGB of foreground pixels in the band.
+        bar_rgb = np.median(play_rgb[ys, xs + x0], axis=0)
+        is_bar = patch_mask & (np.abs(play_rgb[:, x0:x1] - bar_rgb).mean(axis=2) < 35.0)
+        bys_b = np.where(is_bar.any(axis=1))[0]
+        if len(bys_b) < 4:
+            return int(ys.min() + y0), bar_rgb
+        return int(bys_b.min() + y0), bar_rgb
 
-    agent_y = bar_top(layout.agent_x_band)
-    other_ys = [bar_top(b) for b in layout.other_x_bands]
+    agent_y, agent_rgb = bar_info(layout.agent_x_band)
+    other_infos = [bar_info(b) for b in layout.other_x_bands]
+    other_ys = [p for p, _ in other_infos]
 
     mover_mask = diff.copy()
-    for band, py in [(layout.agent_x_band, agent_y), *zip(layout.other_x_bands, other_ys)]:
-        if py is not None:
+    for band, (py, brgb) in [(layout.agent_x_band, (agent_y, agent_rgb)), *zip(layout.other_x_bands, other_infos)]:
+        if py is not None and brgb is not None:
+            x0, x1 = max(0, band[0]), min(w, band[1] + 1)
             ry0 = max(0, py - y0 - 1)
             ry1 = min(h_play, py - y0 + 18)
-            mover_mask[ry0:ry1, max(0, band[0]) : min(w, band[1] + 1)] = False
+            same_color = np.abs(play_rgb[ry0:ry1, x0:x1] - brgb).mean(axis=2) < 35.0
+            mover_mask[ry0:ry1, x0:x1] &= ~same_color
 
     bys, bxs = np.where(mover_mask)
     if (

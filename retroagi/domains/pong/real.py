@@ -217,19 +217,25 @@ class PixelSource:
             m = lp.max()
             return lp - (m + np.log(np.exp(lp - m).sum()))
 
+        top_clip = self.layout.play_y_min
+        bot_clip = self.layout.play_y_max
         if by_s > 0:
             ball_x = peak(bx_s + self._dx, 256, ((0, 0.0), (-1, -2.5), (1, -2.5)))
-            ball_y = peak(by_s + self._dy, 256, ((0, 0.0), (1, -0.5), (-1, -1.0), (2, -2.5)))
+            if by_s <= top_clip + 2:
+                # Ball partially hidden behind top wall: top of visible stub is clipped downward.
+                ball_y = peak(by_s + self._dy, 256, tuple((off, 0.0) for off in range(-5, 3)))
+            elif by_s >= bot_clip - 5:
+                # Ball partially hidden behind bottom wall.
+                ball_y = peak(by_s + self._dy, 256, tuple((off, 0.0) for off in range(-2, 6)))
+            else:
+                ball_y = peak(by_s + self._dy, 256, ((0, 0.0), (1, -0.5), (-1, -1.0), (2, -2.5)))
         else:
-            # Brief 1-2 frame ball-paddle overlap should not kill active hypotheses:
-            # keep non-zero y values above FLOOR while still favoring y=0 on serves.
-            ball_x = np.full(256, -np.log(256.0), dtype=np.float64)
-            lp = np.full(256, -3.5, dtype=np.float64)
-            lp[0] = 0.0
-            m = lp.max()
-            ball_y = lp - (m + np.log(np.exp(lp - m).sum()))
-
-        top_clip = self.layout.play_y_min
+            # Brief 1-2 frame ball-wall or ball-paddle occlusion carries no
+            # x-position evidence; keep Seeing hypotheses locked across wall
+            # bounces while still favoring y=0 on multi-frame serves.
+            ball_x = np.zeros(256, dtype=np.float64)
+            ball_y = np.full(256, -1.5, dtype=np.float64)
+            ball_y[0] = 0.0
         if our_s is None:
             our_drawn = np.full(256, -np.log(256.0), dtype=np.float64)
         elif our_s <= top_clip + 1:

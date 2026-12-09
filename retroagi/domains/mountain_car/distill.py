@@ -11,7 +11,11 @@ from typing import List, Sequence, Tuple
 
 import numpy as np
 
-from .distilled_world import COAST, LEFT, RIGHT, DistilledMountainCarModel
+from retroagi.framework.fast_skill import CompiledSkillPolicy, distill_fast_skill
+from retroagi.framework.world_distill import distill_sparse_ode
+
+from .controller import Choice, Controller, KINDS, car_skill_features
+from .distilled_world import COAST, LEFT, RIGHT, DistilledMountainCarModel, MountainCarState
 
 
 def collect_exploratory_transitions(
@@ -85,42 +89,34 @@ def distill_from_transitions(
     else:
         goal_x = float(round(x_max - 0.1, 2))
 
-    # Interior unsaturated transitions for exact nonlinear ODE identification.
+    # Interior unsaturated transitions for exact nonlinear ODE identification
+    # via the shared domain-agnostic SINDy distiller (framework/world_distill.py).
     interior = (nxs > x_min + 0.02) & (nxs < x_max - 0.02) & (np.abs(nvs) < 0.96 * v_max)
-    ix = xs[interior]
-    iu = acts[interior] - 1.0
-    idv = nvs[interior] - vs[interior]
+    ix = xs[interior, None]
+    iu = (acts[interior] - 1.0)[:, None]
+    idv = (nvs[interior] - vs[interior])[:, None]
 
-    # Nonlinear basis discovery: coarse-to-fine search over frequency w in [0.5, 6.0]
-    # minimizing residual of dv ~ force*u + grav_cos*cos(w*x) + grav_sin*sin(w*x) + bias.
-    def fit_freq(w: float) -> Tuple[float, np.ndarray]:
-        A = np.column_stack((iu, np.cos(w * ix), np.sin(w * ix), np.ones_like(ix)))
-        coef, *_ = np.linalg.lstsq(A, idv, rcond=None)
-        rmse = float(np.sqrt(np.mean((idv - A @ coef) ** 2)))
-        return rmse, coef
-
-    best_w, best_rmse, best_coef = 1.0, float("inf"), np.zeros(4)
-    for w in np.linspace(0.5, 6.0, 221):
-        rmse, coef = fit_freq(float(w))
-        if rmse < best_rmse:
-            best_w, best_rmse, best_coef = float(w), rmse, coef
-
-    # Refine frequency locally to 1e-4 precision.
-    lo, hi = max(0.2, best_w - 0.05), best_w + 0.05
-    for _ in range(3):
-        for w in np.linspace(lo, hi, 41):
-            rmse, coef = fit_freq(float(w))
-            if rmse < best_rmse:
-                best_w, best_rmse, best_coef = float(w), rmse, coef
-        span = (hi - lo) * 0.1
-        lo, hi = best_w - span, best_w + span
-
-    force, grav_cos, grav_sin, bias = (float(c) for c in best_coef)
-    # Zero out negligible spurious terms (< 1e-5).
-    if abs(grav_sin) < 1e-5:
-        grav_sin = 0.0
-    if abs(bias) < 1e-5:
-        bias = 0.0
+    ode = distill_sparse_ode(
+        ix,
+        iu,
+        idv,
+        trig_dims=(0,),
+        search_freq=True,
+        freq_range=(0.5, 6.0),
+        threshold=1e-5,
+    )
+    best_w = float(ode.freqs.get(0, 3.0))
+    force = grav_cos = grav_sin = bias = 0.0
+    for term, row in zip(ode.terms, ode.coef):
+        val = float(row[0])
+        if term == "u0":
+            force = val
+        elif term.startswith("cos("):
+            grav_cos = val
+        elif term.startswith("sin("):
+            grav_sin = val
+        elif term == "1":
+            bias = val
 
     start_min = float(min(starts)) if starts else -0.6
     start_max = float(max(starts)) if starts else -0.4
@@ -183,6 +179,43 @@ def verify_against_real_mountain_car(model: DistilledMountainCarModel, episodes:
         "fps": fps,
         "realtime_x": fps / 60.0,
     }
+
+
+def distill_mountain_car_fast_skill(
+    model: DistilledMountainCarModel,
+    n_samples: int = 12000,
+    hidden: int = 24,
+    steps: int = 800,
+    seed: int = 7,
+) -> Tuple[CompiledSkillPolicy, dict]:
+    """Distill MountainCar's skill controller into a tiny compiled pure-NumPy
+    ``CompiledSkillPolicy`` (<0.01 ms/step, zero PyTorch)."""
+    rng = np.random.default_rng(seed)
+    X_rows, Y_rows = [], []
+    ctrl = Controller(model, online_id=False)
+    for i in range(n_samples):
+        kind = KINDS[i % len(KINDS)]
+        st = MountainCarState(
+            x=float(rng.uniform(model.x_min, model.goal_x)),
+            v=float(rng.uniform(-model.v_max, model.v_max)),
+            goal_x=model.goal_x,
+            x_min=model.x_min,
+            v_max=model.v_max,
+            force_est=model.force,
+            grav_est=model.grav_cos,
+        )
+        ctrl.start(Choice(kind=kind, hold=45), st)
+        act = ctrl.press(st)
+        X_rows.append(car_skill_features(st, kind))
+        Y_rows.append(int(act))
+
+    X = np.asarray(X_rows, dtype=np.float32)
+    Y = np.asarray(Y_rows, dtype=np.int64)
+    t0 = time.perf_counter()
+    policy = distill_fast_skill(X, Y, mode="discrete", hidden=hidden, steps=steps, batch_size=256, lr=5e-3, seed=seed)
+    train_s = time.perf_counter() - t0
+    acc = float(np.mean(np.argmax(policy.forward(X), axis=1) == Y))
+    return policy, {"train_s": train_s, "acc": acc}
 
 
 def main(argv=None) -> int:

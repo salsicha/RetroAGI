@@ -13,7 +13,13 @@ Macro-skills (Choice):
 from dataclasses import dataclass
 from typing import Optional
 
+import numpy as np
+
+from retroagi.framework.fast_skill import CompiledSkillPolicy
+
 from .distilled_world import COAST, LEFT, RIGHT, DistilledMountainCarModel, MountainCarState, OnlineCarDynamics
+
+KINDS = ("push_left", "push_right", "coast")
 
 CHOICES = (
     ("push_left", 15),
@@ -25,6 +31,19 @@ CHOICES = (
 )
 
 
+def car_skill_features(state: MountainCarState, kind: str) -> np.ndarray:
+    return np.array(
+        [
+            state.x,
+            state.v / max(state.v_max, 0.01),
+            1.0 if kind == "push_left" else 0.0,
+            1.0 if kind == "push_right" else 0.0,
+            1.0 if kind == "coast" else 0.0,
+        ],
+        dtype=np.float32,
+    )
+
+
 @dataclass(frozen=True)
 class Choice:
     kind: str  # "push_left", "push_right", "coast"
@@ -32,11 +51,18 @@ class Choice:
 
 
 class Controller:
-    """Plain-arithmetic reactive controller with passive online dynamics ID."""
+    """Plain-arithmetic reactive controller with passive online dynamics ID and
+    optional compiled pure-NumPy fast skill execution."""
 
-    def __init__(self, model: DistilledMountainCarModel, online_id: bool = True):
+    def __init__(
+        self,
+        model: DistilledMountainCarModel,
+        online_id: bool = True,
+        fast_skill: Optional[CompiledSkillPolicy] = None,
+    ):
         self.base_model = model
         self.online_id = online_id
+        self.fast_skill = fast_skill
         self.online = OnlineCarDynamics(model) if online_id else None
         self.choice: Optional[Choice] = None
         self.event: Optional[str] = None
@@ -50,7 +76,7 @@ class Controller:
             state.grav_est = self.online.model.grav_cos
 
     def another(self) -> "Controller":
-        ctrl = Controller(self.base_model, online_id=self.online_id)
+        ctrl = Controller(self.base_model, online_id=self.online_id, fast_skill=self.fast_skill)
         if self.online is not None and ctrl.online is not None:
             ctrl.online.model = DistilledMountainCarModel.from_dict(self.online.model.to_dict())
             ctrl.online.updates = self.online.updates
@@ -86,6 +112,9 @@ class Controller:
             if self.frame >= hold:
                 self.event = "done"
             action = COAST
+
+        if self.fast_skill is not None:
+            action = int(self.fast_skill.act(car_skill_features(state, kind)))
 
         if self.online is not None:
             self.online.record_action(state, action)

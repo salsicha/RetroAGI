@@ -6,6 +6,7 @@ from copy import copy
 from pathlib import Path
 
 from retroagi.framework.chooser import OutcomeChooser
+from retroagi.framework.fast_skill import CompiledSkillPolicy
 
 from .choices import SPACE, ExploratoryChooser
 from .controller import Controller
@@ -18,11 +19,17 @@ from .distilled_world import (
 )
 
 DEFAULT_DISTILLED = "artifacts/mountain_car/distilled_world.json"
+DEFAULT_FAST_SKILL = "artifacts/mountain_car/fast_skill.json"
 
 
 def _load_distilled(path: str = DEFAULT_DISTILLED) -> DistilledMountainCarModel:
     p = Path(path)
     return DistilledMountainCarModel.load(p) if p.exists() else DistilledMountainCarModel()
+
+
+def _load_fast_skill(path: str = DEFAULT_FAST_SKILL):
+    p = Path(path)
+    return CompiledSkillPolicy.load(p) if p.exists() else None
 
 
 class MountainCar:
@@ -38,11 +45,25 @@ class MountainCar:
     parts = {
         "sim": {"clean": lambda: False, "noisy": lambda: True},
         "online": {"on": lambda: True, "off": lambda: False},
+        "controller": {"analytic": lambda: False, "distilled": lambda: True},
     }
-    chosen = {"sim": "clean", "online": "on"}
+    chosen = {"sim": "clean", "online": "on", "controller": "analytic"}
     network_parts = ()
     practices = PRACTICES
     _model_cache = None
+    _skill_cache = None
+
+    def distill(self) -> DistilledMountainCarModel:
+        from .distill import collect_exploratory_transitions, distill_from_transitions, distill_mountain_car_fast_skill
+
+        transitions, starts = collect_exploratory_transitions()
+        model = distill_from_transitions(transitions, starts)
+        model.save(DEFAULT_DISTILLED)
+        self._model_cache = model
+        pol, _ = distill_mountain_car_fast_skill(model)
+        pol.save(DEFAULT_FAST_SKILL)
+        self._skill_cache = pol
+        return model
 
     def using(self, **choices) -> "MountainCar":
         out = copy(self)
@@ -54,6 +75,7 @@ class MountainCar:
                 raise ValueError(f"no {name!r} for {part} in MountainCar: one of {tuple(self.parts[part])}")
             out.chosen[part] = name
         out._model_cache = None
+        out._skill_cache = None
         return out
 
     def _model(self) -> DistilledMountainCarModel:
@@ -61,8 +83,23 @@ class MountainCar:
             self._model_cache = _load_distilled()
         return self._model_cache
 
+    def _fast_skill(self):
+        if self._skill_cache is None:
+            self._skill_cache = _load_fast_skill()
+            if self._skill_cache is None:
+                from .distill import distill_mountain_car_fast_skill
+
+                self._skill_cache, _ = distill_mountain_car_fast_skill(self._model())
+                self._skill_cache.save(DEFAULT_FAST_SKILL)
+        return self._skill_cache
+
     def controller(self) -> Controller:
-        return Controller(self._model(), online_id=self.parts["online"][self.chosen["online"]]())
+        use_skill = self.parts["controller"][self.chosen["controller"]]()
+        return Controller(
+            self._model(),
+            online_id=self.parts["online"][self.chosen["online"]](),
+            fast_skill=self._fast_skill() if use_skill else None,
+        )
 
     def chooser(self, predictor, mode: str) -> OutcomeChooser:
         return OutcomeChooser(predictor, self.space, 0.0, self.pace)
