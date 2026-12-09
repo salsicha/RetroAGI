@@ -284,11 +284,16 @@ the practice world and the fast controller use only the distilled rules):
 - Deployed zero-shot to real Atari Pong (`--use world=distilled`): won
   **21 to 0** in **4 of 4** plays from game memory and **4 of 4** plays from
   the screen alone (8,658 to 8,676 frames a game, zero points conceded).
+- **Zero-RAM, zero-vision-CNN deployment (`--source pixels`, 2026-12-09):**
+  `PixelSource` (`retroagi/domains/pong/real.py`) runs the generic unsupervised
+  raw-RGB entity discoverer (`retroagi/framework/world_distill.discover_pixel_layout`)
+  and feeds extracted entity coordinates directly into `Seeing` (stepped by
+  `DistilledPongModel.step`), with **zero RAM reads and zero trained vision
+  CNN**. On real Atari Pong it recovers exact `(0, 0, 0, 0, 0, 0)` pixel error
+  on tracked frames and wins **4 of 4** real games (**21 to 13**, `+8.0` score
+  on every run) purely from raw RGB pixels.
 
 ## Next
 
-1. Scale Stage 1 world distillation to Super Mario Bros: combine passive
-   self-motion identification (`framework/self_motion.py`) and learned entity
-   dynamics (`framework/observed_dynamics.py`) with procedural motif grammar
-   discovery from bounded interaction.
-2. Validate the full distilled pipeline on a third unseen domain (Phase 5).
+1. Extend unsupervised raw-pixel entity discovery from fixed-camera games like
+   Pong to scrolling multi-entity scenes like Super Mario Bros.

@@ -5,14 +5,17 @@ environments where an agent must work **zero-shot** in the real world without
 learning by trial and error there (such as robotics, or games standing in for a
 robot's real situation).
 
-The framework (`retroagi/framework/`) imports **zero domain code** and composes
-interchangeable models and adaptive controllers through declared interfaces
-([the framework](docs/framework.md)). Any environment plugs in as a domain
-module (`--domain NAME`, with swappable components via `--use PART=NAME`). It
-is currently proven end-to-end across three structurally different domains:
-**Super Mario Bros** (`smb`, [docs/generalization.md](docs/generalization.md)),
-**Atari 2600 Pong** (`pong`, [docs/pong.md](docs/pong.md)), and **Gymnasium
-MountainCar-v0** (`mountain_car`, [docs/mountain_car.md](docs/mountain_car.md)).
+The framework (`retroagi/framework/`) imports **zero domain code**, supports
+both discrete and continuous vector action spaces, and composes
+interchangeable models, world distillers, and adaptive controllers through
+declared interfaces ([the framework](docs/framework.md)). Any environment plugs
+in as a domain module (`--domain NAME`, with swappable components via
+`--use PART=NAME`). It is currently proven end-to-end across **four
+structurally different domains**: **Super Mario Bros** (`smb`,
+[docs/generalization.md](docs/generalization.md)), **Atari 2600 Pong** (`pong`,
+[docs/pong.md](docs/pong.md)), **Gymnasium MountainCar-v0** (`mountain_car`,
+[docs/mountain_car.md](docs/mountain_car.md)), and continuous-torque
+**Gymnasium Pendulum-v1** (`pendulum`, [docs/pendulum.md](docs/pendulum.md)).
 
 **What the project must be** is in
 [docs/requirements.md](docs/requirements.md), in the project owner's words.
@@ -123,8 +126,8 @@ flowchart LR
 | **Choice space** | `ChoiceSpace` | platonic state | the open candidate macro-choices (with any controller care/margin variants) and compact numeric token groups for the network |
 | **Outcome network** | `framework/outcome_network.py` | state tokens and every candidate | in one forward pass, each candidate's predicted death risk, infeasibility, stuck probability, progress, duration, and (for ensembles) tail-risk uncertainty |
 | **Chooser** | `framework/chooser.py` | predictions for all candidates | one macro-choice selected by a continuous risk-vs-progress trade-off (`mean + k * std` risk penalty) |
-| **Controller** | `Controller` | active choice and state every step | one low-level action every frame in plain arithmetic (zero deep learning) plus a completion event when the skill finishes or aborts |
-| **System ID** | `framework/observed_dynamics.py`, `framework/self_motion.py` | observed entity tracks and `(state, action)` trajectories | identified body kinematics, entity dynamics, and prediction-error safety pads — learned passively and updated online |
+| **Controller & Fast Skills** | `Controller`, `framework/fast_skill.py` | active choice and state every step | one discrete or continuous low-level action every step in plain arithmetic or a tiny compiled pure-NumPy MLP (`< 0.01 ms/step`, zero deep learning) plus a completion event |
+| **World & System ID** | `framework/world_distill.py`, `framework/observed_dynamics.py`, `framework/self_motion.py` | exploratory transitions, raw RGB screens, and entity tracks | generic Stage 1 SINDy sparse ODE discovery, unsupervised raw-pixel entity discovery, body kinematics, and online-adapting entity dynamics |
 
 ### Two-rate execution loop
 
@@ -177,31 +180,32 @@ flowchart TD
     E --> F["Deploy zero-shot to real environment<br/>(score only + passive online ID)"]
 ```
 
-## Domains and results (2026-12-08)
+## Domains and results (2026-12-09)
 
 The exact same framework (`retroagi/framework/`, zero domain imports) is proven
-end-to-end across **three structurally different domains** (127 passing tests,
-enforced architecture boundaries in
+end-to-end across **four structurally different domains** (enforced
+architecture boundaries in
 [scripts/tests/test_architecture.py](scripts/tests/test_architecture.py)):
 
 | Domain | Type | Stage 1: Distilled Block World | Compiled speed | Stage 2: Policy & zero-shot real transfer |
 |---|---|---|---|---|
-| **Super Mario Bros** ([docs/generalization.md](docs/generalization.md)) | 2D scrolling platformer (14+ entity types, partial observability) | Distilled from building levels `2-1`, `3-1`, `5-1` only (never `1-1`, `4-1`, `6-1`, `7-1`, `8-1`): body kinematics (`0.71 px` 16-frame error, `100%` within 4 px), 14 entity dynamics, 17 reusable local motifs | **131,935 fps** (`2,199×`) | Policy trained purely inside distilled Block SMB (`--use world=distilled --use dynamics=learned --use motion=learned`) finishes real NES **World 1-1: 8/8 (100%)** zero-shot from memory. Full domain-randomized ensemble finishes **2,041/2,400 (85.0%)** fresh practice plays, **31/64 (48.4%)** real memory (all 8 levels passed), and **22/64 (34.4%)** from raw screen vision (**1-1: 8/8**, **5-1: 4/8**, first-ever **8-1** vision pass). |
-| **Atari 2600 Pong** ([docs/pong.md](docs/pong.md)) | Arcade game with hidden actuator lag & periodic opponent AI | Distilled in ~13s: walls, paddle zones, **21/21** bounce-angle offsets exact, hidden period-8 opponent rest cadence (`99.94%` exact ball, `100%` paddles & score); plus zero-RAM unsupervised raw-pixel entity discovery | **310k–702k fps** (`5,100×–11,700×`) | Policy trained purely inside distilled Block Pong (`--use world=distilled`, ~3 min) passes **100/100** exam points & scenes and shuts out real Atari Pong **21–0 in 4/4 plays from memory** and **4/4 from raw screen vision**. |
-| **Gymnasium MountainCar-v0** ([docs/mountain_car.md](docs/mountain_car.md)) | Continuous nonlinear physics ODE (momentum pumping required) | Distilled in 1.1s from 3,432 exploratory steps: discovers nonlinear `cos(3x)` ODE (`force=0.001000`, `grav=-0.002500`, `freq=3.0000`) to **`1.5 × 10^-8` error** over 50 open-loop steps + 2×2 RLS passive online adaptation | **1,191,018 fps** (`19,850×`) | Trained in ~1 min using the distilled ODE's Hamiltonian energy (`100/100` exam levels & scenes): solves real Gymnasium `MountainCar-v0` zero-shot **50/50 (100%) standard** (120.1 steps), **50/50 (100%) noisy sensors** (131.8 steps), and **50/50 (100%) under +25% gravity / -10% motor force** (139.1 steps). |
+| **Super Mario Bros** ([docs/generalization.md](docs/generalization.md)) | 2D scrolling platformer (14+ entity types, partial observability) | Distilled from building levels `2-1`, `3-1`, `5-1` only (never `1-1`, `4-1`, `6-1`, `7-1`, `8-1`): body kinematics (`0.71 px` 16-frame error, `100%` within 4 px), 14 entity dynamics, 17 reusable local motifs + synthetic vision-noise DR (`--use sim=noisy`) | **131,935 fps** (`2,199×`) | Policy trained purely inside distilled Block SMB (`--use world=distilled --use dynamics=learned --use motion=learned`) finishes real NES **World 1-1: 8/8 (100%)** zero-shot from memory. Full domain-randomized ensemble finishes **2,041/2,400 (85.0%)** fresh practice plays, **31/64 (48.4%)** real memory (all 8 levels passed), and **22/64 (34.4%)** from raw screen vision (**1-1: 8/8**, **5-1: 4/8**, first-ever **8-1** vision pass). |
+| **Atari 2600 Pong** ([docs/pong.md](docs/pong.md)) | Arcade game with hidden actuator lag & periodic opponent AI | Distilled in ~13s: walls, paddle zones, **21/21** bounce-angle offsets exact, hidden period-8 opponent rest cadence (`99.94%` exact ball, `100%` paddles & score); plus zero-RAM unsupervised raw-RGB entity discovery (`framework/world_distill.py`) | **310k–702k fps** (`5,100×–11,700×`) | Policy trained purely inside distilled Block Pong (`--use world=distilled`, ~3 min) passes **100/100** exam points & scenes, shuts out real Atari Pong **21–0 in 4/4 memory and 4/4 vision**, and wins **4/4 (`21–13`)** from raw RGB pixels alone (`--source pixels`, **zero RAM & zero vision CNN**). |
+| **Gymnasium MountainCar-v0** ([docs/mountain_car.md](docs/mountain_car.md)) | Continuous nonlinear physics ODE (discrete thrust) | Distilled in 1.1s from 3,432 exploratory steps: discovers nonlinear `cos(3x)` ODE (`force=0.001000`, `grav=-0.002500`, `freq=3.0000`) to **`1.5 × 10^-8` error** over 50 open-loop steps + 2×2 RLS passive online adaptation | **1,191,018 fps** (`19,850×`) | Trained in ~1 min using the distilled ODE's Hamiltonian energy (`100/100` exam levels & scenes): solves real Gymnasium `MountainCar-v0` zero-shot **50/50 (100%) standard** (120.1 steps), **50/50 (100%) noisy sensors** (131.8 steps), and **50/50 (100%) under +25% gravity / -10% motor force** (139.1 steps). |
+| **Gymnasium Pendulum-v1** ([docs/pendulum.md](docs/pendulum.md)) | Continuous-torque nonlinear ODE (`u ∈ [-2, +2]`) | Distilled in 0.06s via generic SINDy (`framework/world_distill.py`): discovers `dy0 = +0.15*u0 +0.75*sin(1*x0)` to **`1.49 × 10^-7`** 1-step / **`2.44 × 10^-7`** 30-step error + 2×2 RLS passive online adaptation | **1,267,781 fps** (`63,389×`) | End-to-end via unified `framework/pipeline.py` (~61s, `100/100` exam): solves real `Pendulum-v1` zero-shot **150/150 (100%)** with the analytic controller (50/50 standard, 50/50 noisy, 50/50 `+30%` gravity / `+18%` mass) and **149/150 (99.3%)** with a pure-NumPy **Distilled Fast Skill** (`--use controller=distilled`, **`0.0084 ms/step`**, zero PyTorch). |
 
 ## Roadmap status
 
 Full design details and phase history are in [docs/roadmap.md](docs/roadmap.md).
 
-| Phase | Goal | Status (2026-12-08) |
+| Phase | Goal | Status (2026-12-09) |
 |---|---|---|
 | **0. Reset the loop** | Freeze hand-patches; evaluate predictor and chooser changes offline on saved data in minutes | Done — fast offline evals & parallel benchmarks |
 | **1. Fix decision-making** | Continuous risk-sensitive chooser, uncertainty ensemble, temporal tracks, feasibility loss | Done — calibrated tail risk & `85.0%` practice completion |
-| **2. Close sim-to-real gap** | Domain randomization (`--use sim=noisy`), belief tracking across occlusions, exact background scroll, 1-frame sync | Done — real vision `1-1: 8/8`, `5-1: 4/8`, first `8-1` vision pass (`22/64` overall) |
-| **3. Replace hand-written rules** | Learned online-adapting dynamics (`--use dynamics=learned`) + uncertainty pads, passive self-motion ID (`--use motion=learned`) | Done — `309/400` practice, `27/64` real SMB (`1-1: 8/8`, `8-1: 1/8`) with zero hand-coded enemy rules |
-| **4. Distill the block world** | Stage 1 AI world distillation compiled for 100×+ real-time speed + zero-shot policy transfer | Proven on **Pong** (`21–0` 4/4 memory & vision) and **SMB** (`0.71 px` 16f err, `131k fps`, `8/8` real 1-1 zero-shot) |
-| **5. True generality test** | Full distilled pipeline on a third unseen continuous-physics domain with zero framework edits | Proven on **Gymnasium MountainCar-v0** (`1.5e-8` ODE err, `1.19M fps`, **150/150** zero-shot across standard, noisy & perturbed physics) |
+| **2. Close sim-to-real gap** | Domain randomization (`--use sim=noisy`), belief tracking across occlusions, exact background scroll, 1-frame sync | Done — real vision `1-1: 8/8`, `5-1: 4/8`, first `8-1` vision pass (`22/64` overall) + distilled SMB vision DR (`--use world=distilled --use sim=noisy`) |
+| **3. Replace hand-written rules** | Learned online-adapting dynamics (`--use dynamics=learned`), passive self-motion ID (`--use motion=learned`), compiled pure-NumPy fast skills (`framework/fast_skill.py`) | Done — `309/400` SMB practice, `27/64` real SMB (`1-1: 8/8`), and `0.0084 ms/step` compiled fast skills on continuous Pendulum (`149/150` real) & discrete SMB jumps |
+| **4. Distill the block world** | Generic Stage 1 AI world distiller (`framework/world_distill.py`), 100×+ real-time compilation, zero-RAM raw-pixel discovery | Proven on **Pong** (`21–0` memory/vision; `4/4` zero-RAM/zero-CNN `--source pixels`) and **SMB** (`0.71 px` 16f err, `131k fps`, `8/8` real 1-1 zero-shot) |
+| **5. True generality test** | Unified `framework/pipeline.py` & continuous vector actions across unseen domains | Proven on **MountainCar-v0** (`1.19M fps`, **150/150** zero-shot) and continuous-torque **Pendulum-v1** (`1.27M fps`, **150/150** analytic / **149/150** compiled fast skill) |
 
 ## Usage
 
@@ -210,7 +214,11 @@ and `--use PART=NAME`. See [docs/reproducibility.md](docs/reproducibility.md)
 for a full walkthrough from a clean checkout.
 
 ```bash
-# Stage 1: distill a fast block world from bounded interaction
+# Unified end-to-end pipeline (Stage 1 distill -> Stage 2 sample/train/exam -> zero-shot real play)
+python -m retroagi.framework.pipeline --domain pendulum --use sim=noisy --name pend_1 --distill --rounds 1 --levels 300 --scenes 300 --steps 4000 --real-level Standard --real-runs 4 --real-frames 210
+
+# Stage 1 standalone: distill a fast block world from bounded interaction
+python -m retroagi.domains.pendulum.distill --output artifacts/pendulum/distilled_world.json
 python -m retroagi.domains.mountain_car.distill --output artifacts/mountain_car/distilled_world.json
 python -m retroagi.domains.pong.distill --output artifacts/pong/distilled_world.json
 python -m retroagi.domains.smb.distill --output artifacts/smb/distilled_world.json
@@ -218,17 +226,15 @@ python -m retroagi.domains.smb.distill --output artifacts/smb/distilled_world.js
 # Identify entity dynamics priors from practice worlds (--use dynamics=learned)
 python -m retroagi.framework.observed_dynamics --domain smb --output artifacts/block_smb/learned_dynamics.json
 
-# Stage 2: sample outcomes, train an outcome network, exam in block world, and deploy zero-shot
+# Stage 2 standalone: sample, exam, and zero-shot play (including zero-RAM/zero-CNN Pong pixels & compiled fast skills)
 python -m retroagi.framework.sampling --domain mountain_car --use sim=noisy --levels 400 --scenes 400 --then 0 --output data/datasets/block_mountain_car/outcomes_mc
 python -m retroagi.framework.practice --domain smb --levels 100 --first-seed 100000 --model data/outcome/outcome_sided_20261117.pt
-python -m retroagi.framework.play --domain pong --level Start --source vision --model data/outcome/outcome_pong1.pt
+python -m retroagi.framework.play --domain pong --use world=distilled --level Start --source pixels --model data/outcome/outcome_pong1.pt
+python -m retroagi.framework.play --domain pendulum --use controller=distilled --level Standard --source memory --runs 4 --frames 210 --model artifacts/block_pendulum/outcome_pend_1_1/outcome.pt
 python -m retroagi.framework.play --domain smb --level Level1-1 --source vision --model data/outcome/outcome_sided_20261117.pt
 python -m retroagi.framework.bench --domain smb --bench data/full_smb_obstacles/Level1-1 --source vision --model data/outcome/outcome_sided_20261117.pt
 
-# Multi-round training helper (works with DOMAIN=smb, DOMAIN=pong, or DOMAIN=mountain_car)
-DOMAIN=pong scripts/learn_in_block_smb.sh NAME
-
-# Run the full test suite (all 3 domains, architecture guards, docs)
+# Run the full test suite (all 4 domains, architecture guards, docs)
 python -m pytest scripts/tests
 ```
 
@@ -237,19 +243,23 @@ python -m pytest scripts/tests
 ```text
 retroagi/
   framework/                     # domain-agnostic core: imports zero domain code
-    interfaces.py                # World, Practice, StateSource, ChoiceSpace, Controller, Dynamics
+    interfaces.py                # World, Practice, StateSource, ChoiceSpace, Controller (discrete & continuous)
     agent.py                     # two-rate loop: high-level decisions over frame-by-frame control
+    world_distill.py             # generic Stage 1 SINDy ODE distiller & unsupervised raw-RGB entity discovery
+    fast_skill.py                # pure-NumPy compiled goal-conditioned fast skills (<0.01 ms/step, zero PyTorch)
     outcome_network.py           # transformer outcome predictor & heterogeneous uncertainty ensembles
     chooser.py                   # continuous risk-sensitive chooser (mean + k * std tail risk)
     observed_dynamics.py         # learned + online-adapting entity dynamics with uncertainty margins
     self_motion.py               # passive body-kinematics identification from interaction
     registry.py                  # pluggable domains (--domain NAME) & swappable parts (--use PART=NAME)
+    pipeline.py                  # unified end-to-end Stage 1 + Stage 2 CLI (zero domain imports)
     sampling.py, training.py     # snapshot-and-branch outcome collection & supervised training
     practice.py, bench.py, play.py   # held-out block-world exams, obstacle benches, zero-shot real runs
   domains/                       # concrete domain plugins behind framework/interfaces.py
     smb/                         # Super Mario Bros (NES emulator, perception, Block SMB & distilled world)
-    pong/                        # Atari 2600 Pong (emulator, vision/tracker, Block Pong & distilled world)
+    pong/                        # Atari 2600 Pong (emulator, vision/pixels/tracker, Block Pong & distilled world)
     mountain_car/                # Gymnasium MountainCar-v0 (ODE distiller, block world, 2x2 RLS online ID)
+    pendulum/                    # Gymnasium Pendulum-v1 (continuous torque, SINDy ODE, RLS ID, compiled fast skill)
   legacy/                        # retired code, kept isolated; nothing above imports it
 scripts/
   tests/                         # unit tests, architecture boundary guards, and doc verification
@@ -260,8 +270,9 @@ docs/
   framework.md                   # interfaces, parts, and composition guide
   roadmap.md                     # two-stage distillation thesis & phase history
   generalization.md              # Super Mario Bros measurements & sim-to-real logs
-  pong.md                        # Atari Pong & Stage 1 world distillation results
+  pong.md                        # Atari Pong, Stage 1 world distillation & zero-RAM pixel play
   mountain_car.md                # Gymnasium MountainCar-v0 Phase 5 results
+  pendulum.md                    # Gymnasium Pendulum-v1 continuous-torque & compiled fast-skill results
 ```
 
 ## Supported platforms
@@ -270,5 +281,5 @@ Linux x86-64 and macOS Apple Silicon, Python 3.12 to 3.14, PyTorch with CUDA or
 Apple Metal when present (CPU-only execution is fully supported). See the
 [compatibility matrix](docs/compatibility.md) before creating an environment.
 Emulator domains require ROMs imported into `stable-retro`
-([docs/full-smb-content.md](docs/full-smb-content.md)); `mountain_car` runs out
-of the box with `gymnasium`.
+([docs/full-smb-content.md](docs/full-smb-content.md)); `mountain_car` and
+`pendulum` run out of the box with `gymnasium`.
