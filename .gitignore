@@ -61,6 +61,10 @@ artifacts/block_smb/full_curve_*
 /artifacts/block_mountain_car/*
 /artifacts/mountain_car/*
 !/artifacts/mountain_car/distilled_world.json
+/artifacts/block_pendulum/*
+/artifacts/pendulum/*
+!/artifacts/pendulum/distilled_world.json
+!/artifacts/pendulum/fast_skill.json
 /artifacts/full_smb/*
 !/artifacts/full_smb/documented_benchmark_seed0/
 !/artifacts/full_smb/p3a_env_check.json
