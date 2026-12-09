@@ -162,7 +162,7 @@ class SuperMarioBros:
         if self.chosen.get("world") == "distilled":
             from .distilled_world import DistilledSMBSource
 
-            return DistilledSMBSource()
+            return DistilledSMBSource(noisy=(self.chosen.get("sim") == "noisy"))
         from .sim.world import NoisySimSource, SimSource
 
         return NoisySimSource() if self.chosen.get("sim") == "noisy" else SimSource()

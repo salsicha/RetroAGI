@@ -77,3 +77,18 @@ def test_smb_domain_supports_distilled_world_and_learned_motion():
     assert isinstance(world.step(ctrl.press(state)), Step)
     world.restore(saved)
     assert source.read(world).body == state.body
+
+
+def test_distilled_smb_noisy_vision_dr_is_snapshot_safe():
+    domain = registry.load("smb").using(world="distilled", sim="noisy")
+    world = domain.practice(11, "level")
+    source = domain.truth_source()
+    assert isinstance(source, DistilledSMBSource) and source.noisy is True
+
+    world.reset()
+    s0 = source.read(world)
+    saved = world.snapshot()
+    world.step(1)
+    world.restore(saved)
+    # Deterministic per-(world.seed, world.frame) noise makes snapshot/restore exact.
+    assert source.read(world).body == s0.body

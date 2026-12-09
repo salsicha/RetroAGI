@@ -605,8 +605,21 @@ class DistilledSMBWorld:
         pass
 
 
+def _u01(a: int, b: int, c: int = 0) -> float:
+    """Snapshot/restore-safe deterministic uniform float in [0, 1)."""
+    x = ((a * 0x9E3779B97F4A7C15) ^ (b * 0xBF58476D1CE4E5B9) ^ (c * 0x94D049BB133111EB)) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+    x = x ^ (x >> 31)
+    return (x >> 11) * (1.0 / (1 << 53))
+
+
 class DistilledSMBSource:
-    """State source reading ``DistilledSMBWorld`` into ``controller.State``."""
+    """State source reading ``DistilledSMBWorld`` into ``controller.State``,
+    with optional snapshot-safe synthetic perception noise (``noisy=True``)."""
+
+    def __init__(self, noisy: bool = False):
+        self.noisy = noisy
 
     def reset(self) -> None:
         pass
@@ -614,27 +627,40 @@ class DistilledSMBSource:
     def read(self, world: DistilledSMBWorld) -> State:
         left = world.camera_x
         right = left + world.model.screen_width
+        seed = int(world.scenario.get("seed", 0))
+        frame = int(world.frame)
+        apply_noise = self.noisy and _u01(seed, 0, 7) >= 0.30
+
         solids = [
             Solid(s["x0"], s["top"], s["x1"], s["bottom"], s["kind"], ("solids", k))
             for k, s in enumerate(world.solids)
             if s["x1"] > left and s["x0"] < right
         ]
-        enemies = [
-            Enemy(
-                (e["x"], e["y"], e["x"] + e["w"], e["y"] + e["h"]),
-                e["vx"],
-                0.0 if e["on_ground"] else e["vy"],
-                ("enemies", k),
-                stompable=bool(e["stompable"]),
-                kind=e["etype"] if e["etype"] in ("walker", "pacer", "hopper", "plant", "flier", "thrown", "fountain", "turner", "jumper", "flame", "egg", "leaper") else "walker",
-                track=e["track"] or None,
-                type=e["etype"],
+        enemies = []
+        for k, e in enumerate(world.enemies):
+            if e["dead"] or not e["awake"] or e["x"] + e["w"] <= left or e["x"] >= right or e["y"] >= world.model.pit_y:
+                continue
+            if apply_noise and _u01(seed, frame // 3, k + 101) < 0.05:
+                continue  # transient 3-frame vision dropout
+            jx = (2.0 * _u01(seed, frame, k * 3 + 1) - 1.0) * 1.5 if apply_noise else 0.0
+            jy = (2.0 * _u01(seed, frame, k * 3 + 2) - 1.0) * 1.5 if apply_noise else 0.0
+            jvx = (2.0 * _u01(seed, frame, k * 3 + 3) - 1.0) * 0.15 if apply_noise else 0.0
+            enemies.append(
+                Enemy(
+                    (e["x"] + jx, e["y"] + jy, e["x"] + e["w"] + jx, e["y"] + e["h"] + jy),
+                    e["vx"] + jvx,
+                    0.0 if e["on_ground"] else e["vy"],
+                    ("enemies", k),
+                    stompable=bool(e["stompable"]),
+                    kind=e["etype"] if e["etype"] in ("walker", "pacer", "hopper", "plant", "flier", "thrown", "fountain", "turner", "jumper", "flame", "egg", "leaper") else "walker",
+                    track=e["track"] or None,
+                    type=e["etype"],
+                )
             )
-            for k, e in enumerate(world.enemies)
-            if not e["dead"] and e["awake"] and e["x"] + e["w"] > left and e["x"] < right and e["y"] < world.model.pit_y
-        ]
+        mx = (2.0 * _u01(seed, frame, 901) - 1.0) * 1.0 if apply_noise else 0.0
+        my = (2.0 * _u01(seed, frame, 902) - 1.0) * 1.0 if apply_noise else 0.0
         return State(
-            body=(world.x, world.y, world.x + world.w, world.y + world.h),
+            body=(world.x + mx, world.y + my, world.x + world.w + mx, world.y + world.h + my),
             motion=world.nes_motion_view(),
             grounded=bool(world.grounded),
             solids=solids + [screen_edge(left)],
