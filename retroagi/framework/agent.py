@@ -14,14 +14,14 @@ back into the pit behind. The controller is shown every state, a choice in
 progress or not.
 """
 
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 # Choices refused as they start that the chooser may answer within a frame.
 TRIES = 8
 
 
 class Agent:
-    def __init__(self, source, make_chooser: Callable, make_controller: Callable, idle: int = 0):
+    def __init__(self, source, make_chooser: Callable, make_controller: Callable, idle: Any = 0):
         self.source, self.make_chooser, self.make_controller, self.idle = source, make_chooser, make_controller, idle
         self.chooser, self.controller = None, make_controller()
         self.last_event, self.last_choice = None, None
@@ -32,13 +32,13 @@ class Agent:
         self.controller = self.make_controller()
         self.last_event, self.last_choice = None, None
 
-    def act(self, world) -> int:
+    def act(self, world) -> Any:
         """The action for this frame of ``world``."""
         action = self.step(self.source.read(world))
         self.source.acted(action)
         return action
 
-    def step(self, state: Optional[object]) -> int:
+    def step(self, state: Optional[object]) -> Any:
         controller = self.controller
         if state is None:
             return self.idle  # nothing to act on yet

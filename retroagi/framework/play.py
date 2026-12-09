@@ -24,19 +24,22 @@ def main(argv=None) -> int:
     parser.add_argument("--modes", nargs="*", default=None)
     parser.add_argument("--frames", type=int, default=8000)
     parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--no-start-wait", action="store_true",
+                        help="skip staggered idle waits between runs (useful for fixed-horizon tasks)")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
     domain = registry.chosen(args)
     source_name = args.source or domain.sources[0]
     make_chooser = network_choosers(domain, args.model) if args.model else domain.behaviour
     source = domain.source(source_name, args.level)
+    use_wait = (not args.no_start_wait) and bool(getattr(domain, "wait_between_runs", True))
     rows = []
     for mode in args.modes or domain.modes:
         for seed in range(args.runs):
             world = domain.real_world(args.level)
             agent = Agent(source, make_chooser, domain.controller, domain.idle)
             agent.reset(seed, mode)
-            result = play(world, agent, args.frames, start_wait(seed))
+            result = play(world, agent, args.frames, start_wait(seed) if use_wait else 0)
             rows.append({"level": args.level, "source": source_name, "mode": mode, "seed": seed, **result,
                          "progress": world.progress, "score": world.score})
             print(f"{args.level} {source_name} {mode} run {seed}: {result['end']} after {result['frames']} frames, "

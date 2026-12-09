@@ -14,6 +14,7 @@ class RealMountainCarWorld:
     """Real Gymnasium ``MountainCar-v0`` episode."""
 
     settled = True
+    _next_seed = 0
 
     def __init__(self, level: str = "Standard", start_state=None):
         import gymnasium as gym
@@ -29,7 +30,8 @@ class RealMountainCarWorld:
         self.steps = 0
         self.max_x = -1.2
         self.finished = False
-        self._seed = 0
+        self._seed = RealMountainCarWorld._next_seed
+        RealMountainCarWorld._next_seed += 1
 
     def reset(self) -> None:
         self._seed += 1

@@ -46,7 +46,7 @@ class Pong:
     longest = 400
     pace = RETURN / 240  # a return in the time the ball takes across and back
     space = SPACE
-    sources = ("memory", "vision")
+    sources = ("memory", "vision", "pixels")
     parts: dict = {"world": {"hand": None, "distilled": _load_distilled}}
     chosen: dict = {"world": "hand"}
     network_parts = ()
@@ -111,16 +111,20 @@ class Pong:
 
     def source(self, kind: str = "memory", level: str = "Start", vision: str = None):
         """The state source ``kind`` for the real game: "memory" (the game's
-        own memory) or "vision" (the screen read by the vision network saved
-        at ``vision``, followed by the tracker, and nothing else)."""
-        from .real import DEFAULT_VISION, MemorySource, VisionSource
+        own memory), "vision" (the screen read by the vision network saved
+        at ``vision``, followed by the tracker), or "pixels" (unsupervised
+        raw-RGB entity extraction + tracker, zero RAM and zero vision CNN)."""
+        from .real import DEFAULT_VISION, MemorySource, PixelSource, VisionSource
 
         if kind == "memory":
             return MemorySource()
         if kind == "vision":
             from .vision import load
 
-            return VisionSource(load(vision or DEFAULT_VISION))
+            model = self._model()
+            return VisionSource(load(vision or DEFAULT_VISION), step_fn=model.step if model is not None else None)
+        if kind == "pixels":
+            return PixelSource(self._model())
         raise ValueError(f"no state source {kind!r}: one of {self.sources}")
 
 

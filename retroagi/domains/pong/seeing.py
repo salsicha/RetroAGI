@@ -49,7 +49,8 @@ def likely(logp: np.ndarray, at_least: float = PLAUSIBLE, most: int = 3) -> list
 
 
 class Seeing:
-    def __init__(self):
+    def __init__(self, step_fn=step):
+        self.step_fn = step_fn
         self.starts = 0  # times followed from the screen afresh (for inspection)
         self.reset()
 
@@ -113,4 +114,4 @@ class Seeing:
     def acted(self, action: int) -> None:
         """Every followed state one frame on with the agent's button."""
         for _, s in self.states:
-            step(s, action)
+            self.step_fn(s, action)

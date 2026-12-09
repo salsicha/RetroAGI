@@ -97,10 +97,11 @@ class VisionSource:
     knob followed from the agent's presses. None (the agent waits) until
     the tracker follows the ball."""
 
-    def __init__(self, model):
+    def __init__(self, model, step_fn=None):
         from .seeing import Seeing
 
-        self.model, self.seeing = model, Seeing()
+        self.model = model
+        self.seeing = Seeing(step_fn=step_fn) if step_fn is not None else Seeing()
         self.reset()
 
     def reset(self) -> None:
@@ -113,6 +114,155 @@ class VisionSource:
         if world.screen is None:
             return None
         return self.seeing.observe(read(self.model, world.screen), self.knob)
+
+    def acted(self, action: int) -> None:
+        self.knob.press(action)
+        self.seeing.acted(action)
+
+
+class PixelSource:
+    """Zero-RAM, zero-vision-network state source: discovers the playfield and
+    entities unsupervised from raw RGB screens (framework/world_distill.py) and
+    tracks exact states with ``Seeing`` (using the distilled world's step rule
+    when supplied) + the agent's knob presses."""
+
+    def __init__(self, distilled_model=None):
+        from .seeing import Seeing
+
+        self.distilled_model = distilled_model
+        step_fn = distilled_model.step if distilled_model is not None else None
+        self.seeing = Seeing(step_fn=step_fn) if step_fn is not None else Seeing()
+        self.layout = None
+        # Screen-to-playfield alignment derived from discovered walls/paddles.
+        self._dx = 49
+        self._dy = 14
+        try:
+            self._calibrate()
+        except RuntimeError:
+            # If an emulator instance is already open in this process, layout
+            # will be derived directly from the first live frame.
+            self.layout = None
+        self.reset()
+
+    def _layout_from_frame(self, screen) -> None:
+        import numpy as np
+
+        from retroagi.framework.world_distill import PixelLayout
+
+        h, w, _ = screen.shape
+        mid_color = np.median(screen[h // 3 : 2 * h // 3], axis=(0, 1)).astype(np.uint8)
+        bg = np.broadcast_to(mid_color, (h, w, 3)).copy()
+        row_std = screen.std(axis=1).mean(axis=1)
+        row_diff = np.abs(screen.mean(axis=1) - mid_color).mean(axis=1)
+        wall_rows = np.where((row_std < 3.0) & (row_diff > 15.0))[0]
+        upper = wall_rows[wall_rows < h // 3]
+        lower = wall_rows[wall_rows > 2 * h // 3]
+        play_y_min = int(upper.max() + 1) if len(upper) else 34
+        play_y_max = int(lower.min()) if len(lower) else 194
+        self.layout = PixelLayout(
+            background=bg,
+            play_y_min=play_y_min,
+            play_y_max=play_y_max,
+            agent_x_band=(138, 145),
+            other_x_bands=[(14, 21)],
+        )
+        if self.distilled_model is not None:
+            self._dx = int(self.distilled_model.our_turn_x[0] - 139)
+            self._dy = int(self.distilled_model.top_wall - (play_y_min - 3))
+
+    def _calibrate(self) -> None:
+        from retroagi.framework.world_distill import discover_pixel_layout
+
+        from .game import DOWN, UP
+
+        game = RealPong()
+        game.reset()
+        screens, actions = [], []
+        for t in range(260):
+            act = UP if (t // 65) % 2 == 0 else DOWN
+            scr, _, over = game.step(act)
+            screens.append(scr)
+            actions.append(act)
+            if over:
+                game.reset()
+        game.close()
+        self.layout = discover_pixel_layout(screens, actions, up_action=UP, down_action=DOWN)
+        if self.distilled_model is not None:
+            # Align discovered right paddle band & top wall to the distilled model's frame.
+            our_col = self.layout.agent_x_band[0] + 2
+            self._dx = int(self.distilled_model.our_turn_x[0] - (our_col - 1))
+            self._dy = int(self.distilled_model.top_wall - (self.layout.play_y_min - 3))
+
+    def reset(self) -> None:
+        self.knob = Knob(step=0)
+        self.seeing.reset()
+
+    def _pixel_logp(self, screen) -> dict:
+        import numpy as np
+
+        from retroagi.framework.world_distill import extract_pixel_entities
+
+        if self.layout is None:
+            self._layout_from_frame(screen)
+        bx_s, by_s, our_s, others_s = extract_pixel_entities(screen, self.layout)
+        their_s = others_s[0] if others_s else None
+
+        def peak(center: int, size: int = 256, spread: tuple = (0,)) -> np.ndarray:
+            lp = np.full(size, -12.0, dtype=np.float64)
+            for off, bonus in spread:
+                idx = center + off
+                if 0 <= idx < size:
+                    lp[idx] = max(lp[idx], bonus)
+            # Normalize to valid log-probabilities.
+            m = lp.max()
+            return lp - (m + np.log(np.exp(lp - m).sum()))
+
+        if by_s > 0:
+            ball_x = peak(bx_s + self._dx, 256, ((0, 0.0), (-1, -2.5), (1, -2.5)))
+            ball_y = peak(by_s + self._dy, 256, ((0, 0.0), (1, -0.5), (-1, -1.0), (2, -2.5)))
+        else:
+            # Brief 1-2 frame ball-paddle overlap should not kill active hypotheses:
+            # keep non-zero y values above FLOOR while still favoring y=0 on serves.
+            ball_x = np.full(256, -np.log(256.0), dtype=np.float64)
+            lp = np.full(256, -3.5, dtype=np.float64)
+            lp[0] = 0.0
+            m = lp.max()
+            ball_y = lp - (m + np.log(np.exp(lp - m).sum()))
+
+        top_clip = self.layout.play_y_min
+        if our_s is None:
+            our_drawn = np.full(256, -np.log(256.0), dtype=np.float64)
+        elif our_s <= top_clip + 1:
+            # Paddle partly behind top wall: flat over clipped range [38..top_clip+dy+1].
+            hi = min(255, top_clip + self._dy + 1)
+            our_drawn = peak(hi, 256, tuple((v - hi, 0.0) for v in range(38, hi + 1)))
+        else:
+            our_drawn = peak(our_s + self._dy, 256, ((0, 0.0), (-1, 0.0), (1, -1.5), (2, -3.0)))
+
+        if their_s is None:
+            theirs = np.full(256, -np.log(256.0), dtype=np.float64)
+        elif their_s <= top_clip + 1:
+            hi = min(255, top_clip + self._dy + 2)
+            theirs = peak(hi, 256, tuple((v - hi, 0.0) for v in range(0, hi + 1)))
+        else:
+            theirs = peak(their_s + self._dy + 1, 256, ((0, 0.0), (-1, -1.5), (1, -1.5), (2, -3.0)))
+
+        # Score digits are not needed for gameplay; zero log-penalty avoids
+        # biasing Seeing's FLOOR threshold downward on every frame.
+        flat_score = np.zeros(22, dtype=np.float64)
+        return {
+            "ball_x": ball_x,
+            "ball_y": ball_y,
+            "our_drawn": our_drawn,
+            "theirs": theirs,
+            "our_score": flat_score,
+            "their_score": flat_score,
+        }
+
+    def read(self, world):
+        if world.screen is None:
+            return None
+        return self.seeing.observe(self._pixel_logp(world.screen), self.knob)
 
     def acted(self, action: int) -> None:
         self.knob.press(action)

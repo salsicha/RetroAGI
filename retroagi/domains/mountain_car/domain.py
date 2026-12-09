@@ -29,6 +29,7 @@ class MountainCar:
     name = "mountain_car"
     modes = ("fast",)
     idle = COAST
+    wait_between_runs = False
     ends = ("apex", "done", "reached", "infeasible", "timeout", "died", "finished")
     longest = 90
     pace = 1.2

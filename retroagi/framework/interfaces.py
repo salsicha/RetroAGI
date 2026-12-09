@@ -35,6 +35,9 @@ from typing import Any, Optional, Protocol, Sequence, runtime_checkable
 import numpy as np
 
 
+Action = Any  # discrete int button or continuous float / np.ndarray torque vector
+
+
 @dataclass(frozen=True)
 class Step:
     """What one action led to: whether the episode is over, and how."""
@@ -54,7 +57,7 @@ class World(Protocol):
 
     def reset(self) -> None: ...
 
-    def step(self, action: int) -> Step: ...
+    def step(self, action: Action) -> Step: ...
 
     def close(self) -> None: ...
 
@@ -79,7 +82,7 @@ class StateSource(Protocol):
     def read(self, world) -> Optional[Any]:
         """The state now; None while there is nothing to act on yet."""
 
-    def acted(self, action: int) -> None:
+    def acted(self, action: Action) -> None:
         """The action just taken (an estimator follows the agent's own motion by it)."""
 
 
@@ -99,7 +102,7 @@ class Controller(Protocol):
 
     def start(self, choice, state) -> None: ...
 
-    def press(self, state) -> int: ...
+    def press(self, state) -> Action: ...
 
 
 class Chooser(Protocol):
@@ -167,7 +170,7 @@ class Domain(Protocol):
 
     name: str
     modes: tuple  # the ways to play (the chooser's weights differ)
-    idle: int  # the action that does nothing
+    idle: Action  # the action that does nothing (int button or zero vector)
     ends: tuple  # how a sampled choice can end: the controller's events, then "timeout", "died", "finished"
     longest: int  # the most frames a choice may last (a sampled one longer ends "timeout")
     pace: float  # progress a frame in good play: the time to the task's end is counted against it
