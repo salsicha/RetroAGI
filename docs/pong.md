@@ -286,12 +286,21 @@ the practice world and the fast controller use only the distilled rules):
   the screen alone (8,658 to 8,676 frames a game, zero points conceded).
 - **Zero-RAM, zero-vision-CNN deployment (`--source pixels`, 2026-12-09):**
   `PixelSource` (`retroagi/domains/pong/real.py`) runs the generic unsupervised
-  raw-RGB entity discoverer (`retroagi/framework/world_distill.discover_pixel_layout`)
-  and feeds extracted entity coordinates directly into `Seeing` (stepped by
+  raw-RGB entity discoverer (`retroagi/framework/world_distill.discover_pixel_layout`
+  with unsupervised color-preserving bar masking and wall-clip handling) and
+  feeds extracted entity coordinates directly into `Seeing` (stepped by
   `DistilledPongModel.step`), with **zero RAM reads and zero trained vision
-  CNN**. On real Atari Pong it recovers exact `(0, 0, 0, 0, 0, 0)` pixel error
-  on tracked frames and wins **4 of 4** real games (**21 to 13**, `+8.0` score
-  on every run) purely from raw RGB pixels.
+  CNN**. On real Atari Pong it shuts out the opponent **21 to 0** in **4 of 4**
+  plays (`8,658` to `8,676` frames a game, zero points conceded).
+- **Zero-search compiled fast skill (`--use controller=distilled`, 2026-12-09):**
+  `distill_pong_fast_skill()` compiles Pong's multi-frame rollout search planner
+  into a tiny pure-NumPy 48×48 `CompiledSkillPolicy` (`artifacts/pong/fast_skill.json`,
+  trained in `1.98s`, running in **`0.0093 ms/step`** with an exact `0.0 px`
+  closed-form wall-bounce arrival formula and zero rollout search). Deployed
+  zero-shot to real Atari Pong with `--use world=distilled --use controller=distilled`:
+  wins **21 to 0** in **4 of 4** memory plays, **4 of 4** vision plays, and
+  **4 of 4** raw-pixel plays (`--source pixels`, **`8,198` to `8,216` frames**,
+  zero hand-coded physics, zero rollout search, zero RAM, zero vision CNN).
 
 ## Next
 

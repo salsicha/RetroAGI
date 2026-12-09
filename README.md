@@ -10,12 +10,13 @@ both discrete and continuous vector action spaces, and composes
 interchangeable models, world distillers, and adaptive controllers through
 declared interfaces ([the framework](docs/framework.md)). Any environment plugs
 in as a domain module (`--domain NAME`, with swappable components via
-`--use PART=NAME`). It is currently proven end-to-end across **four
+`--use PART=NAME`). It is currently proven end-to-end across **five
 structurally different domains**: **Super Mario Bros** (`smb`,
 [docs/generalization.md](docs/generalization.md)), **Atari 2600 Pong** (`pong`,
 [docs/pong.md](docs/pong.md)), **Gymnasium MountainCar-v0** (`mountain_car`,
-[docs/mountain_car.md](docs/mountain_car.md)), and continuous-torque
-**Gymnasium Pendulum-v1** (`pendulum`, [docs/pendulum.md](docs/pendulum.md)).
+[docs/mountain_car.md](docs/mountain_car.md)), **Gymnasium Pendulum-v1**
+(`pendulum`, [docs/pendulum.md](docs/pendulum.md)), and **MuJoCo Reacher-v5**
+2-DOF robot arm (`reacher`, [docs/reacher.md](docs/reacher.md)).
 
 **What the project must be** is in
 [docs/requirements.md](docs/requirements.md), in the project owner's words.
@@ -183,16 +184,17 @@ flowchart TD
 ## Domains and results (2026-12-09)
 
 The exact same framework (`retroagi/framework/`, zero domain imports) is proven
-end-to-end across **four structurally different domains** (enforced
+end-to-end across **five structurally different domains** (enforced
 architecture boundaries in
 [scripts/tests/test_architecture.py](scripts/tests/test_architecture.py)):
 
 | Domain | Type | Stage 1: Distilled Block World | Compiled speed | Stage 2: Policy & zero-shot real transfer |
 |---|---|---|---|---|
-| **Super Mario Bros** ([docs/generalization.md](docs/generalization.md)) | 2D scrolling platformer (14+ entity types, partial observability) | Distilled from building levels `2-1`, `3-1`, `5-1` only (never `1-1`, `4-1`, `6-1`, `7-1`, `8-1`): body kinematics (`0.71 px` 16-frame error, `100%` within 4 px), 14 entity dynamics, 17 reusable local motifs + synthetic vision-noise DR (`--use sim=noisy`) | **131,935 fps** (`2,199×`) | Policy trained purely inside distilled Block SMB (`--use world=distilled --use dynamics=learned --use motion=learned`) finishes real NES **World 1-1: 8/8 (100%)** zero-shot from memory. Full domain-randomized ensemble finishes **2,041/2,400 (85.0%)** fresh practice plays, **31/64 (48.4%)** real memory (all 8 levels passed), and **22/64 (34.4%)** from raw screen vision (**1-1: 8/8**, **5-1: 4/8**, first-ever **8-1** vision pass). |
-| **Atari 2600 Pong** ([docs/pong.md](docs/pong.md)) | Arcade game with hidden actuator lag & periodic opponent AI | Distilled in ~13s: walls, paddle zones, **21/21** bounce-angle offsets exact, hidden period-8 opponent rest cadence (`99.94%` exact ball, `100%` paddles & score); plus zero-RAM unsupervised raw-RGB entity discovery (`framework/world_distill.py`) | **310k–702k fps** (`5,100×–11,700×`) | Policy trained purely inside distilled Block Pong (`--use world=distilled`, ~3 min) passes **100/100** exam points & scenes, shuts out real Atari Pong **21–0 in 4/4 memory and 4/4 vision**, and wins **4/4 (`21–13`)** from raw RGB pixels alone (`--source pixels`, **zero RAM & zero vision CNN**). |
-| **Gymnasium MountainCar-v0** ([docs/mountain_car.md](docs/mountain_car.md)) | Continuous nonlinear physics ODE (discrete thrust) | Distilled in 1.1s from 3,432 exploratory steps: discovers nonlinear `cos(3x)` ODE (`force=0.001000`, `grav=-0.002500`, `freq=3.0000`) to **`1.5 × 10^-8` error** over 50 open-loop steps + 2×2 RLS passive online adaptation | **1,191,018 fps** (`19,850×`) | Trained in ~1 min using the distilled ODE's Hamiltonian energy (`100/100` exam levels & scenes): solves real Gymnasium `MountainCar-v0` zero-shot **50/50 (100%) standard** (120.1 steps), **50/50 (100%) noisy sensors** (131.8 steps), and **50/50 (100%) under +25% gravity / -10% motor force** (139.1 steps). |
+| **Super Mario Bros** ([docs/generalization.md](docs/generalization.md)) | 2D scrolling platformer (14+ entity types, partial observability) | Distilled from building levels `2-1`, `3-1`, `5-1` only (never `1-1`, `4-1`, `6-1`, `7-1`, `8-1`): body kinematics (`0.71 px` 16-frame error, `100%` within 4 px), 14 entity dynamics, 17 reusable local motifs + synthetic vision-noise DR (`--use sim=noisy`) | **131,935 fps** (`2,199×`) | Policy trained purely inside distilled Block SMB (`--use world=distilled --use dynamics=learned --use motion=learned`) finishes real NES **World 1-1: 8/8 (100%)** zero-shot from memory. Full domain-randomized ensemble finishes **2,041/2,400 (85.0%)** fresh practice plays, **31/64 (48.4%)** real memory (all 8 levels passed), and **22/64 (34.4%)** from raw screen vision (**1-1: 8/8**, **5-1: 4/8**, first-ever **8-1** vision pass). DAgger pure-NumPy jump skill (`--use controller=distilled`) runs at `0.0093 ms/step` (`94.8%` acc). |
+| **Atari 2600 Pong** ([docs/pong.md](docs/pong.md)) | Arcade game with hidden actuator lag & periodic opponent AI | Distilled in ~13s: walls, paddle zones, **21/21** bounce-angle offsets exact, hidden period-8 opponent rest cadence (`99.94%` exact ball, `100%` paddles & score); plus zero-RAM unsupervised raw-RGB entity discovery (`framework/world_distill.py`) | **310k–702k fps** (`5,100×–11,700×`) | Policy trained purely inside distilled Block Pong (`--use world=distilled`) shuts out real Atari Pong **21–0 in 4/4 memory, 4/4 vision, and 4/4 raw RGB pixels** (`--source pixels`, **zero RAM & zero vision CNN**). Adding the pure-NumPy compiled fast skill (`--use controller=distilled`, **`0.0093 ms/step`**, **zero rollout search**) still shuts out real Atari Pong **21–0 in 4/4 memory, 4/4 vision, and 4/4 raw pixels** (`8,198–8,216` frames). |
+| **Gymnasium MountainCar-v0** ([docs/mountain_car.md](docs/mountain_car.md)) | Continuous nonlinear physics ODE (discrete thrust) | Distilled in 1.1s via shared SINDy (`framework/world_distill.py`): discovers `cos(3x)` ODE (`force=0.001000`, `grav=-0.002500`, `freq=3.0000`) to **`1.5 × 10^-8` error** over 50 open-loop steps + 2×2 RLS passive online adaptation | **1,191,018 fps** (`19,850×`) | Trained in ~1 min (`100/100` exam): solves real `MountainCar-v0` zero-shot **150/150 (100%)** (50/50 standard, 50/50 noisy, 50/50 under `+25%` gravity / `-10%` motor force) and **20/20 (100%)** with `--use controller=distilled`. |
 | **Gymnasium Pendulum-v1** ([docs/pendulum.md](docs/pendulum.md)) | Continuous-torque nonlinear ODE (`u ∈ [-2, +2]`) | Distilled in 0.06s via generic SINDy (`framework/world_distill.py`): discovers `dy0 = +0.15*u0 +0.75*sin(1*x0)` to **`1.49 × 10^-7`** 1-step / **`2.44 × 10^-7`** 30-step error + 2×2 RLS passive online adaptation | **1,267,781 fps** (`63,389×`) | End-to-end via unified `framework/pipeline.py` (~61s, `100/100` exam): solves real `Pendulum-v1` zero-shot **150/150 (100%)** with the analytic controller (50/50 standard, 50/50 noisy, 50/50 `+30%` gravity / `+18%` mass) and **149/150 (99.3%)** with a pure-NumPy **Distilled Fast Skill** (`--use controller=distilled`, **`0.0084 ms/step`**, zero PyTorch). |
+| **MuJoCo Reacher-v5** ([docs/reacher.md](docs/reacher.md)) | 2-DOF articulated robot arm (`u ∈ [-1, +1]^2`) | Distilled in 0.20s from 24 random MuJoCo episodes: discovers exact link lengths (`l1=0.10000`, `l2=0.11000`) and coupled 2-DOF manipulator dynamics (`0.1 mm` 1-step / `5.7 mm` 10-step tip error) + per-joint 2×2 RLS passive online adaptation | **175,589 fps** (`3,512×`) | End-to-end via unified `framework/pipeline.py` (`100/100` scenes): solves real MuJoCo `Reacher-v5` zero-shot **150/150 (100%)** analytic (`4.7–5.0 mm`, including `+50%` mass / `+40%` damping) and **146/150 (97.3%)** with a compiled pure-NumPy 2-DOF fast skill (`--use controller=distilled`, **`0.0100 ms/step`**, zero PyTorch). |
 
 ## Roadmap status
 
@@ -215,9 +217,11 @@ for a full walkthrough from a clean checkout.
 
 ```bash
 # Unified end-to-end pipeline (Stage 1 distill -> Stage 2 sample/train/exam -> zero-shot real play)
+python -m retroagi.framework.pipeline --domain reacher --use sim=noisy --name reach_1 --distill --rounds 1 --levels 300 --scenes 300 --steps 4000 --real-level Standard --real-runs 4 --real-frames 60
 python -m retroagi.framework.pipeline --domain pendulum --use sim=noisy --name pend_1 --distill --rounds 1 --levels 300 --scenes 300 --steps 4000 --real-level Standard --real-runs 4 --real-frames 210
 
-# Stage 1 standalone: distill a fast block world from bounded interaction
+# Stage 1 standalone: distill a fast block world (+ compiled fast skill) from bounded interaction
+python -m retroagi.domains.reacher.distill --output artifacts/reacher/distilled_world.json
 python -m retroagi.domains.pendulum.distill --output artifacts/pendulum/distilled_world.json
 python -m retroagi.domains.mountain_car.distill --output artifacts/mountain_car/distilled_world.json
 python -m retroagi.domains.pong.distill --output artifacts/pong/distilled_world.json
@@ -226,15 +230,16 @@ python -m retroagi.domains.smb.distill --output artifacts/smb/distilled_world.js
 # Identify entity dynamics priors from practice worlds (--use dynamics=learned)
 python -m retroagi.framework.observed_dynamics --domain smb --output artifacts/block_smb/learned_dynamics.json
 
-# Stage 2 standalone: sample, exam, and zero-shot play (including zero-RAM/zero-CNN Pong pixels & compiled fast skills)
+# Stage 2 standalone: sample, exam, and zero-shot play (zero-RAM/zero-CNN/zero-search Pong & MuJoCo Reacher)
 python -m retroagi.framework.sampling --domain mountain_car --use sim=noisy --levels 400 --scenes 400 --then 0 --output data/datasets/block_mountain_car/outcomes_mc
 python -m retroagi.framework.practice --domain smb --levels 100 --first-seed 100000 --model data/outcome/outcome_sided_20261117.pt
-python -m retroagi.framework.play --domain pong --use world=distilled --level Start --source pixels --model data/outcome/outcome_pong1.pt
+python -m retroagi.framework.play --domain pong --use world=distilled --use controller=distilled --level Start --source pixels --model data/outcome/outcome_pong1.pt
+python -m retroagi.framework.play --domain reacher --use controller=distilled --level Standard --source memory --runs 4 --frames 60 --model artifacts/block_reacher/outcome_reach_1_1/outcome.pt
 python -m retroagi.framework.play --domain pendulum --use controller=distilled --level Standard --source memory --runs 4 --frames 210 --model artifacts/block_pendulum/outcome_pend_1_1/outcome.pt
 python -m retroagi.framework.play --domain smb --level Level1-1 --source vision --model data/outcome/outcome_sided_20261117.pt
 python -m retroagi.framework.bench --domain smb --bench data/full_smb_obstacles/Level1-1 --source vision --model data/outcome/outcome_sided_20261117.pt
 
-# Run the full test suite (all 4 domains, architecture guards, docs)
+# Run the full test suite (all 5 domains, architecture guards, docs)
 python -m pytest scripts/tests
 ```
 
@@ -258,8 +263,9 @@ retroagi/
   domains/                       # concrete domain plugins behind framework/interfaces.py
     smb/                         # Super Mario Bros (NES emulator, perception, Block SMB & distilled world)
     pong/                        # Atari 2600 Pong (emulator, vision/pixels/tracker, Block Pong & distilled world)
-    mountain_car/                # Gymnasium MountainCar-v0 (ODE distiller, block world, 2x2 RLS online ID)
+    mountain_car/                # Gymnasium MountainCar-v0 (shared SINDy ODE, block world, RLS ID, fast skill)
     pendulum/                    # Gymnasium Pendulum-v1 (continuous torque, SINDy ODE, RLS ID, compiled fast skill)
+    reacher/                     # MuJoCo Reacher-v5 (2-DOF robot arm, 2D continuous torques, per-joint RLS, fast skill)
   legacy/                        # retired code, kept isolated; nothing above imports it
 scripts/
   tests/                         # unit tests, architecture boundary guards, and doc verification
@@ -270,9 +276,10 @@ docs/
   framework.md                   # interfaces, parts, and composition guide
   roadmap.md                     # two-stage distillation thesis & phase history
   generalization.md              # Super Mario Bros measurements & sim-to-real logs
-  pong.md                        # Atari Pong, Stage 1 world distillation & zero-RAM pixel play
+  pong.md                        # Atari Pong, Stage 1 world distillation, zero-RAM pixels & zero-search fast skill
   mountain_car.md                # Gymnasium MountainCar-v0 Phase 5 results
   pendulum.md                    # Gymnasium Pendulum-v1 continuous-torque & compiled fast-skill results
+  reacher.md                     # MuJoCo Reacher-v5 2-DOF robot arm results
 ```
 
 ## Supported platforms
@@ -282,4 +289,4 @@ Apple Metal when present (CPU-only execution is fully supported). See the
 [compatibility matrix](docs/compatibility.md) before creating an environment.
 Emulator domains require ROMs imported into `stable-retro`
 ([docs/full-smb-content.md](docs/full-smb-content.md)); `mountain_car` and
-`pendulum` run out of the box with `gymnasium`.
+`pendulum` run out of the box with `gymnasium`, and `reacher` uses `mujoco`.
