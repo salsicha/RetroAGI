@@ -1,0 +1,99 @@
+"""Real MuJoCo ``HalfCheetah-v5`` wrapper with ``Standard`` and ``Perturbed``
+(+25% body mass, +35% joint damping) levels plus clean & noisy sensor sources."""
+
+import random
+
+import numpy as np
+
+from retroagi.framework.interfaces import Step
+
+from .distilled_world import ACT_DIM, MAX_STEPS, CheetahState, DistilledCheetahModel
+
+
+class RealCheetahWorld:
+    settled = True
+    _next_seed = 0
+
+    def __init__(self, level: str = "Standard", start_state=None):
+        import gymnasium as gym
+
+        self.level = level
+        self.env = gym.make("HalfCheetah-v5")
+        if level == "Perturbed":
+            self.env.unwrapped.model.body_mass[1:] *= 1.25
+            self.env.unwrapped.model.body_inertia[1:] *= 1.25
+            self.env.unwrapped.model.dof_damping[3:9] *= 1.35
+        self.obs = None
+        self.steps = 0
+        self.x_pos = 0.0
+        self.best_x = 0.0
+        self.total_reward = 0.0
+        self.finished = False
+        self._seed = RealCheetahWorld._next_seed
+        RealCheetahWorld._next_seed += 1
+
+    def reset(self) -> None:
+        self._seed += 1
+        obs, _ = self.env.reset(seed=self._seed * 47 + 9)
+        self.obs = np.asarray(obs, dtype=np.float64)
+        self.steps = 0
+        self.x_pos = float(self.env.unwrapped.data.qpos[0])
+        self.best_x = self.x_pos
+        self.total_reward = 0.0
+        self.finished = False
+
+    def step(self, action) -> Step:
+        u = np.asarray(action, dtype=np.float32).reshape(ACT_DIM)
+        obs, reward, terminated, truncated, _ = self.env.step(u)
+        self.obs = np.asarray(obs, dtype=np.float64)
+        self.steps += 1
+        self.x_pos = float(self.env.unwrapped.data.qpos[0])
+        self.best_x = max(self.best_x, self.x_pos)
+        self.total_reward += float(reward)
+        if terminated or truncated or self.steps >= MAX_STEPS:
+            self.finished = self.total_reward > 100.0
+            return Step(over=True, died=not self.finished, finished=self.finished)
+        return Step()
+
+    @property
+    def progress(self) -> float:
+        return self.x_pos * 20.0 + self.steps * 0.2
+
+    @property
+    def furthest(self) -> float:
+        return self.best_x * 20.0 + self.steps * 0.2
+
+    @property
+    def score(self) -> float:
+        return self.total_reward
+
+    def close(self) -> None:
+        self.env.close()
+
+
+class SensorSource:
+    def __init__(self, model: DistilledCheetahModel, noisy: bool = False):
+        self.model = model
+        self.noisy = noisy
+        self.rng = random.Random(0)
+
+    def reset(self) -> None:
+        self.rng = random.Random(71717)
+
+    def read(self, world: RealCheetahWorld) -> CheetahState:
+        obs = world.obs.copy()
+        if self.noisy:
+            for k in range(8):
+                obs[k] += self.rng.gauss(0.0, 0.01)
+            for k in range(8, 17):
+                obs[k] += self.rng.gauss(0.0, 0.08)
+        return CheetahState(
+            obs=obs,
+            x_pos=world.x_pos,
+            step_count=world.steps,
+            u_max=self.model.u_max,
+            dt=self.model.dt,
+        )
+
+    def acted(self, action) -> None:
+        pass

@@ -85,6 +85,16 @@ artifacts/block_smb/full_curve_*
 /artifacts/freeway/*
 !/artifacts/freeway/distilled_world.json
 !/artifacts/freeway/fast_skill.json
+/artifacts/block_half_cheetah/*
+/artifacts/half_cheetah/*
+!/artifacts/half_cheetah/distilled_world.json
+!/artifacts/half_cheetah/sprint_skill.json
+!/artifacts/half_cheetah/fast_skill.json
+/artifacts/block_space_invaders/*
+/artifacts/space_invaders/*
+!/artifacts/space_invaders/distilled_world.json
+!/artifacts/space_invaders/fast_skill.json
+/artifacts/reel/
 /artifacts/scorecard.json
 /artifacts/full_smb/*
 !/artifacts/full_smb/documented_benchmark_seed0/
