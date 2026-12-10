@@ -1,0 +1,33 @@
+{
+  "agent_rgb": [
+    228.0,
+    228.0,
+    84.0
+  ],
+  "agent_speed_x": 1.3333333333333286,
+  "agent_y_band": [
+    141,
+    161
+  ],
+  "bullet_vy": 8.0,
+  "corridor_rgb": [
+    36.0,
+    60.0,
+    180.0
+  ],
+  "fuel_rgb": [
+    214.0,
+    92.0,
+    92.0
+  ],
+  "play_y_max": 163,
+  "play_y_min": 10,
+  "reward_value": 60.0,
+  "screen_w": 160,
+  "scroll_vy": 5.0,
+  "wall_rgb": [
+    108.0,
+    156.0,
+    60.0
+  ]
+}
