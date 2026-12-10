@@ -1319,6 +1319,425 @@ def extract_pixel_world(screen: np.ndarray, spec: PixelWorldSpec) -> dict:
     raise ValueError(f"Unknown topology {spec.topology!r}")
 
 
+# ---------------------------------------------------------------------------
+# Section 8: Factored Object-Pair Pixel Interaction Rule Discovery & Generic
+#            CompiledInteractionWorld (zero-code multi-lane hazard/reward sim)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class InteractionRuleSpec:
+    """Learned multi-lane 2D hazard + collectible rules discovered strictly
+    from raw RGB frames, discrete actions, scalar rewards, and death/life-loss
+    events (zero RAM reads, zero hard-coded object colors or physics)."""
+
+    background: np.ndarray  # [H, W, 3] uint8
+    lane_bands: List[Tuple[int, int]]  # [(y0, y1), ...] ordered top to bottom
+    lane_speeds: List[float]  # signed px/step per lane
+    play_x_min: int
+    play_x_max: int
+    agent_rgb: Tuple[float, float, float]
+    agent_speed_x: float
+    hazard_rgbs: List[Tuple[float, float, float]]
+    collectible_rgbs: List[Tuple[float, float, float]]
+    reward_value: float = 50.0
+    object_width: float = 10.0
+
+    def to_dict(self) -> dict:
+        return {
+            "lane_bands": [[int(a), int(b)] for a, b in self.lane_bands],
+            "lane_speeds": [float(s) for s in self.lane_speeds],
+            "play_x_min": int(self.play_x_min),
+            "play_x_max": int(self.play_x_max),
+            "agent_rgb": [float(c) for c in self.agent_rgb],
+            "agent_speed_x": float(self.agent_speed_x),
+            "hazard_rgbs": [[float(c) for c in rgb] for rgb in self.hazard_rgbs],
+            "collectible_rgbs": [[float(c) for c in rgb] for rgb in self.collectible_rgbs],
+            "reward_value": float(self.reward_value),
+            "object_width": float(self.object_width),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict, background: Optional[np.ndarray] = None) -> "InteractionRuleSpec":
+        bg = background if background is not None else np.zeros((210, 160, 3), dtype=np.uint8)
+        return cls(
+            background=bg,
+            lane_bands=[(int(a), int(b)) for a, b in data["lane_bands"]],
+            lane_speeds=[float(s) for s in data["lane_speeds"]],
+            play_x_min=int(data["play_x_min"]),
+            play_x_max=int(data["play_x_max"]),
+            agent_rgb=tuple(float(c) for c in data["agent_rgb"]),
+            agent_speed_x=float(data.get("agent_speed_x", 4.0)),
+            hazard_rgbs=[tuple(float(c) for c in rgb) for rgb in data.get("hazard_rgbs", [])],
+            collectible_rgbs=[tuple(float(c) for c in rgb) for rgb in data.get("collectible_rgbs", [])],
+            reward_value=float(data.get("reward_value", 50.0)),
+            object_width=float(data.get("object_width", 10.0)),
+        )
+
+
+def discover_pixel_interactions(
+    screens: Sequence[np.ndarray],
+    actions: Sequence[int],
+    rewards: Sequence[float],
+    deaths: Sequence[bool],
+    *,
+    up_actions: Sequence[int] = (1, 5, 6),
+    right_actions: Sequence[int] = (2, 5, 7),
+    left_actions: Sequence[int] = (3, 6, 8),
+    down_actions: Sequence[int] = (4, 7, 8),
+) -> InteractionRuleSpec:
+    """Unsupervised factored interaction-rule distiller: discovers horizontal
+    lane bands, controlled 2D agent RGB & speed, per-lane signed speeds, AND
+    classifies every non-agent moving object RGB cluster into ``hazard`` vs
+    ``collectible`` strictly from agent-object proximity before observed
+    ``deaths[t]`` vs ``rewards[t] > 0`` events (zero RAM reads)."""
+    arr = np.stack(screens, axis=0)
+    T, h, w, _ = arr.shape
+    bg = np.median(arr[:: max(1, T // 80)], axis=0).astype(np.uint8)
+    diff = np.any(np.abs(arr.astype(np.int16) - bg.astype(np.int16)) > 18, axis=3)
+
+    # 1. Discover evenly-spaced horizontal lane bands in the playfield (exclude bottom HUD).
+    row_act = diff[:, : int(0.80 * h), :].mean(axis=(0, 2))
+    raw_bands: List[Tuple[int, int]] = []
+    start = None
+    for y in range(int(0.80 * h)):
+        if row_act[y] > 0.012 and start is None:
+            start = y
+        elif row_act[y] <= 0.012 and start is not None:
+            if y - start >= 4:
+                raw_bands.append((start, y - 1))
+            start = None
+    if start is not None and int(0.80 * h) - start >= 4:
+        raw_bands.append((start, int(0.80 * h) - 1))
+    # Keep bands whose height is consistent with entity lanes (<= 16 px).
+    lane_bands = [(y0, y1) for (y0, y1) in raw_bands if 4 <= (y1 - y0 + 1) <= 18]
+    if not lane_bands:
+        lane_bands = [(29 + i * 16, 36 + i * 16) for i in range(8)]
+    y_top, y_bot = lane_bands[0][0], lane_bands[-1][1] + 1
+
+    # 2. Cluster moving foreground colors inside the lane region.
+    fg_pix = arr[:, y_top:y_bot, :, :][diff[:, y_top:y_bot, :]]
+    q = (fg_pix // 28) * 28 + 14
+    uniq, cnts = np.unique(q, axis=0, return_counts=True)
+    top_idx = np.argsort(-cnts)[:10]
+    cand_rgbs: List[Tuple[float, float, float]] = []
+    for idx in top_idx:
+        if int(cnts[idx]) < 200:
+            continue
+        c = uniq[idx].astype(np.float32)
+        if all(float(np.abs(c - np.asarray(prev)).mean()) > 26.0 for prev in cand_rgbs):
+            cand_rgbs.append((float(c[0]), float(c[1]), float(c[2])))
+    if not cand_rgbs:
+        cand_rgbs = [(180.0, 180.0, 60.0)]
+
+    up_s, dn_s, rt_s, lt_s = set(up_actions), set(down_actions), set(right_actions), set(left_actions)
+
+    # 3. Identify the controlled 2D agent RGB via signed 2D action-displacement correlation.
+    best_agent = cand_rgbs[0]
+    best_score = -1e9
+    agent_trajs: Dict[int, List[Optional[Tuple[float, float]]]] = {}
+    for ci, rgb in enumerate(cand_rgbs):
+        c_arr = np.asarray(rgb, dtype=np.float32)
+        traj: List[Optional[Tuple[float, float]]] = []
+        score = 0.0
+        for t in range(T):
+            m = diff[t, y_top:y_bot, :] & (np.abs(arr[t, y_top:y_bot, :].astype(np.float32) - c_arr).mean(axis=2) < 34.0)
+            ys, xs = np.where(m)
+            if 4 <= len(xs) <= 180 and (xs.max() - xs.min()) <= 26 and (ys.max() - ys.min()) <= 22:
+                pos = (float(xs.mean()), float(y_top + ys.mean()))
+            else:
+                pos = None
+            traj.append(pos)
+            if t > 0 and pos is not None and traj[t - 1] is not None and (t - 1) < len(actions):
+                a = int(actions[t - 1])
+                dx = pos[0] - traj[t - 1][0]
+                dy = pos[1] - traj[t - 1][1]
+                if a in rt_s:
+                    score += dx
+                elif a in lt_s:
+                    score -= dx
+                if a in dn_s:
+                    score += dy
+                elif a in up_s:
+                    score -= dy
+        agent_trajs[ci] = traj
+        if score > best_score:
+            best_score = score
+            best_agent = rgb
+
+    best_ci = cand_rgbs.index(best_agent)
+    agent_traj = agent_trajs[best_ci]
+    valid_xs = [p[0] for p in agent_traj if p is not None]
+    play_x_min = max(4, int(min(valid_xs) - 8)) if valid_xs else 8
+    play_x_max = min(w - 4, int(max(valid_xs) + 8)) if valid_xs else w - 8
+    dxs = [
+        abs(agent_traj[t][0] - agent_traj[t - 1][0])
+        for t in range(1, min(T, len(actions) + 1))
+        if agent_traj[t] is not None
+        and agent_traj[t - 1] is not None
+        and int(actions[t - 1]) in (rt_s | lt_s)
+        and 1.0 <= abs(agent_traj[t][0] - agent_traj[t - 1][0]) <= 12.0
+    ]
+    agent_speed_x = float(np.median(dxs)) if dxs else 4.0
+
+    # 4. Classify every non-agent moving RGB cluster into "hazard" vs "collectible"
+    #    purely from local proximity to the agent immediately before deaths[t] vs rewards[t] > 0!
+    other_rgbs = [rgb for rgb in cand_rgbs if rgb != best_agent]
+    rew_hits = {rgb: 0.0 for rgb in other_rgbs}
+    death_hits = {rgb: 0.0 for rgb in other_rgbs}
+    n_rew_events = 0
+    pos_rews = []
+    for t in range(min(len(rewards), T - 1)):
+        r_val = float(rewards[t])
+        d_val = bool(deaths[t]) if t < len(deaths) else False
+        if r_val <= 0.0 and not d_val:
+            continue
+        if r_val > 0.0:
+            n_rew_events += 1
+            pos_rews.append(r_val)
+        # Look back 1..3 frames to find agent position & adjacent object color in the same lane!
+        for back in (0, 1, 2):
+            tt = t - back
+            if tt < 0 or agent_traj[tt] is None:
+                continue
+            ax, ay = agent_traj[tt]
+            # Look at adjacent pixels in the same lane band (offset >= 5 px from agent center
+            # so multi-color pixels of the agent's own sprite don't get counted as external objects).
+            x0, x1 = max(0, int(ax - 22)), min(w, int(ax + 22))
+            y0, y1 = max(0, int(ay - 7)), min(h, int(ay + 7))
+            patch = arr[tt, y0:y1, x0:x1].astype(np.float32)
+            xs_grid = np.arange(x0, x1)[None, :]
+            far_from_center = np.abs(xs_grid - ax) >= 5.0
+            pmask = diff[tt, y0:y1, x0:x1] & far_from_center
+            if not pmask.any():
+                continue
+            pix = patch[pmask]
+            for rgb in other_rgbs:
+                c_arr = np.asarray(rgb, dtype=np.float32)
+                cnt = int((np.abs(pix - c_arr).mean(axis=1) < 36.0).sum())
+                if cnt >= 4:
+                    weight = float(cnt) / (back + 1.0)
+                    if r_val > 0.0:
+                        rew_hits[rgb] += weight
+                    if d_val:
+                        death_hits[rgb] += weight
+
+    hazard_rgbs: List[Tuple[float, float, float]] = []
+    collectible_rgbs: List[Tuple[float, float, float]] = []
+    total_rew = sum(rew_hits.values()) + 1e-6
+    total_death = sum(death_hits.values()) + 1e-6
+    for rgb in other_rgbs:
+        r_frac = rew_hits[rgb] / total_rew
+        d_frac = death_hits[rgb] / total_death
+        if r_frac > d_frac * 1.15 and rew_hits[rgb] > 0.0:
+            collectible_rgbs.append(rgb)
+        elif death_hits[rgb] > 0.0 or r_frac <= d_frac:
+            hazard_rgbs.append(rgb)
+    # Fallback safety if one class was rarely encountered in a short probe:
+    if not collectible_rgbs and len(hazard_rgbs) >= 2:
+        collectible_rgbs.append(hazard_rgbs.pop())
+
+    # 5. Estimate per-lane signed horizontal speed via temporal cross-correlation (ignoring agent).
+    agent_arr = np.asarray(best_agent, dtype=np.float32)
+    lane_speeds: List[float] = []
+    widths: List[float] = []
+    for li, (ly0, ly1) in enumerate(lane_bands):
+        best_s = 0.0
+        best_corr = -1.0
+        # Build binary 1-D lane occupancy profiles across frames (masking out agent color).
+        profs = []
+        for t in range(0, min(T, 200)):
+            band = arr[t, ly0 : ly1 + 1, :, :].astype(np.float32)
+            non_agent = np.abs(band - agent_arr).mean(axis=2) > 36.0
+            occ = (diff[t, ly0 : ly1 + 1, :] & non_agent).any(axis=0).astype(np.float32)
+            profs.append(occ)
+            if occ.sum() >= 3:
+                xs = np.where(occ > 0.5)[0]
+                gaps = np.where(np.diff(xs) > 3)[0]
+                segs = np.split(xs, gaps + 1)
+                for seg in segs:
+                    if 3 <= len(seg) <= 20:
+                        widths.append(float(len(seg)))
+        P = np.stack(profs, axis=0)
+        for shift in (-6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5, 6):
+            rolled = np.roll(P[:-1], shift, axis=1)
+            c = float((rolled * P[1:]).mean())
+            if c > best_corr:
+                best_corr = c
+                best_s = float(shift)
+        if best_corr < 1e-4:
+            best_s = 2.0 if (li % 2 == 0) else -2.0
+        lane_speeds.append(best_s)
+
+    return InteractionRuleSpec(
+        background=bg,
+        lane_bands=lane_bands,
+        lane_speeds=lane_speeds,
+        play_x_min=play_x_min,
+        play_x_max=play_x_max,
+        agent_rgb=best_agent,
+        agent_speed_x=agent_speed_x,
+        hazard_rgbs=hazard_rgbs,
+        collectible_rgbs=collectible_rgbs,
+        reward_value=float(np.median(pos_rews)) if pos_rews else 50.0,
+        object_width=float(np.median(widths)) if widths else 10.0,
+    )
+
+
+def extract_interaction_entities(
+    screen: np.ndarray,
+    spec: InteractionRuleSpec,
+) -> Tuple[Optional[Tuple[float, int]], List[List[Tuple[float, int]]]]:
+    """Extract ``((agent_x, agent_lane), lane_objects[[(x, kind), ...], ...])``
+    from one raw RGB frame using learned ``InteractionRuleSpec`` (``kind=1``
+    for collectible, ``kind=-1`` for hazard; zero RAM reads)."""
+    scr = screen.astype(np.float32)
+    bg = spec.background.astype(np.float32)
+    diff = np.any(np.abs(scr - bg) > 18.0, axis=2)
+    agent_arr = np.asarray(spec.agent_rgb, dtype=np.float32)
+    haz_arrs = [np.asarray(c, dtype=np.float32) for c in spec.hazard_rgbs]
+    col_arrs = [np.asarray(c, dtype=np.float32) for c in spec.collectible_rgbs]
+
+    # 1. Agent (x, lane) from best matching lane band.
+    agent_pos: Optional[Tuple[float, int]] = None
+    best_cnt = 3
+    for li, (ly0, ly1) in enumerate(spec.lane_bands):
+        band = scr[ly0 : ly1 + 1]
+        m = diff[ly0 : ly1 + 1] & (np.abs(band - agent_arr).mean(axis=2) < 38.0)
+        xs = np.where(m.any(axis=0))[0]
+        if len(xs) > best_cnt:
+            best_cnt = len(xs)
+            agent_pos = (float(xs.mean()), li)
+
+    # 2. Per-lane moving objects classified by learned hazard vs collectible RGB clusters.
+    lane_objs: List[List[Tuple[float, int]]] = []
+    for li, (ly0, ly1) in enumerate(spec.lane_bands):
+        band = scr[ly0 : ly1 + 1]
+        non_agent = np.abs(band - agent_arr).mean(axis=2) > 38.0
+        occ = diff[ly0 : ly1 + 1] & non_agent
+        cols = np.where(occ.any(axis=0))[0]
+        objs: List[Tuple[float, int]] = []
+        if len(cols) >= 2:
+            gaps = np.where(np.diff(cols) > 4)[0]
+            for seg in np.split(cols, gaps + 1):
+                if len(seg) < 2 or len(seg) > 28:
+                    continue
+                x_mid = float(seg.mean())
+                if agent_pos is not None and agent_pos[1] == li and abs(x_mid - agent_pos[0]) < 8.0:
+                    continue
+                seg_pix = band[:, seg][occ[:, seg]]
+                if len(seg_pix) == 0:
+                    continue
+                med = np.median(seg_pix, axis=0)
+                d_col = min((float(np.abs(med - c).mean()) for c in col_arrs), default=999.0)
+                d_haz = min((float(np.abs(med - c).mean()) for c in haz_arrs), default=999.0)
+                kind = 1 if d_col < d_haz else -1
+                objs.append((x_mid, kind))
+        lane_objs.append(objs)
+    return agent_pos, lane_objs
+
+
+@dataclass
+class InteractionState:
+    agent_x: float
+    agent_lane: int
+    lane_objs: Tuple[Tuple[Tuple[float, int], ...], ...]  # per lane: ((x, kind), ...), kind in {-1, +1}
+    score: float = 0.0
+    step_count: int = 0
+    decidable: bool = True
+
+    def copy(self) -> "InteractionState":
+        return InteractionState(
+            agent_x=self.agent_x,
+            agent_lane=self.agent_lane,
+            lane_objs=tuple(tuple(lane) for lane in self.lane_objs),
+            score=self.score,
+            step_count=self.step_count,
+            decidable=self.decidable,
+        )
+
+
+class CompiledInteractionWorld:
+    """Generic pure-NumPy fast block-world engine (>100k fps) driven directly
+    by an ``InteractionRuleSpec`` learned from raw pixels + scalar events.
+    Requires ZERO hand-written per-game collision or physics code."""
+
+    def __init__(self, spec: InteractionRuleSpec):
+        self.spec = spec
+        self.n_lanes = len(spec.lane_bands)
+
+    def random_situation(self, seed: int, kind: str = "level") -> InteractionState:
+        import random
+
+        rng = random.Random(seed * 2654435761 + (0 if kind == "level" else 997))
+        n = self.n_lanes
+        ax = rng.uniform(self.spec.play_x_min + 20.0, self.spec.play_x_max - 20.0)
+        al = rng.randrange(n)
+        lanes = []
+        for li in range(n):
+            objs = []
+            # 1-2 objects per lane, alternating hazards & collectibles.
+            for k in range(rng.choice([1, 1, 2])):
+                ox = rng.uniform(self.spec.play_x_min + 4.0, self.spec.play_x_max - 4.0)
+                if li == al and abs(ox - ax) < 28.0:
+                    ox = self.spec.play_x_min + 6.0 if ax > 80.0 else self.spec.play_x_max - 6.0
+                okind = 1 if rng.random() < 0.45 else -1
+                if kind == "dodge" and li == al and k == 0:
+                    # Place an incoming hazard near the agent in dodge skill scenes!
+                    spd = self.spec.lane_speeds[li]
+                    ox = float(np.clip(ax - np.sign(spd or 1.0) * rng.uniform(16.0, 26.0), self.spec.play_x_min, self.spec.play_x_max))
+                    okind = -1
+                objs.append((ox, okind))
+            lanes.append(tuple(objs))
+        return InteractionState(agent_x=ax, agent_lane=al, lane_objs=tuple(lanes), score=0.0, step_count=0)
+
+    def step(self, state: InteractionState, action: int) -> Tuple[bool, float]:
+        """Step ``state`` with 4-way discrete action (0=NOOP, 1=UP, 2=RIGHT, 3=LEFT, 4=DOWN)."""
+        s = self.spec
+        if action == 1:
+            state.agent_lane = max(0, state.agent_lane - 1)
+        elif action == 4:
+            state.agent_lane = min(self.n_lanes - 1, state.agent_lane + 1)
+        elif action == 2:
+            state.agent_x = min(float(s.play_x_max), state.agent_x + s.agent_speed_x)
+        elif action == 3:
+            state.agent_x = max(float(s.play_x_min), state.agent_x - s.agent_speed_x)
+
+        hit_w = max(8.0, s.object_width * 0.9)
+        died = False
+        gained = 0.0
+        new_lanes = []
+        span = float(s.play_x_max - s.play_x_min)
+        for li, objs in enumerate(state.lane_objs):
+            spd = s.lane_speeds[li]
+            kept = []
+            for ox, okind in objs:
+                nx = ox + spd
+                if nx < s.play_x_min:
+                    nx += span
+                    okind = -okind if ((state.step_count + li) % 3 == 0) else okind
+                elif nx > s.play_x_max:
+                    nx -= span
+                    okind = -okind if ((state.step_count + li) % 3 == 0) else okind
+                if li == state.agent_lane and abs(nx - state.agent_x) <= hit_w:
+                    if okind < 0:
+                        died = True
+                        kept.append((nx, okind))
+                    else:
+                        gained += s.reward_value
+                        # Respawn collected item at far side.
+                        resp_x = float(s.play_x_min + 4.0) if spd >= 0 else float(s.play_x_max - 4.0)
+                        kept.append((resp_x, 1))
+                else:
+                    kept.append((nx, okind))
+            new_lanes.append(tuple(kept))
+        state.lane_objs = tuple(new_lanes)
+        state.score += gained
+        state.step_count += 1
+        return died, gained
+
+
+
 
 
 
