@@ -131,7 +131,7 @@ class Controller:
         if self.fast_skill is not None:
             u = np.asarray(self.fast_skill.act(hopper_skill_features(state, kind)), dtype=np.float64).reshape(ACT_DIM)
         elif kind == "hop" and self.leap_skill is not None:
-            # Distilled ballistic flight-hopping skill, adapted by passive 3-ch RLS scales.
+            # SAC-MBPO ballistic flight-hopping skill, adapted by passive 3-ch RLS scales.
             u_nom = np.asarray(self.leap_skill.act(state.obs), dtype=np.float64).reshape(ACT_DIM)
             scales = np.array([max(0.65, s) for s in state.b_scales], dtype=np.float64)
             u = u_nom / scales
@@ -145,7 +145,8 @@ class Controller:
         u = np.clip(u, -u_max, u_max).astype(np.float32)
 
         # Interrupt early to let the high-level chooser react if pitch approaches danger!
-        if kind != "recover" and (abs(float(state.obs[1])) > 0.12 or float(state.obs[0]) < 1.02) and self.frame >= 4:
+        p_lim = 0.16 if kind == "hop" else 0.12
+        if kind != "recover" and (abs(float(state.obs[1])) > p_lim or float(state.obs[0]) < 1.02) and self.frame >= 4:
             self.event = "unstable"
         elif self.frame >= hold:
             self.event = "done"

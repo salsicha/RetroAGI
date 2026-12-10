@@ -98,6 +98,15 @@ artifacts/block_smb/full_curve_*
 /artifacts/ms_pacman/*
 !/artifacts/ms_pacman/distilled_world.json
 !/artifacts/ms_pacman/fast_skill.json
+/artifacts/block_walker2d/*
+/artifacts/walker2d/*
+!/artifacts/walker2d/distilled_world.json
+!/artifacts/walker2d/stride_skill.json
+!/artifacts/walker2d/fast_skill.json
+/artifacts/block_asterix/*
+/artifacts/asterix/*
+!/artifacts/asterix/distilled_world.json
+!/artifacts/asterix/fast_skill.json
 /artifacts/reel/
 /artifacts/scorecard.json
 /artifacts/full_smb/*

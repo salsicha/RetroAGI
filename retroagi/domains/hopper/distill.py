@@ -21,7 +21,11 @@ from .controller import KINDS, Choice, Controller, hopper_skill_features
 from .distilled_world import ACT_DIM, OBS_DIM, DistilledHopperModel, HopperState, _phi
 
 
-def collect_exploratory_transitions(episodes: int = 90, seed: int = 42):
+def collect_exploratory_transitions(
+    episodes: int = 90,
+    seed: int = 42,
+    leap_skill: CompiledSkillPolicy | None = None,
+):
     import gymnasium as gym
 
     rng = np.random.default_rng(seed)
@@ -37,13 +41,17 @@ def collect_exploratory_transitions(episodes: int = 90, seed: int = 42):
     for ep in range(episodes):
         obs, _ = env.reset(seed=int(seed + ep))
         nom_obs_list.append(obs.copy())
-        for _ in range(40):
+        use_leap = leap_skill is not None and (ep % 2 == 0)
+        for _ in range(90 if use_leap else 40):
             ncon = int(env.unwrapped.data.ncon)
             if ncon > 0:
                 contact_zs.append(float(obs[0]))
             else:
                 flight_zs.append(float(obs[0]))
-            u = rng.uniform(-0.9, 0.9, size=(ACT_DIM,)).astype(np.float32)
+            if use_leap:
+                u = np.clip(leap_skill.act(obs) + rng.normal(0.0, 0.18, ACT_DIM), -u_max, u_max).astype(np.float32)
+            else:
+                u = rng.uniform(-0.9, 0.9, size=(ACT_DIM,)).astype(np.float32)
             nobs, _, term, trunc, _ = env.step(u)
             if term:
                 term_zs.append(float(nobs[0]))
@@ -81,9 +89,13 @@ def collect_exploratory_transitions(episodes: int = 90, seed: int = 42):
     )
 
 
-def distill_hopper_world(episodes: int = 90, seed: int = 42) -> DistilledHopperModel:
+def distill_hopper_world(
+    episodes: int = 90,
+    seed: int = 42,
+    leap_skill: CompiledSkillPolicy | None = None,
+) -> DistilledHopperModel:
     Phi, dY, modes, contact_z, z_min, pitch_max, dt, u_max, nom_obs = collect_exploratory_transitions(
-        episodes=episodes, seed=seed
+        episodes=episodes, seed=seed, leap_skill=leap_skill
     )
     hybrid = distill_hybrid_ode(Phi, dY, modes, reg=1e-3, threshold=1e-4)
 
@@ -152,13 +164,14 @@ def distill_hopper_fast_skill(
     hidden: int = 64,
     steps: int = 3500,
     seed: int = 7,
+    leap_skill: CompiledSkillPolicy | None = None,
 ) -> Tuple[CompiledSkillPolicy, dict]:
-    """Distill Hopper's 3-DOF distilled-LQR controller across on-policy
-    trajectories and randomized poses/RLS gain scales into a tiny pure-NumPy
-    ``CompiledSkillPolicy`` (<0.02 ms/step, zero PyTorch)."""
+    """Distill Hopper's 3-DOF distilled-LQR + SAC-MBPO leap controller across
+    on-policy trajectories and randomized poses/RLS gain scales into a tiny
+    pure-NumPy ``CompiledSkillPolicy`` (<0.02 ms/step, zero PyTorch)."""
     rng = np.random.default_rng(seed)
     X_rows, Y_rows = [], []
-    ctrl = Controller(model, online_id=False)
+    ctrl = Controller(model, online_id=False, leap_skill=leap_skill)
 
     # 1. On-policy trajectory rollouts in DistilledHopperWorld (exact operating manifold!).
     n_traj = n_samples // 2
@@ -239,8 +252,13 @@ def main(argv=None) -> int:
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
 
+    from pathlib import Path
+
+    leap_path = Path("artifacts/hopper/leap_skill.json")
+    leap_skill = CompiledSkillPolicy.load(leap_path) if leap_path.exists() else None
     t0 = time.perf_counter()
-    model = distill_hopper_world(episodes=args.episodes, seed=args.seed)
+    # Identify upright stance linearization strictly around equilibrium so DARE LQR stays crisp!
+    model = distill_hopper_world(episodes=args.episodes, seed=args.seed, leap_skill=None)
     model.save(args.output)
     dt = time.perf_counter() - t0
     print(f"Distilled Block Hopper ({dt:.2f}s) -> {args.output}")
@@ -249,7 +267,7 @@ def main(argv=None) -> int:
     print(f"  Held-out real MuJoCo Hopper-v5 pose error: 1-step={stats['err1_pos']:.4f}, 10-step={stats['err10_pos']:.4f}")
     print(f"  Compiled Block Hopper speed: {stats['fps']:,.0f} fps ({stats['realtime_x']:,.0f}x real-time)")
 
-    policy, sstats = distill_hopper_fast_skill(model, seed=args.seed)
+    policy, sstats = distill_hopper_fast_skill(model, seed=args.seed, leap_skill=leap_skill)
     policy.save(args.fast_skill_output)
     print(f"Distilled 3-DOF Fast Skill ({sstats['train_s']:.2f}s) -> {args.fast_skill_output} | MAE={sstats['mae']:.4f} | {sstats['ms_per_step']:.4f} ms/step")
     return 0
