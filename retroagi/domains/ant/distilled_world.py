@@ -18,7 +18,7 @@ from retroagi.framework.world_distill import HybridODEModel
 
 OBS_DIM = 27
 ACT_DIM = 8
-MAX_STEPS = 250
+MAX_STEPS = 500
 PRACTICES = ("level", "recover")
 
 

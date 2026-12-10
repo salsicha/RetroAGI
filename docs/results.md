@@ -1,11 +1,12 @@
 # Cross-Domain Empirical Synthesis & Ablations
 
 RetroAGI validates a single **two-stage distillation and three-layer error
-rejection funnel** across **16 registered domains** plus **2 zero-code
-auto-onboarded environments** (`InvertedDoublePendulum-v5` and `Swimmer-v5`,
-trained end-to-end with zero files under `retroagi/domains/`) — all sharing one
-domain-agnostic core (`retroagi/framework/`, zero domain imports, enforced by
-[test_architecture.py](../scripts/tests/test_architecture.py)).
+rejection funnel** across **16 registered domains** plus **5 unseen zero-code
+auto-onboarded environments** (2 continuous MuJoCo: `InvertedDoublePendulum-v5`,
+`Swimmer-v5`; 3 raw-RGB Atari: `ALE/DemonAttack-v5`, `ALE/Phoenix-v5`,
+`ALE/Galaxian-v5` — trained end-to-end with zero files under `retroagi/domains/`)
+— all sharing one domain-agnostic core (`retroagi/framework/`, zero domain
+imports, enforced by [test_architecture.py](../scripts/tests/test_architecture.py)).
 
 ## Visual Distillation Showcase (Zero RAM, Zero Vision CNN)
 
@@ -43,8 +44,8 @@ bit-for-bit pure-NumPy export (`< 0.03 ms/step`, zero PyTorch at runtime):
 | `HalfCheetah-v5` standalone `sprint_skill.json` | `+410.5` | **`+636.4`** (max `+697.4`, `0.0058 ms/step`) | **`+55%`** |
 | `HalfCheetah-v5` Stage 2 zero-shot (Standard / Noisy / Perturbed) | `+112.6 / +106.6 / +77.5` | **`+475.0 / +495.8 / +398.0`** | **`4×–5×`** |
 | `Walker2d-v5` (6-DOF unstable biped, 10 eps) | — | **`371.5`** (max `407.0`; `5/10` full 300f distilled) | New |
-| `Ant-v5` (3D 8-DOF quadruped, 10 eps) | — | **`+82.3` Standard / `+145.4` (`7/10` fin) Perturbed** | New |
-| `Humanoid-v5` (3D 17-DOF biped, 10 eps) | — | **`365.3`** (max **`479.0`**; lifts `+22%` over `299.4` standalone) | New |
+| `Ant-v5` (3D 8-DOF quadruped, 500f, 10 eps) | — | **`+349.8` (`8/10`) Std / `+377.1` (`9/10`) Noisy / `+367.7` (`9/10`) Pert** (`best_eval=486.8`, **`+95%`**) | `4×–6×` |
+| `Humanoid-v5` (3D 17-DOF biped, 500f, 10 eps) | — | **`435.7`** (max **`529.1`**) analytic / **`405.4`** (max **`511.5`**) distilled (`best_eval=437.4`, **`+46%`**) | `+46%` |
 
 ### 3. Pure-NumPy Compiled Fast Skills vs Analytic / Search Controllers
 
@@ -60,8 +61,10 @@ Every domain compiles its low-level controller into a tiny pure-NumPy MLP
 - On **Super Mario Bros**, combining a 46-D local tile/pit/enemy feature strip,
   on-policy DAgger (`94,464` samples, `98.63%` feasibility accuracy), and O(1)
   airborne pit-clearance / descending enemy-avoidance guards finishes real NES
-  **World 1-1 `4/4` (100%)** (`3,161 px`, `score 1,000`, `2,965f`) with **zero
-  rollout search** in the low-level controller.
+  **World 1-1 `4/4` (100%)** (`3,161 px`, **`score 1,500`**, `3,670f`) with
+  **zero rollout search** in the low-level controller (and real-screen
+  `--source vision` with `planner` finishes both `Level1-1` `3,161 px` and
+  held-out `Level4-1` `3,593 px` while reaching `4,963 px` on `Level8-1`).
 
 ### 4. Passive Online System Identification (`framework/online_id.py`)
 
@@ -73,17 +76,57 @@ torque channels) maintain zero-shot transfer across `MountainCar` (`50/50`),
 `HalfCheetah` (`+398.0`), `Walker2d` (`344.8`), `Ant` (`+145.4`, `7/10`
 finished), and 17-DOF `Humanoid` (`363.7`).
 
-### 5. Zero-Code End-to-End Auto-Onboarding (`framework/onboard.py --train`)
+### 5. Zero-Code End-to-End Auto-Onboarding (`AutoContinuousDomain` + `AutoPixelDomain`, `onboard.py --train`)
 
 Running `python -m retroagi.framework.onboard --env <ID> --train` with **zero
-files under `retroagi/domains/`** automatically compiles an in-memory
-`AutoContinuousDomain`, samples and trains a Stage 2 `OutcomeNetwork`, and
-deploys zero-shot to unseen MuJoCo environments:
+files under `retroagi/domains/`** automatically compiles either an in-memory
+`AutoContinuousDomain` (MuJoCo/Gym) or `AutoPixelDomain` (raw-RGB Atari via
+`CompiledCombatWorld` / `CompiledInteractionWorld` / `CompiledScrollingWorld`),
+compiles a pure-NumPy fast skill, trains a Stage 2 `OutcomeNetwork`, and deploys
+zero-shot to completely unseen environments:
 
-| Unseen environment (zero files in `retroagi/domains/`) | Stage 1 speed | Stage 2 time | Zero-shot real MuJoCo result (5 eps) |
-|---|---:|---:|---|
-| `InvertedDoublePendulum-v5` | `1,183,333 fps` | `7.1s` | mean **`129.1 ± 31.4`** · max **`185.3`** |
-| `Swimmer-v5` | `1,128,448 fps` | `7.8s` | **`5/5` finished** · mean **`29.4 ± 1.3`** · max **`30.6`** |
+| Unseen environment (zero files in `retroagi/domains/`) | Modality | Stage 1 speed | Stage 2 time | Zero-shot real result (5 eps) |
+|---|---|---:|---:|---|
+| `InvertedDoublePendulum-v5` | Continuous vector | `1,183,333 fps` | `7.1s` | mean **`129.1 ± 31.4`** · max **`185.3`** |
+| `Swimmer-v5` | Continuous vector | `1,128,448 fps` | `7.8s` | **`5/5` fin** · mean **`29.4 ± 1.3`** · max **`30.6`** |
+| `ALE/DemonAttack-v5` | **Raw RGB pixels** (zero RAM/CNN) | `552,779 fps` | `19.3s` | **`5/5` fin (600f)** · mean **`102.0 ± 36.6`** · max **`150.0`** |
+| `ALE/Phoenix-v5` | **Raw RGB pixels** (zero RAM/CNN) | `412,786 fps` | `27.3s` | **`5/5` fin (600f)** · mean **`606.0 ± 334.6`** · max **`1,270.0`** |
+| `ALE/Galaxian-v5` | **Raw RGB pixels** (zero RAM/CNN) | `532,984 fps` | `17.2s` | **`4/5` fin (586f)** · mean **`792.0 ± 166.1`** · max **`1,080.0`** |
+
+*(Validated on the scrolling path too: zero-code `AutoPixelDomain` on
+`ALE/Riverraid-v5` scores **`1,330.0 ± 480.8`**, max **`1,670.0`**, `88,754 fps`
+using zero files from `domains/riverraid/`.)*
+
+### 6. Camera-Only Pixel-to-Platonic Continuous Control (`--source pixels` on `Pendulum-v1` & MuJoCo `Reacher-v5`)
+
+Bridging raw-RGB perception and continuous-torque physics with **zero CNNs** and
+**zero ground-truth `obs` reads** via `discover_visual_kinematics()` /
+`extract_visual_kinematics()` ([world_distill.py](../retroagi/framework/world_distill.py)):
+
+- **Camera-only Stage 1 ODE discovery (`Pendulum-v1`):** strictly from
+  `(500, 500, 3)` rendered RGB camera frames, `distill_pendulum_world_from_pixels()`
+  recovers **`dy0 = +0.15126*u0 + 0.755352*sin(1*x0)`** (exact truth:
+  `+0.15*u0 + 0.75*sin(theta)` — `0.7%` error, zero state labels).
+- **Camera-only zero-shot real deployment (`--source pixels`, zero `obs` reads):**
+
+| Environment & condition (camera RGB only) | Analytic controller | Compiled pure-NumPy fast skill (`--use controller=distilled`) |
+|---|---|---|
+| `Pendulum-v1` Standard (15 eps) | **`15/15` (`100%`)** · score `-88.3` · `52.3f` | **`15/15` (`100%`)** · score `-155.4` · `69.3f` |
+| `Pendulum-v1` Perturbed (`+30%` g, `+18%` m + RLS, 10 eps) | **`10/10` (`100%`)** · score `-199.5` · `71.4f` | — |
+| MuJoCo `Reacher-v5` Standard overhead camera (15 eps) | **`13/15`** · **`min_dist = 4.0 mm`** | **`14/15` (`93.3%`)** · **`min_dist = 4.9 mm`** |
+| MuJoCo `Reacher-v5` Perturbed (`+50%` m, `+40%` damp + RLS, 10 eps) | **`10/10` (`100%`)** · **`min_dist = 4.4 mm`** | — |
+
+### 7. Closed-Loop Lifelong Refinement (`framework/lifelong.py`)
+
+When an environment undergoes a severe unmodeled regime shift,
+`SurpriseMonitor` triggers incremental Stage 1 re-distillation
+(`refine_sparse_ode` / `refine_hybrid_ode`) and fast skill re-compilation
+([bench_lifelong.py](../scripts/dev/bench_lifelong.py)):
+
+| Real-world regime shift | Before (frozen offline agent) | Surprise trigger | Incremental Stage 1 refine | After (re-deployed) |
+|---|---|---|---|---|
+| `Pendulum-v1` **actuator polarity reversal (`u -> -0.85*u`) + `1.4×` gravity** | **`0/10`** fin · score `-1,524.1` | Step `40` (`err 0.782` vs `0.005`) | `0.012s`: **`dy0 = -0.1275*u0 + 1.05*sin(1*x0)`** (**`8.18M×`** error cut) | **`10/10` (`100%`)** analytic & distilled (`-139.5`) in **`0.70s`** total |
+| MuJoCo `HalfCheetah-v5` **mechanical damage (`+80%` m, `+120%` damp, `-40%` rear leg)** | 17-D held-out MAE `0.937` | Step `160` (`err 1.056` vs `0.543`) | `3.2 ms` (`refine_hybrid_ode`) | Held-out 17-D MAE **`0.148`** (**`6.33×`** error cut) |
 
 See [scorecard.md](scorecard.md) for the live 16-domain multi-seed (`mean ± std`)
 reproducible benchmark table.

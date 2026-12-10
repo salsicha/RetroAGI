@@ -36,6 +36,7 @@ def distill_mbpo_skill(
     critic_hidden: int = 256,
     max_horizon: int = 8,
     sac_updates: int = 600,
+    real_ratio: float = 0.15,
     seed: int = 0,
     verbose: bool = True,
 ) -> Tuple[CompiledSkillPolicy, dict]:
@@ -243,24 +244,25 @@ def distill_mbpo_skill(
         # Short-horizon stochastic branched rollouts inside the elite probabilistic ensemble.
         H = min(max_horizon, 1 + rnd // 3)
         with torch.no_grad():
-            B = 6000
-            idx = torch.randint(0, N, (B,), device=device)
+            B_init = 6000
+            idx = torch.randint(0, N, (B_init,), device=device)
             s = S[idx]
             for _ in range(H):
+                B_cur = len(s)
                 sn = (s - mu) / sd
                 a, _ = actor.sample(sn)
                 xin = torch.cat([sn, a / act_scale], dim=1).unsqueeze(0).expand(n_models, -1, -1)
                 m_all, lv_all = ens(xin)
                 # Pick a random elite model per trajectory step (exact MBPO!).
-                pick_e = elites[torch.randint(0, len(elites), (B,), device=device)]
-                b_ar = torch.arange(B, device=device)
+                pick_e = elites[torch.randint(0, len(elites), (B_cur,), device=device)]
+                b_ar = torch.arange(B_cur, device=device)
                 m_b = m_all[pick_e, b_ar]
                 std_b = (0.5 * lv_all[pick_e, b_ar]).exp()
                 sample_out = m_b + std_b * torch.randn_like(m_b)
                 ns = s + sample_out[:, :obs_dim] * sd
                 r = sample_out[:, obs_dim : obs_dim + 1] * r_scale
-                dead = done_fn(ns) if done_fn is not None else torch.zeros(B, 1, device=device)
-                end = min(M_ptr + B, M_cap)
+                dead = done_fn(ns) if done_fn is not None else torch.zeros(B_cur, 1, device=device)
+                end = min(M_ptr + B_cur, M_cap)
                 k_n = end - M_ptr
                 M_s[M_ptr:end] = s[:k_n]
                 M_a[M_ptr:end] = a[:k_n]
@@ -272,11 +274,12 @@ def distill_mbpo_skill(
                 alive = (dead[:, 0] < 0.5) & (ns.abs().max(dim=1).values < 50.0)
                 if not alive.any():
                     break
-                s = ns
+                s = ns[alive]
 
-        # Train SAC actor-critic on 90% distilled-world + 10% real exploratory transitions.
+        # Train SAC actor-critic on distilled-world + real exploratory transitions.
+        nr = max(16, int(round(256 * real_ratio)))
+        nm = 256 - nr
         for _ in range(sac_updates):
-            nm, nr = 230, 26
             im = torch.randint(0, M_len, (nm,), device=device)
             ir = torch.randint(0, N, (nr,), device=device)
             s = torch.cat([M_s[im], S[ir]], dim=0)

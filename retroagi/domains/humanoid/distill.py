@@ -35,7 +35,7 @@ class _Humanoid45Wrapper:
         self.env.close()
 
 
-def distill_humanoid_stride_skill(rounds: int = 45, seed: int = 42) -> Tuple[CompiledSkillPolicy, dict]:
+def distill_humanoid_stride_skill(rounds: int = 75, seed: int = 42) -> Tuple[CompiledSkillPolicy, dict]:
     def humanoid_done(obs):
         return ((obs[:, 0] < 1.00) | (obs[:, 0] > 2.00)).float().unsqueeze(-1)
 
@@ -48,14 +48,15 @@ def distill_humanoid_stride_skill(rounds: int = 45, seed: int = 42) -> Tuple[Com
         init_steps=4000,
         rounds=rounds,
         steps_per_round=1000,
-        episode_len=250,
+        episode_len=500,
         world_hidden=256,
         n_models=7,
         n_elites=5,
-        actor_hidden=96,
+        actor_hidden=128,
         critic_hidden=256,
         max_horizon=5,
-        sac_updates=650,
+        sac_updates=1000,
+        real_ratio=0.25,
         seed=seed,
     )
 

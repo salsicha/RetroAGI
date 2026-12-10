@@ -8,8 +8,11 @@ per game or robot (`retroagi/domains/<name>`). It currently runs across
 `riverraid`), two nonlinear Gymnasium ODEs (`mountain_car`, `pendulum`), and
 six MuJoCo continuous-torque robots (`reacher`, `hopper`, `half_cheetah`,
 `walker2d`, 3D 8-DOF `ant`, and 3D 17-DOF `humanoid`) — plus zero-code
-in-memory `AutoContinuousDomain` onboarding (`framework/onboard.py --train`)
-for unseen continuous environments.
+in-memory `AutoContinuousDomain` and `AutoPixelDomain` onboarding
+(`framework/onboard.py --train`) for unseen continuous and raw-RGB environments,
+camera-only continuous kinematics (`--source pixels` on `pendulum` and
+`reacher`), and closed-loop surprise-triggered lifelong Stage 1 refinement
+(`framework/lifelong.py`).
 The framework knows nothing of any domain: it is given a domain by name and
 uses it only through the interfaces below. What all of it must be, in the
 project owner's words, is in [requirements.md](requirements.md).
@@ -84,8 +87,9 @@ by frames ahead. [How general is it?](generalization.md) has the results.
 |---|---|
 | `agent.py` | The one loop: read the state, let the controller press on, and when a choice has ended ask the chooser for the next. |
 | `chooser.py` | Picks by a continuous risk-sensitive trade-off over predicted outcomes (`mean + k * std` tail risk for ensembles), with a short memory of what was tried where. |
-| `world_distill.py` | Generic Stage 1 distillers: sparse SINDy ODEs, hybrid contact-switched multi-DOF ODEs, unified raw-RGB `discover_pixel_world()` across 5 Atari topologies, learned contact interaction rules (`discover_pixel_interactions()` + `CompiledInteractionWorld`), and scrolling corridor/shooter discovery (`discover_scrolling_world()` + `CompiledScrollingWorld`). |
-| `onboard.py` | Turnkey domain-agnostic Stage 1 (+ zero-code Stage 2 `AutoContinuousDomain` via `--train`) auto-onboarding CLI for unseen Gymnasium, MuJoCo, and ALE Atari environments. |
+| `world_distill.py` | Generic Stage 1 distillers: sparse SINDy ODEs, hybrid contact-switched multi-DOF ODEs, unified raw-RGB `discover_pixel_world()` across 5 Atari topologies, `CompiledCombatWorld`, learned contact interaction rules (`discover_pixel_interactions()` + `CompiledInteractionWorld`), scrolling corridor/shooter discovery (`discover_scrolling_world()` + `CompiledScrollingWorld`), and camera-only continuous visual kinematics (`discover_visual_kinematics()` / `extract_visual_kinematics()`). |
+| `onboard.py` | Turnkey domain-agnostic Stage 1 + zero-code Stage 2 (`AutoContinuousDomain` and `AutoPixelDomain` via `--train`) auto-onboarding CLI for unseen Gymnasium, MuJoCo, and ALE Atari environments. |
+| `lifelong.py` | Closed-loop lifelong Stage 1 refinement: `SurpriseMonitor`, `refine_sparse_ode()`, `refine_hybrid_ode()`, and `run_lifelong_cycle()` for surprise-triggered recovery from severe real-world regime shifts. |
 | `skill_distill.py` | Reusable GPU/CPU probabilistic Gaussian dynamics ensemble (7 models, top-5 elites) + SAC MBPO distiller exporting bit-for-bit to pure-NumPy `CompiledSkillPolicy`. |
 | `fast_skill.py` | Pure-NumPy compiled goal-conditioned fast skill MLPs (`< 0.03 ms/step`, zero PyTorch at runtime). |
 | `online_id.py` | Pure-NumPy `RecursiveLeastSquares` and `MultiChannelRLS` passive online system identification. |

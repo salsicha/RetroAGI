@@ -648,10 +648,10 @@ class Controller:
                     # 2. Descending enemy-avoidance guard (unless goal is stomping that enemy):
                     if state.motion.y_speed > 0 and (g is None or g.kind != "stomp"):
                         vx_est = float(state.motion.x_speed) / 16.0
-                        mx_next = mx + vx_est * 5.0
+                        mx_next = mx + vx_est * 7.0
                         for e in state.enemies:
-                            ex_next = 0.5 * (e.box[0] + e.box[2]) + float(e.vx) * 5.0
-                            if my <= e.box[3] + 6 and (e.box[1] - my) <= 44 and abs(ex_next - mx_next) <= 18.0:
+                            ex_next = 0.5 * (e.box[0] + e.box[2]) + float(e.vx) * 7.0
+                            if my <= e.box[3] + 6 and (e.box[1] - my) <= 58 and abs(ex_next - mx_next) <= 22.0:
                                 dodge_dir = -1 if ex_next >= mx_next else 1
                                 safe_floor = any(
                                     s.x0 - 4 <= mx + dodge_dir * 16.0 <= s.x1 + 4 and s.top >= my - 4

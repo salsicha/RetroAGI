@@ -35,7 +35,7 @@ class _Ant27Wrapper:
         self.env.close()
 
 
-def distill_ant_stride_skill(rounds: int = 40, seed: int = 42) -> Tuple[CompiledSkillPolicy, dict]:
+def distill_ant_stride_skill(rounds: int = 65, seed: int = 42) -> Tuple[CompiledSkillPolicy, dict]:
     def ant_done(obs):
         return ((obs[:, 0] < 0.20) | (obs[:, 0] > 1.00)).float().unsqueeze(-1)
 
@@ -48,14 +48,15 @@ def distill_ant_stride_skill(rounds: int = 40, seed: int = 42) -> Tuple[Compiled
         init_steps=4000,
         rounds=rounds,
         steps_per_round=1000,
-        episode_len=250,
-        world_hidden=200,
+        episode_len=500,
+        world_hidden=256,
         n_models=7,
         n_elites=5,
-        actor_hidden=64,
+        actor_hidden=96,
         critic_hidden=256,
         max_horizon=5,
-        sac_updates=650,
+        sac_updates=950,
+        real_ratio=0.25,
         seed=seed,
     )
 
