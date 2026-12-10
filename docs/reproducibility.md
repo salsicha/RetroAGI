@@ -134,18 +134,21 @@ Keep, for each run: the commit hash, the exact commands, the run folders under
 vision checkpoints with their `.json` summaries. Never
 commit or upload the game ROM.
 
-## 8. Unified 13-Domain Pipeline & Scorecard (No ROMs Required for 11 Domains)
+## 8. Unified 15-Domain Pipeline, Turnkey Onboarding & Scorecard (No ROMs Required for 13 Domains)
 
 For any Gymnasium (`mountain_car`, `pendulum`), MuJoCo (`reacher`, `hopper`,
-`half_cheetah`, `walker2d`), or zero-RAM ALE Atari (`breakout`, `freeway`,
-`space_invaders`, `ms_pacman`, `asterix`) domain, one command runs Stage 1
-distillation, Stage 2 sampling and training, held-out practice exams, and
-zero-shot real evaluation:
+`half_cheetah`, `walker2d`, `ant`), or zero-RAM ALE Atari (`breakout`,
+`freeway`, `space_invaders`, `ms_pacman`, `asterix`, `riverraid`) domain, one
+command runs Stage 1 distillation, Stage 2 sampling and training, held-out
+practice exams, and zero-shot real evaluation:
 
 ```bash
-python -m retroagi.framework.pipeline --domain asterix --name ast_1 --distill --rounds 1 --levels 200 --scenes 200 --steps 3500 --real-level Start --real-source pixels --real-runs 4 --real-frames 1500
-python -m retroagi.framework.pipeline --domain walker2d --use sim=noisy --name walk_1 --distill --rounds 1 --levels 200 --scenes 200 --steps 3500 --real-level Standard --real-runs 4 --real-frames 300
+python -m retroagi.framework.pipeline --domain riverraid --name rr_1 --distill --rounds 1 --levels 200 --scenes 200 --steps 3500 --real-level Start --real-source pixels --real-runs 4 --real-frames 1500
+python -m retroagi.framework.pipeline --domain ant --use sim=noisy --name ant_1 --distill --rounds 1 --levels 200 --scenes 200 --steps 3500 --real-level Standard --real-runs 4 --real-frames 250
 
-# Reproducible 13-domain multi-seed benchmark scorecard (see docs/scorecard.md)
+# Turnkey Stage 1 auto-onboarding for any unseen Gymnasium / MuJoCo / ALE env
+python -m retroagi.framework.onboard --env ALE/Riverraid-v5
+
+# Reproducible 15-domain multi-seed benchmark scorecard (see docs/scorecard.md)
 python -m retroagi.framework.scorecard --runs 4 --out artifacts/scorecard.json
 ```

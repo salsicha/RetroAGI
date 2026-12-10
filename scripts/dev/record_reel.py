@@ -102,6 +102,19 @@ def _render_platonic(domain_name: str, state, h: int, w: int) -> np.ndarray:
         ay = 29 + state.agent_lane * 16
         ax = int(state.agent_x)
         _draw_rect(canvas, ax - 4, ay, ax + 4, ay + 7, (245, 215, 60))
+    elif domain_name == "riverraid":
+        # Draw scrolling green riverbanks, blue river channel, fuel depots, enemies, and yellow jet.
+        _draw_rect(canvas, 0, 10, w, 163, (80, 130, 50))
+        slices = state.corridor
+        for si, (lx, rx) in enumerate(slices):
+            y1 = int(150 - si * 34)
+            y0 = max(10, y1 - 36)
+            _draw_rect(canvas, int(lx), y0, int(rx), y1, (36, 65, 175))
+        for ox, oy, okind in state.objects:
+            col = (230, 80, 80) if okind > 0 else (235, 200, 70)
+            _draw_rect(canvas, int(ox) - 4, int(oy) - 4, int(ox) + 4, int(oy) + 4, col)
+        ax = int(state.agent_x)
+        _draw_rect(canvas, ax - 4, 146, ax + 4, 156, (250, 240, 80))
     else:
         # Generic 1-D bar chart of numeric state vector for continuous control / robotics domains.
         vec = getattr(state, "obs", None)

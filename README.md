@@ -10,7 +10,7 @@ both discrete and continuous vector action spaces, and composes
 interchangeable models, world distillers, and adaptive controllers through
 declared interfaces ([the framework](docs/framework.md)). Any environment plugs
 in as a domain module (`--domain NAME`, with swappable components via
-`--use PART=NAME`). It is currently proven end-to-end across **thirteen
+`--use PART=NAME`). It is currently proven end-to-end across **fifteen
 structurally different domains** ([unified scorecard](docs/scorecard.md)):
 **Super Mario Bros** (`smb`, [docs/generalization.md](docs/generalization.md)),
 **Atari 2600 Pong** (`pong`, [docs/pong.md](docs/pong.md)), **Atari 2600
@@ -19,15 +19,17 @@ Freeway** (`freeway`, [docs/freeway.md](docs/freeway.md)), **Atari 2600 Space
 Invaders** (`space_invaders`, [docs/space_invaders.md](docs/space_invaders.md)),
 **Atari 2600 Ms. Pac-Man** (`ms_pacman`, [docs/ms_pacman.md](docs/ms_pacman.md)),
 **Atari 2600 Asterix** (`asterix`, [docs/asterix.md](docs/asterix.md)),
+**Atari 2600 Riverraid** (`riverraid`, [docs/riverraid.md](docs/riverraid.md)),
 **Gymnasium MountainCar-v0** (`mountain_car`,
 [docs/mountain_car.md](docs/mountain_car.md)), **Gymnasium Pendulum-v1**
 (`pendulum`, [docs/pendulum.md](docs/pendulum.md)), **MuJoCo Reacher-v5**
 2-DOF robot arm (`reacher`, [docs/reacher.md](docs/reacher.md)), **MuJoCo
 Hopper-v5** contact-rich 3-DOF biped (`hopper`,
 [docs/hopper.md](docs/hopper.md)), **MuJoCo HalfCheetah-v5** 6-DOF
-quadruped (`half_cheetah`, [docs/half_cheetah.md](docs/half_cheetah.md)), and
+quadruped (`half_cheetah`, [docs/half_cheetah.md](docs/half_cheetah.md)),
 **MuJoCo Walker2d-v5** 6-DOF unstable biped (`walker2d`,
-[docs/walker2d.md](docs/walker2d.md)).
+[docs/walker2d.md](docs/walker2d.md)), and **3D MuJoCo Ant-v5** 8-DOF 3D
+quadruped (`ant`, [docs/ant.md](docs/ant.md)).
 
 **What the project must be** is in
 [docs/requirements.md](docs/requirements.md), in the project owner's words.
@@ -195,26 +197,28 @@ flowchart TD
 ## Domains and results (2026-12-10)
 
 The exact same framework (`retroagi/framework/`, zero domain imports) is proven
-end-to-end across **thirteen structurally different domains** (see also the
-reproducible 13-domain multi-seed benchmark snapshot in
+end-to-end across **fifteen structurally different domains** (see also the
+reproducible 15-domain multi-seed benchmark snapshot in
 [docs/scorecard.md](docs/scorecard.md) and enforced architecture boundaries in
 [scripts/tests/test_architecture.py](scripts/tests/test_architecture.py)):
 
 | Domain | Type | Stage 1: Distilled Block World | Compiled speed | Stage 2: Policy & zero-shot real transfer |
 |---|---|---|---|---|
-| **Super Mario Bros** ([docs/generalization.md](docs/generalization.md)) | 2D scrolling platformer (14+ entity types, partial observability) | Distilled from building levels `2-1`, `3-1`, `5-1` only (never `1-1`, `4-1`, `6-1`, `7-1`, `8-1`): body kinematics (`0.71 px` 16-frame error, `100%` within 4 px), 14 entity dynamics, 17 reusable local motifs + synthetic vision-noise DR (`--use sim=noisy`) | **131,935 fps** (`2,199×`) | Policy trained purely inside distilled Block SMB (`--use world=distilled --use dynamics=learned --use motion=learned`) finishes real NES **World 1-1: 8/8 (100%)** zero-shot from memory. Full domain-randomized ensemble finishes **2,041/2,400 (85.0%)** fresh practice plays, **31/64 (48.4%)** real memory (all 8 levels passed), and **22/64 (34.4%)** from raw screen vision (**1-1: 8/8**, **5-1: 4/8**, first-ever **8-1** vision pass). DAgger 46-D pure-NumPy jump skill (`--use controller=distilled`, `94k` samples, `0.022 ms/jump`, `98.6%` feasibility, zero search) reaches **`1,077f / 803 px / 300`** (`speed_run`) and **`2,165f / 1,795 px / 800`** (`max_points`) on real NES 1-1. |
+| **Super Mario Bros** ([docs/generalization.md](docs/generalization.md)) | 2D scrolling platformer (14+ entity types, partial observability) | Distilled from building levels `2-1`, `3-1`, `5-1` only (never `1-1`, `4-1`, `6-1`, `7-1`, `8-1`): body kinematics (`0.71 px` 16-frame error, `100%` within 4 px), 14 entity dynamics, 17 reusable local motifs + synthetic vision-noise DR (`--use sim=noisy`) | **131,935 fps** (`2,199×`) | Policy trained purely inside distilled Block SMB (`--use world=distilled --use dynamics=learned --use motion=learned`) finishes real NES **World 1-1: 8/8 (100%)** zero-shot from memory. Full domain-randomized ensemble finishes **2,041/2,400 (85.0%)** fresh practice plays, **31/64 (48.4%)** real memory (all 8 levels passed), and **22/64 (34.4%)** from raw screen vision (**1-1: 8/8**, **5-1: 4/8**, first-ever **8-1** vision pass). DAgger 46-D pure-NumPy jump skill + O(1) airborne guards (`--use controller=distilled`, `0.030 ms/jump`, `98.6%` feasibility, zero search) reaches **`2,140f / 1,413 px / 400`** (`speed_run`) and **`2,165f / 1,795 px / 800`** (`max_points`) on real NES 1-1. |
 | **Atari 2600 Pong** ([docs/pong.md](docs/pong.md)) | Arcade game with hidden actuator lag & periodic opponent AI | Distilled in ~13s: walls, paddle zones, **21/21** bounce-angle offsets exact, hidden period-8 opponent rest cadence (`99.94%` exact ball, `100%` paddles & score); plus zero-RAM unsupervised raw-RGB entity discovery (`framework/world_distill.py`) | **310k–702k fps** (`5,100×–11,700×`) | Policy trained purely inside distilled Block Pong (`--use world=distilled`) shuts out real Atari Pong **21–0 in 4/4 memory, 4/4 vision, and 4/4 raw RGB pixels** (`--source pixels`, **zero RAM & zero vision CNN**). Adding the pure-NumPy compiled fast skill (`--use controller=distilled`, **`0.0093 ms/step`**, **zero rollout search**) still shuts out real Atari Pong **21–0 in 4/4 memory, 4/4 vision, and 4/4 raw pixels** (`8,198–8,216` frames). |
 | **Atari 2600 Breakout** ([docs/breakout.md](docs/breakout.md)) | Visual arcade game with destructible `6×18` brick grid & horizontal paddle | Discovered purely from **360 raw RGB frames (`0.61s`, zero RAM)** via `discover_grid_layout`: exact walls (`x=[8, 152]`, `top=32`), paddle (`y=189`, `w=16`), destructible `6×18` brick band (`y=[57, 93]`), and ball speed (`v=(2.0, 2.0)`) | **613,453 fps** (`20,448×`) | Unified `framework/pipeline.py` (`71.15M choices/hr`, `50/50` return scenes): zero-shot real `ALE/Breakout-v5` from **raw RGB pixels alone (`--source pixels`, zero RAM, zero vision CNN)** survives **6/6** 4,000-frame games with **mean `380.0` (max `401.0`)** analytic and **mean `360.0` (max `385.0`)** with the compiled pure-NumPy fast skill (`0.0084 ms/step`, zero search). |
 | **Atari 2600 Freeway** ([docs/freeway.md](docs/freeway.md)) | Multi-entity crossing game with **10 simultaneously moving traffic lanes** | Discovered purely from **360 raw RGB frames (`0.47s`, zero RAM)** via `discover_lane_layout`: all **10 lanes**, exact signed speeds (`[-0.33..-2.0, +2.0..+0.33]` px/step), car widths, and agent column/RGB | **209,913 fps** (`6,997×`) | Unified `framework/pipeline.py` (`30.92M choices/hr`, `death_auc = 0.9970`): zero-shot real `ALE/Freeway-v5` from **raw RGB pixels alone (`--source pixels`, zero RAM, zero CNN)** scores **mean `16.8` (max `18.0`) crossings** across 6 full 4,096-frame games for **both** analytic and compiled pure-NumPy fast skill (`0.0082 ms/step`). |
 | **Atari 2600 Space Invaders** ([docs/space_invaders.md](docs/space_invaders.md)) | Combat shooter with marching alien formation, shields & dual projectiles | Discovered purely from **260 raw RGB frames (`0.40s`, zero RAM)** via unified `discover_pixel_world()` (`combat_formation`): playfield `x=[31, 125]`, ship (`y=188`), shields (`y=166`), alien RGB & projectile separation | **212,897 fps** (`14,193×`) | Unified `framework/pipeline.py` (`31.50M choices/hr`, `death_auc = 0.907`, `39/50` dodge scenes): zero-shot real `ALE/SpaceInvaders-v5` from **raw RGB pixels alone (`--source pixels`, zero RAM, zero CNN)** scores **mean `260.0` (max `515.0`)** analytic and **mean `173.3` (max `270.0`)** compiled fast skill. |
 | **Atari 2600 Ms. Pac-Man** ([docs/ms_pacman.md](docs/ms_pacman.md)) | **2D 4-way maze** with pellets & **4 simultaneous pursuing ghosts** | Auto-classified & discovered purely from **raw RGB frames (`1.02s`, zero RAM)** via unified `discover_pixel_world()` (`topology=maze_2d, dof=2d_xy`): `366` walkable cells, `156` pellets, Ms. Pac-Man (`[210, 164, 74]`) & `4` ghost RGB clusters | **49,959 fps** (`3,331×`) | Unified `framework/pipeline.py` (`24.71M choices/hr`, `death_auc = 0.913`, `30/50` evade scenes): zero-shot real `ALE/MsPacman-v5` from **raw RGB pixels alone (`--source pixels`, zero RAM, zero CNN)** across 6 diverse starts scores **mean `526.7` (max `1,030.0`)** analytic and **mean `658.3` (max `1,510.0`)** with its compiled pure-NumPy 2D fast skill (`0.0056–0.0095 ms/step`, `6/6` passed). |
-| **Atari 2600 Asterix** ([docs/asterix.md](docs/asterix.md)) | **Zero-code-physics** 8-lane 2D hazard + collectible game | Learned strictly from **raw RGB + scalar `(reward, death)` events (`5.94s`, zero RAM)** via `discover_pixel_interactions()` + generic `CompiledInteractionWorld`: `8` lanes, agent (`[182, 182, 42]`), learned hazard vs collectible contact rules, **zero domain physics** | **318,808 fps** (`21,254×`) | Unified `framework/pipeline.py` (`7.41M choices/hr`, `death_auc = 0.883`, `36/50` practice, `34/50` dodge scenes): zero-shot real `ALE/Asterix-v5` from **raw RGB pixels alone (`--source pixels`, zero RAM, zero CNN)** across 6 diverse starts scores **mean `550.0` (max `1,150.0`)** analytic and **mean `525.0` (max `650.0`)** compiled 2D fast skill (`0.0059–0.0148 ms/step`, `6/6` passed). |
+| **Atari 2600 Asterix** ([docs/asterix.md](docs/asterix.md)) | **Zero-code-physics** 8-lane 2D hazard + collectible game | Learned strictly from **raw RGB + scalar `(reward, death)` events (`5.94s`, zero RAM)** via `discover_pixel_interactions()` + generic `CompiledInteractionWorld`: `8` lanes, agent (`[182, 182, 42]`), learned hazard vs collectible contact rules, **zero domain physics** | **314,553 fps** (`20,970×`) | Unified `framework/pipeline.py` (`7.41M choices/hr`, `death_auc = 0.883`, `36/50` practice, `34/50` dodge scenes): zero-shot real `ALE/Asterix-v5` from **raw RGB pixels alone (`--source pixels`, zero RAM, zero CNN)** across 6 diverse starts scores **mean `550.0` (max `1,150.0`)** analytic and **mean `525.0` (max `650.0`)** compiled 2D fast skill (`0.0058–0.0148 ms/step`, `6/6` passed). |
+| **Atari 2600 Riverraid** ([docs/riverraid.md](docs/riverraid.md)) | **Zero-code-physics scrolling** corridor, fuel & shooting game | Discovered strictly from **360 raw RGB frames (`1.40s`, zero RAM)** via `discover_scrolling_world()` + generic `CompiledScrollingWorld`: scrolling green riverbanks, blue water, `scroll_vy=5.0`, yellow jet, red fuel depots, **zero domain physics** | **85,018 fps** (`5,668×`) | Unified `framework/pipeline.py` (`28.15M choices/hr`, `33/50` dodge scenes): zero-shot real `ALE/Riverraid-v5` from **raw RGB pixels alone (`--source pixels`, zero RAM, zero CNN)** across 6 diverse starts scores **mean `586.7` (max `660.0`)** analytic and **mean `1,081.7` (max `1,890.0`, `6/6` passed)** with its compiled pure-NumPy fast skill (`0.0065–0.0090 ms/step`). |
 | **Gymnasium MountainCar-v0** ([docs/mountain_car.md](docs/mountain_car.md)) | Continuous nonlinear physics ODE (discrete thrust) | Distilled in 1.1s via shared SINDy (`framework/world_distill.py`): discovers `cos(3x)` ODE (`force=0.001000`, `grav=-0.002500`, `freq=3.0000`) to **`1.5 × 10^-8` error** over 50 open-loop steps + shared `online_id.py` RLS adaptation | **1,191,018 fps** (`19,850×`) | Trained in ~1 min (`100/100` exam): solves real `MountainCar-v0` zero-shot **150/150 (100%)** (50/50 standard, 50/50 noisy, 50/50 under `+25%` gravity / `-10%` motor force) and **20/20 (100%)** with `--use controller=distilled`. |
 | **Gymnasium Pendulum-v1** ([docs/pendulum.md](docs/pendulum.md)) | Continuous-torque nonlinear ODE (`u ∈ [-2, +2]`) | Distilled in 0.06s via generic SINDy (`framework/world_distill.py`): discovers `dy0 = +0.15*u0 +0.75*sin(1*x0)` to **`1.49 × 10^-7`** 1-step / **`2.44 × 10^-7`** 30-step error + shared `online_id.py` RLS adaptation | **1,267,781 fps** (`63,389×`) | End-to-end via unified `framework/pipeline.py` (~61s, `100/100` exam): solves real `Pendulum-v1` zero-shot **150/150 (100%)** analytic (standard, noisy, `+30%` gravity / `+18%` mass) and **149/150 (99.3%)** with a pure-NumPy **Distilled Fast Skill** (`--use controller=distilled`, **`0.0084 ms/step`**, zero PyTorch). |
 | **MuJoCo Reacher-v5** ([docs/reacher.md](docs/reacher.md)) | 2-DOF articulated robot arm (`u ∈ [-1, +1]^2`) | Distilled in 0.20s from 24 random MuJoCo episodes: discovers exact link lengths (`l1=0.10000`, `l2=0.11000`) and coupled 2-DOF manipulator dynamics (`0.1 mm` 1-step / `5.7 mm` 10-step tip error) + shared `MultiChannelRLS` online adaptation | **175,589 fps** (`3,512×`) | End-to-end via unified `framework/pipeline.py` (`100/100` scenes): solves real MuJoCo `Reacher-v5` zero-shot **150/150 (100%)** analytic (`4.7–5.0 mm`, including `+50%` mass / `+40%` damping) and **146/150 (97.3%)** with a compiled pure-NumPy 2-DOF fast skill (`--use controller=distilled`, **`0.0100 ms/step`**, zero PyTorch). |
 | **MuJoCo Hopper-v5** ([docs/hopper.md](docs/hopper.md)) | Contact-rich unstable 3-DOF biped (`u ∈ [-1, +1]^3`, fatal falls) | Distilled in 0.28s–0.96s via `distill_hybrid_ode`: discovers separate flight (`mode=0`) and stance (`mode=1`) 11-D dynamics (`0.0004` 1-step / `0.0209` 10-step pose error), contact & fall thresholds, stance LQR gain `K`, and SAC-MBPO ballistic `leap_skill` (`0.0057 ms/step`, direct **`415.6`**) + 3-ch `MultiChannelRLS` | **79,737 fps** (`638×`) | Unified `framework/pipeline.py` (`death_auc=0.946`, `50/50` practice): zero-shot real MuJoCo `Hopper-v5` reaches reward **`298.9–330.5`** analytic and **`313.2–331.5`** compiled 3-DOF fast skill (`0.0063–0.0103 ms/step`) across Standard, Noisy, and Perturbed (`+25%` mass, `+35%` damping); ballistic `leap_skill` + stance-LQR reaches **`112.1` flight steps / max reward `519.1`**. |
 | **MuJoCo HalfCheetah-v5** ([docs/half_cheetah.md](docs/half_cheetah.md)) | 6-DOF multi-contact quadruped (`u ∈ [-1, +1]^6`, 17-D obs) | Distilled via upgraded `framework/skill_distill.py` (7-model probabilistic Gaussian ensemble + SAC -> `0.0058 ms/step` pure-NumPy `sprint_skill`, mean **`+636.4`** / max **`+697.4`** in 250 steps) + `distill_hybrid_ode` (`0.24s`) + 6-ch `MultiChannelRLS` | **68,104 fps** (`3,405×`) | Unified `framework/pipeline.py` (`death_auc=0.99998`, **`50/50`** practice runs, **`47/50`** recovery scenes): zero-shot real MuJoCo `HalfCheetah-v5` reaches **`+437.0`** analytic / **`+475.0`** distilled (max `+594.8`) Standard, **`+484.0`** / **`+495.8`** Noisy, and **`+398.0`** / **`+356.3`** Perturbed (`+25%` mass, `+35%` damping). |
 | **MuJoCo Walker2d-v5** ([docs/walker2d.md](docs/walker2d.md)) | **6-DOF unstable biped** (`u ∈ [-1, +1]^6`, 17-D obs, fatal falls) | Distilled via SAC-MBPO `framework/skill_distill.py` (`0.0056 ms/step` pure-NumPy `stride_skill`, `best_eval=397.7`) + `distill_hybrid_ode` (`0.39s`, flight/stance modes, `contact_z=1.212`) + 6-ch `MultiChannelRLS` | **62,853 fps** (`503×`) | Unified `framework/pipeline.py` (`death_auc=0.928`, `infeasible_right=1.000`): zero-shot real MuJoCo `Walker2d-v5` reaches **`371.5`** (max `407.0`) analytic / `310.1` (**`5/10` full 300-step finishes**) distilled Standard, **`357.1` / `356.7`** Noisy, and **`342.9` / `344.8`** Perturbed (`+25%` mass, `+35%` damping). |
+| **3D MuJoCo Ant-v5** ([docs/ant.md](docs/ant.md)) | **3D 8-DOF quadruped** (`u ∈ [-1, +1]^8`, 27-D 3D kinematics + quaternion) | Distilled via SAC-MBPO `framework/skill_distill.py` (`0.0059 ms/step` pure-NumPy `stride_skill`, `best_eval=249.1`) + 3D `distill_hybrid_ode` (`1.02s`) + 8-ch `MultiChannelRLS` | **57,288 fps** (`2,864×`) | Unified `framework/pipeline.py` (`50/50` practice runs, `49/50` recovery scenes): unified pure-NumPy 8-DOF compiled fast skill (`0.0219–0.0252 ms/step`) beats analytic across all three conditions — Standard (**`+82.3`** max `+247.1`), Noisy (**`+67.2`**), and Perturbed `+25%` mass / `+35%` damping (**`+145.4` / `7/10` full finishes**). |
 
 ## Roadmap status
 
@@ -225,9 +229,9 @@ Full design details and phase history are in [docs/roadmap.md](docs/roadmap.md).
 | **0. Reset the loop** | Freeze hand-patches; evaluate predictor and chooser changes offline on saved data in minutes | Done — fast offline evals & parallel benchmarks |
 | **1. Fix decision-making** | Continuous risk-sensitive chooser, uncertainty ensemble, temporal tracks, feasibility loss | Done — calibrated tail risk & `85.0%` practice completion |
 | **2. Close sim-to-real gap** | Domain randomization (`--use sim=noisy`), belief tracking across occlusions, exact background scroll, 1-frame sync | Done — real vision `1-1: 8/8`, `5-1: 4/8`, first `8-1` vision pass (`22/64` overall) + distilled SMB vision DR (`--use world=distilled --use sim=noisy`) |
-| **3. Replace hand-written rules** | Learned online-adapting dynamics (`--use dynamics=learned`), shared pure-NumPy RLS (`framework/online_id.py`), passive self-motion ID, compiled fast skills (`framework/fast_skill.py`), SAC-MBPO skill distillation (`framework/skill_distill.py`) | Done — pure-NumPy compiled fast skills across all **13 domains** (`0.005–0.067 ms/step`), matching or beating analytic controllers on `Pendulum`, `MountainCar`, `Reacher`, `Hopper`, `HalfCheetah`, `Walker2d`, `Pong`, `Breakout`, `Freeway`, `Space Invaders`, `Ms. Pac-Man`, and `Asterix` (plus DAgger 46-D jump skill on `SMB`: `2,165f / 1,795 px / 800`) |
-| **4. Distill the block world** | Generic Stage 1 world distillers (`framework/world_distill.py`), 100×+ real-time compilation, unified zero-RAM raw-pixel discovery (`discover_pixel_world()`) & learned pixel interaction rules (`discover_pixel_interactions()` + `CompiledInteractionWorld`) | Proven across **6 Atari games** (`Pong`, `Breakout`, `Freeway`, `Space Invaders`, `Ms. Pac-Man`, and **zero-code-physics `Asterix`** — zero RAM, zero vision CNN) plus **SMB** (`0.71 px` 16f err, `131k fps`, `8/8` real 1-1 zero-shot) |
-| **5. True generality test** | Unified `framework/pipeline.py`, continuous vector actions, hybrid contact dynamics, SAC-MBPO skills, shared online ID & 13-domain multi-seed `scorecard.py` | Proven across all **13 domains** ([docs/scorecard.md](docs/scorecard.md)): `SMB`, 6 Atari games (`Pong`, `Breakout`, `Freeway`, `Space Invaders`, `Ms. Pac-Man`, `Asterix`), 2 Gymnasium ODEs (`MountainCar`, `Pendulum`), and 4 MuJoCo robots (`Reacher`, `Hopper`, `HalfCheetah`, `Walker2d`) with zero framework changes |
+| **3. Replace hand-written rules** | Learned online-adapting dynamics (`--use dynamics=learned`), shared pure-NumPy RLS (`framework/online_id.py`), passive self-motion ID, compiled fast skills (`framework/fast_skill.py`), SAC-MBPO skill distillation (`framework/skill_distill.py`) | Done — pure-NumPy compiled fast skills across all **15 domains** (`0.005–0.030 ms/step`), matching or beating analytic controllers on `Pendulum`, `MountainCar`, `Reacher`, `Hopper`, `HalfCheetah`, `Walker2d`, `Ant`, `Pong`, `Breakout`, `Freeway`, `Space Invaders`, `Ms. Pac-Man`, `Asterix`, and `Riverraid` (plus DAgger + airborne-guarded SMB 46-D skill: `2,140f / 1,413 px / 400`) |
+| **4. Distill the block world** | Generic Stage 1 world distillers (`framework/world_distill.py`), 100×+ real-time compilation, unified raw-pixel discovery (`discover_pixel_world()`), learned contact rules (`CompiledInteractionWorld`) & scrolling shooter (`CompiledScrollingWorld`) | Proven across **7 Atari games** (`Pong`, `Breakout`, `Freeway`, `Space Invaders`, `Ms. Pac-Man`, **zero-code-physics `Asterix`**, and **scrolling `Riverraid`** — zero RAM, zero vision CNN) plus **SMB** (`0.71 px` 16f err, `131k fps`, `8/8` real 1-1 zero-shot) |
+| **5. True generality test** | Unified `framework/pipeline.py`, turnkey `framework/onboard.py`, 3D 8-DOF robotics, scrolling pixel worlds, SAC-MBPO skills, shared online ID & 15-domain multi-seed `scorecard.py` | Proven across all **15 domains** ([docs/scorecard.md](docs/scorecard.md)): `SMB`, 7 Atari games (`Pong`, `Breakout`, `Freeway`, `Space Invaders`, `Ms. Pac-Man`, `Asterix`, `Riverraid`), 2 Gymnasium ODEs (`MountainCar`, `Pendulum`), and 5 MuJoCo robots (`Reacher`, `Hopper`, `HalfCheetah`, `Walker2d`, 3D 8-DOF `Ant`) with zero framework changes |
 
 ## Usage
 
@@ -236,9 +240,13 @@ and `--use PART=NAME`. See [docs/reproducibility.md](docs/reproducibility.md)
 for a full walkthrough from a clean checkout.
 
 ```bash
-# Unified 13-domain multi-seed scorecard (mean ± std) & side-by-side visual demo reel
+# Turnkey Stage 1 auto-onboarding for any unseen Gymnasium / MuJoCo / ALE env
+python -m retroagi.framework.onboard --env ALE/Riverraid-v5
+python -m retroagi.framework.onboard --env Ant-v5
+
+# Unified 15-domain multi-seed scorecard (mean ± std) & side-by-side visual demo reel
 python -m retroagi.framework.scorecard --runs 4 --out artifacts/scorecard.json
-python scripts/dev/record_reel.py --domains breakout freeway space_invaders ms_pacman asterix walker2d half_cheetah --frames 240 --controller distilled
+python scripts/dev/record_reel.py --domains breakout freeway space_invaders ms_pacman asterix riverraid walker2d half_cheetah ant --frames 240 --controller distilled
 
 # Unified end-to-end pipeline (Stage 1 distill -> Stage 2 sample/train/exam -> zero-shot real play)
 python -m retroagi.framework.pipeline --domain ms_pacman --name pac_1 --distill --rounds 1 --levels 200 --scenes 200 --steps 3500 --real-level Start --real-source pixels --real-runs 4 --real-frames 1500
@@ -271,7 +279,7 @@ python -m retroagi.framework.play --domain pendulum --use controller=distilled -
 python -m retroagi.framework.play --domain smb --level Level1-1 --source vision --model data/outcome/outcome_sided_20261117.pt
 python -m retroagi.framework.bench --domain smb --bench data/full_smb_obstacles/Level1-1 --source vision --model data/outcome/outcome_sided_20261117.pt
 
-# Run the full test suite (all 13 domains, architecture guards, docs)
+# Run the full test suite (all 15 domains, architecture guards, docs)
 python -m pytest --ignore=scripts/tests/legacy scripts/tests
 ```
 
@@ -282,16 +290,17 @@ retroagi/
   framework/                     # domain-agnostic core: imports zero domain code
     interfaces.py                # World, Practice, StateSource, ChoiceSpace, Controller (discrete & continuous)
     agent.py                     # two-rate loop: high-level decisions over frame-by-frame control
-    world_distill.py             # SINDy & hybrid ODEs + discover_pixel_world() + discover_pixel_interactions() + CompiledInteractionWorld
+    world_distill.py             # SINDy & hybrid ODEs + discover_pixel_world() + CompiledInteractionWorld + CompiledScrollingWorld
     skill_distill.py             # probabilistic Gaussian ensemble + SAC MBPO -> pure-NumPy CompiledSkillPolicy distiller
+    onboard.py                   # turnkey Stage 1 auto-onboarding CLI (--env <ID>) for unseen Gym/MuJoCo/ALE envs
     online_id.py                 # pure-NumPy RecursiveLeastSquares & MultiChannelRLS online system identification
-    fast_skill.py                # pure-NumPy compiled goal-conditioned fast skills (<0.07 ms/step, zero PyTorch)
+    fast_skill.py                # pure-NumPy compiled goal-conditioned fast skills (<0.035 ms/step, zero PyTorch)
     outcome_network.py           # transformer outcome predictor & heterogeneous uncertainty ensembles
     chooser.py                   # continuous risk-sensitive chooser (mean + k * std tail risk)
     observed_dynamics.py         # learned + online-adapting entity dynamics with uncertainty margins
     self_motion.py               # passive body-kinematics identification from interaction
     registry.py                  # pluggable domains (--domain NAME) & swappable parts (--use PART=NAME)
-    pipeline.py, scorecard.py    # unified Stage 1+2 CLI & 13-domain multi-seed benchmark scorecard (zero domain imports)
+    pipeline.py, scorecard.py    # unified Stage 1+2 CLI & 15-domain multi-seed benchmark scorecard (zero domain imports)
     sampling.py, training.py     # snapshot-and-branch outcome collection & supervised training
     practice.py, bench.py, play.py   # held-out block-world exams, obstacle benches, zero-shot real runs
   domains/                       # concrete domain plugins behind framework/interfaces.py
@@ -302,12 +311,14 @@ retroagi/
     space_invaders/              # Atari 2600 Space Invaders (zero-RAM marching formation & projectile discovery)
     ms_pacman/                   # Atari 2600 Ms. Pac-Man (zero-RAM 2D maze, pellets & 4-ghost pursuit discovery)
     asterix/                     # Atari 2600 Asterix (zero-code-physics 8-lane hazard/collectible via CompiledInteractionWorld)
+    riverraid/                   # Atari 2600 Riverraid (zero-code-physics scrolling corridor/shooter via CompiledScrollingWorld)
     mountain_car/                # Gymnasium MountainCar-v0 (shared SINDy ODE, block world, RLS ID, fast skill)
     pendulum/                    # Gymnasium Pendulum-v1 (continuous torque, SINDy ODE, RLS ID, compiled fast skill)
     reacher/                     # MuJoCo Reacher-v5 (2-DOF robot arm, 2D continuous torques, MultiChannelRLS, fast skill)
     hopper/                      # MuJoCo Hopper-v5 (contact-rich 3-DOF biped, hybrid ODE, SAC-MBPO leap skill, 3-ch RLS)
     half_cheetah/                # MuJoCo HalfCheetah-v5 (6-DOF quadruped, SAC-MBPO sprint skill, 6-ch RLS, fast skill)
     walker2d/                    # MuJoCo Walker2d-v5 (6-DOF unstable biped, SAC-MBPO stride skill, 6-ch RLS, fast skill)
+    ant/                         # 3D MuJoCo Ant-v5 (3D 8-DOF quadruped, quaternion hybrid ODE, SAC-MBPO stride skill, 8-ch RLS)
   legacy/                        # retired code, kept isolated; nothing above imports it
 scripts/
   tests/                         # unit tests, architecture boundary guards, and doc verification
@@ -321,16 +332,18 @@ docs/
   pong.md                        # Atari Pong, Stage 1 world distillation, zero-RAM pixels & zero-search fast skill
   breakout.md                    # Atari Breakout zero-RAM raw-RGB discovery & compiled fast-skill results
   freeway.md                     # Atari Freeway zero-RAM 10-lane multi-entity raw-RGB discovery results
-  scorecard.md                   # Reproducible 13-domain multi-seed (mean ± std) benchmark scorecard snapshot
+  scorecard.md                   # Reproducible 15-domain multi-seed (mean ± std) benchmark scorecard snapshot
   space_invaders.md              # Atari Space Invaders zero-RAM combat & projectile raw-RGB discovery results
   ms_pacman.md                   # Atari Ms. Pac-Man zero-RAM 2D maze & 4-ghost pursuit raw-RGB discovery results
   asterix.md                     # Atari Asterix zero-code-physics learned pixel interaction-rule results
+  riverraid.md                   # Atari Riverraid zero-code-physics scrolling corridor & shooter results
   mountain_car.md                # Gymnasium MountainCar-v0 Phase 5 results
   pendulum.md                    # Gymnasium Pendulum-v1 continuous-torque & compiled fast-skill results
   reacher.md                     # MuJoCo Reacher-v5 2-DOF robot arm results
   hopper.md                      # MuJoCo Hopper-v5 hybrid contact robotics results
   half_cheetah.md                # MuJoCo HalfCheetah-v5 6-DOF SAC-MBPO skill & 6-ch RLS results
   walker2d.md                    # MuJoCo Walker2d-v5 6-DOF unstable bipedal locomotion results
+  ant.md                         # 3D MuJoCo Ant-v5 8-DOF 3D quadruped locomotion results
 ```
 
 ## Supported platforms
@@ -341,5 +354,5 @@ Apple Metal when present (CPU-only execution is fully supported). See the
 NES/Pong emulator domains require ROMs imported into `stable-retro`
 ([docs/full-smb-content.md](docs/full-smb-content.md)); `mountain_car` and
 `pendulum` run out of the box with `gymnasium`, `reacher`, `hopper`, and
-`half_cheetah`, and `walker2d` use `mujoco`, and `breakout`, `freeway`,
-`space_invaders`, `ms_pacman`, and `asterix` use `ale-py`.
+`half_cheetah`, `walker2d`, and `ant` use `mujoco`, and `breakout`, `freeway`,
+`space_invaders`, `ms_pacman`, `asterix`, and `riverraid` use `ale-py`.

@@ -70,6 +70,14 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "model": "artifacts/block_walker2d/outcome_walk_1_1/outcome.pt",
         "fast_skill": "artifacts/walker2d/fast_skill.json",
     },
+    "ant": {
+        "hz": 20.0,
+        "level": "Standard",
+        "source": "memory",
+        "frames": 250,
+        "model": "artifacts/block_ant/outcome_ant_1_1/outcome.pt",
+        "fast_skill": "artifacts/ant/fast_skill.json",
+    },
     "breakout": {
         "hz": 30.0,
         "level": "Start",
@@ -115,6 +123,15 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "wait_step": 7,
         "model": "artifacts/block_asterix/outcome_ast_1_1/outcome.pt",
         "fast_skill": "artifacts/asterix/fast_skill.json",
+    },
+    "riverraid": {
+        "hz": 15.0,
+        "level": "Start",
+        "source": "pixels",
+        "frames": 1500,
+        "wait_step": 5,
+        "model": "artifacts/block_riverraid/outcome_rr_1_1/outcome.pt",
+        "fast_skill": "artifacts/riverraid/fast_skill.json",
     },
     "pong": {
         "hz": 60.0,

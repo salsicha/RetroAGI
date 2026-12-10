@@ -103,3 +103,6 @@ jobs:
 
       - name: Run unit tests
         run: python -m unittest discover -s scripts/tests -v
+
+      - name: Run architecture and doc guards
+        run: python -m pytest -q scripts/tests/test_architecture.py scripts/tests/test_docs.py
