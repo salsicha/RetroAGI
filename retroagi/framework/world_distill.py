@@ -858,4 +858,178 @@ def extract_lane_entities(
     return agent_y, lane_entities
 
 
+# ── 6. Unsupervised raw-RGB combat / marching-formation & projectile discovery ─
+
+
+@dataclass
+class CombatPixelLayout:
+    """Unsupervised marching-formation, destructible-shield, horizontal-ship,
+    and projectile layout discovered purely from raw RGB frames and actions
+    (zero RAM reads)."""
+
+    play_x_min: int
+    play_x_max: int
+    alien_y_min: int
+    shield_y_band: Tuple[int, int]
+    player_y_band: Tuple[int, int]
+    ground_y: int
+    player_rgb: Tuple[float, float, float]
+    alien_rgb: Tuple[float, float, float]
+    shield_rgb: Tuple[float, float, float]
+    player_speed: float = 3.0
+    screen_w: int = 160
+
+
+def discover_combat_layout(
+    screens: Sequence[np.ndarray],
+    actions: Sequence[int],
+    *,
+    right_actions: Sequence[int] = (2, 4),
+    left_actions: Sequence[int] = (3, 5),
+) -> CombatPixelLayout:
+    """Discover ground line, horizontal player ship (via action-motion
+    correlation), destructible shield band, and marching alien formation RGB
+    signature strictly from raw RGB frames + actions (zero RAM reads)."""
+    arr = np.stack(screens, axis=0)
+    bg = np.median(arr[:: max(1, len(screens) // 80)], axis=0).astype(np.uint8)
+    _, h, w, _ = arr.shape
+    diff = np.any(np.abs(arr.astype(np.int16) - bg.astype(np.int16)) > 15, axis=3)
+
+    # 1. Detect solid horizontal ground line in the bottom 12%.
+    row_nz = (bg.mean(axis=2) > 25.0).mean(axis=1)
+    ground_rows = np.where((np.arange(h) > int(0.88 * h)) & (row_nz > 0.70))[0]
+    ground_y = int(ground_rows.min()) if len(ground_rows) else 195
+
+    # 2. Discover horizontal player ship band immediately above ground_y via action correlation.
+    py0, py1 = max(0, ground_y - 14), max(1, ground_y - 1)
+    p_zone = arr[:, py0:py1, :, :]
+    p_fg = p_zone.mean(axis=3) > 25.0
+    if p_fg.any():
+        p_rgb_arr = np.median(p_zone[p_fg], axis=0)
+    else:
+        p_rgb_arr = np.array([50.0, 132.0, 50.0], dtype=np.float32)
+    player_rgb = (float(p_rgb_arr[0]), float(p_rgb_arr[1]), float(p_rgb_arr[2]))
+
+    # Measure player horizontal range & speed from raw RGB tracks.
+    pxs, dxs = [], []
+    prev_px = None
+    r_set, l_set = set(right_actions), set(left_actions)
+    for t in range(len(screens)):
+        patch = arr[t, py0:py1, :, :].astype(np.float32)
+        m = np.abs(patch - p_rgb_arr).mean(axis=2) < 28.0
+        xs = np.where(m.any(axis=0))[0]
+        px = float(xs.mean()) if len(xs) >= 3 else None
+        if px is not None:
+            pxs.append(px)
+        if prev_px is not None and px is not None and t > 0:
+            dx = abs(px - prev_px)
+            if actions[t - 1] in (r_set | l_set) and 0.5 <= dx <= 12.0:
+                dxs.append(dx)
+        prev_px = px
+    player_speed = float(np.median(dxs)) if dxs else 3.0
+    play_x_min = max(8, int(min(pxs) - 6)) if pxs else 20
+    play_x_max = min(w - 8, int(max(pxs) + 6)) if pxs else 140
+
+    # 3. Discover destructible static shield band above player_y_band in median background.
+    sy_lo, sy_hi = max(0, py0 - 34), max(1, py0 - 6)
+    s_zone = bg[sy_lo:sy_hi, :, :]
+    s_fg = s_zone.mean(axis=2) > 25.0
+    s_rows = np.where(s_fg.mean(axis=1) > 0.05)[0]
+    if len(s_rows) >= 3:
+        shield_y_band = (int(sy_lo + s_rows.min()), int(sy_lo + s_rows.max()))
+        s_rgb_arr = np.median(s_zone[s_fg], axis=0)
+    else:
+        shield_y_band = (157, 174)
+        s_rgb_arr = np.array([181.0, 83.0, 40.0], dtype=np.float32)
+    shield_rgb = (float(s_rgb_arr[0]), float(s_rgb_arr[1]), float(s_rgb_arr[2]))
+
+    # 4. Discover marching alien formation RGB & top boundary from moving foreground above shields.
+    ay_lo, ay_hi = int(0.13 * h), max(int(0.15 * h), shield_y_band[0] - 4)
+    a_zone = arr[::2, ay_lo:ay_hi, :, :]
+    a_diff = diff[::2, ay_lo:ay_hi, :] & (a_zone.mean(axis=3) > 35.0)
+    if a_diff.any():
+        a_rgb_arr = np.median(a_zone[a_diff], axis=0)
+    else:
+        a_rgb_arr = np.array([134.0, 134.0, 29.0], dtype=np.float32)
+    alien_rgb = (float(a_rgb_arr[0]), float(a_rgb_arr[1]), float(a_rgb_arr[2]))
+    alien_y_min = ay_lo
+
+    return CombatPixelLayout(
+        play_x_min=play_x_min,
+        play_x_max=play_x_max,
+        alien_y_min=alien_y_min,
+        shield_y_band=shield_y_band,
+        player_y_band=(py0, py1),
+        ground_y=ground_y,
+        player_rgb=player_rgb,
+        alien_rgb=alien_rgb,
+        shield_rgb=shield_rgb,
+        player_speed=player_speed,
+        screen_w=w,
+    )
+
+
+def extract_combat_entities(
+    screen: np.ndarray,
+    layout: CombatPixelLayout,
+) -> Tuple[Optional[float], List[Tuple[float, float]], List[Tuple[float, float]]]:
+    """Extract ``(player_x, aliens[(x, y), ...], projectiles[(x, y), ...])``
+    from one raw RGB frame (zero RAM reads)."""
+    scr = screen.astype(np.float32)
+    py0, py1 = layout.player_y_band
+    p_rgb = np.asarray(layout.player_rgb, dtype=np.float32)
+    a_rgb = np.asarray(layout.alien_rgb, dtype=np.float32)
+    s_rgb = np.asarray(layout.shield_rgb, dtype=np.float32)
+
+    # 1. Player ship horizontal position.
+    p_mask = np.abs(scr[py0:py1] - p_rgb).mean(axis=2) < 30.0
+    pxs = np.where(p_mask.any(axis=0))[0]
+    player_x = float(pxs.mean()) if len(pxs) >= 3 else None
+
+    # 2. Marching alien formation centers (clustered by contiguous y-bands then x-blobs).
+    y0, y1 = layout.alien_y_min, py0 - 2
+    field = scr[y0:y1]
+    a_mask = np.abs(field - a_rgb).mean(axis=2) < 32.0
+    aliens: List[Tuple[float, float]] = []
+    ay_rows = np.where(a_mask.any(axis=1))[0]
+    if len(ay_rows):
+        r_splits = np.where(np.diff(ay_rows) > 3)[0] + 1
+        for r_band in np.split(ay_rows, r_splits):
+            if len(r_band) < 3:
+                continue
+            r0, r1 = int(r_band[0]), int(r_band[-1]) + 1
+            cy = float(0.5 * (r0 + r1) + y0)
+            xs = np.where(a_mask[r0:r1].any(axis=0))[0]
+            if not len(xs):
+                continue
+            c_splits = np.where(np.diff(xs) > 3)[0] + 1
+            for c_seg in np.split(xs, c_splits):
+                if 3 <= len(c_seg) <= 14:
+                    aliens.append((float(0.5 * (c_seg[0] + c_seg[-1])), cy))
+
+    # 3. Projectiles (small bright vertical streaks excluding aliens, shields, and player).
+    bright = field.mean(axis=2) > 45.0
+    s_mask = np.abs(field - s_rgb).mean(axis=2) < 34.0
+    p_in_field = np.abs(field - p_rgb).mean(axis=2) < 30.0
+    proj_mask = bright & (~a_mask) & (~s_mask) & (~p_in_field)
+    projectiles: List[Tuple[float, float]] = []
+    p_cols = np.where(proj_mask.any(axis=0))[0]
+    if len(p_cols):
+        x_splits = np.where(np.diff(p_cols) > 2)[0] + 1
+        for x_seg in np.split(p_cols, x_splits):
+            if len(x_seg) > 5:
+                continue
+            x0c, x1c = int(x_seg[0]), int(x_seg[-1]) + 1
+            ys = np.where(proj_mask[:, x0c:x1c].any(axis=1))[0]
+            if not len(ys):
+                continue
+            y_splits = np.where(np.diff(ys) > 4)[0] + 1
+            for y_seg in np.split(ys, y_splits):
+                if 2 <= len(y_seg) <= 14:
+                    projectiles.append((float(0.5 * (x0c + x1c)), float(0.5 * (y_seg[0] + y_seg[-1]) + y0)))
+
+    return player_x, aliens, projectiles
+
+
+
 

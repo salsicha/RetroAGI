@@ -1,0 +1,11 @@
+{
+  "alien_drop": 6.0,
+  "alien_speed": 0.45,
+  "alien_y_min": 27.0,
+  "bullet_speed": 4.0,
+  "player_speed": 2.0,
+  "player_y": 187.5,
+  "shield_y": 166.5,
+  "x_max": 125.0,
+  "x_min": 31.0
+}
