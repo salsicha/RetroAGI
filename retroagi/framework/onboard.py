@@ -22,21 +22,477 @@ Usage:
 
 import argparse
 import json
-from pathlib import Path
+import random
 import time
-from typing import Dict, List
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from .agent import Agent, play
+from .chooser import OutcomeChooser, network_choosers
+from .fast_skill import CompiledSkillPolicy
+from .interfaces import Candidate, Step
+from .outcome_network import ChoiceSpec, Kind, OutcomeConfig, TokenGroup
 from .world_distill import (
     CompiledInteractionWorld,
     CompiledScrollingWorld,
+    HybridODEModel,
     discover_pixel_interactions,
     discover_pixel_world,
     discover_scrolling_world,
     distill_hybrid_ode,
     distill_sparse_ode,
 )
+
+# ---------------------------------------------------------------------------
+# Generic Zero-Code AutoContinuousDomain (Stage 1 -> Stage 2 -> Zero-Shot)
+# ---------------------------------------------------------------------------
+
+_AUTO_CHOICES = (
+    ("skill", 14),
+    ("skill", 26),
+    ("cruise", 14),
+    ("stabilize", 12),
+    ("brake", 10),
+)
+
+
+@dataclass(frozen=True)
+class _AutoChoice:
+    kind: str
+    hold: int = 14
+
+
+@dataclass
+class _AutoState:
+    obs: np.ndarray
+    score: float = 0.0
+    step_count: int = 0
+    decidable: bool = True
+
+    def copy(self) -> "_AutoState":
+        return _AutoState(
+            obs=self.obs.copy(),
+            score=self.score,
+            step_count=self.step_count,
+            decidable=self.decidable,
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, _AutoState):
+            return False
+        return np.allclose(self.obs, other.obs, atol=1e-6) and self.step_count == other.step_count
+
+
+class _AutoSpace:
+    new_ground = 6.0
+
+    def __init__(self, obs_dim: int, obs_mean: np.ndarray, obs_std: np.ndarray):
+        self.obs_dim = obs_dim
+        self.obs_mean = obs_mean.astype(np.float32)
+        self.obs_std = np.maximum(obs_std.astype(np.float32), 1e-2)
+        self.spec = ChoiceSpec(
+            groups=(
+                TokenGroup(
+                    name="body",
+                    slots=0,
+                    width=obs_dim,
+                    heads=len(_AUTO_CHOICES),
+                    scale=(1.0,) * obs_dim,
+                ),
+            ),
+            kinds=(Kind(name="gait", group=0, first=0, modifiers=len(_AUTO_CHOICES)),),
+        )
+
+    def candidates(self, state: _AutoState) -> List[Candidate]:
+        return [
+            Candidate(choice=_AutoChoice(kind=k, hold=h), kind=0, ref=None, modifier=i)
+            for i, (k, h) in enumerate(_AUTO_CHOICES)
+        ]
+
+    def tokens(self, state: _AutoState) -> Tuple[List[np.ndarray], dict]:
+        vec = np.clip((state.obs.astype(np.float32) - self.obs_mean) / self.obs_std, -5.0, 5.0)
+        return [vec], {}
+
+    def place(self, state: _AutoState) -> Tuple[float, None]:
+        return float(state.score + 0.5 * state.step_count), None
+
+    def signature(self, candidate: Candidate, state: _AutoState) -> Tuple[str, int]:
+        return candidate.choice.kind, candidate.choice.hold
+
+    def waits(self, candidate: Candidate) -> bool:
+        return candidate.choice.kind == "brake"
+
+    def still(self, candidate: Candidate) -> bool:
+        return False
+
+    def changing(self, state: _AutoState) -> bool:
+        return True
+
+
+class _AutoController:
+    def __init__(self, skill: CompiledSkillPolicy, act_dim: int, act_scale: float):
+        self.skill = skill
+        self.act_dim = act_dim
+        self.act_scale = float(act_scale)
+        self.choice: Optional[_AutoChoice] = None
+        self.event: Optional[str] = None
+        self.frame = 0
+
+    def observe(self, state: _AutoState) -> None:
+        pass
+
+    def another(self) -> "_AutoController":
+        return _AutoController(self.skill, self.act_dim, self.act_scale)
+
+    def start(self, choice: _AutoChoice, state: _AutoState) -> None:
+        self.choice = choice
+        self.event = None
+        self.frame = 0
+
+    def press(self, state: _AutoState) -> np.ndarray:
+        if self.choice is None or self.event is not None:
+            return np.zeros(self.act_dim, dtype=np.float32)
+        self.frame += 1
+        u_base = np.asarray(self.skill.act(state.obs.astype(np.float32)), dtype=np.float64).reshape(self.act_dim)
+        k = self.choice.kind
+        if k == "skill":
+            u = u_base
+        elif k == "cruise":
+            u = 0.80 * u_base
+        elif k == "stabilize":
+            u = 0.55 * u_base
+        else:
+            u = 0.25 * u_base
+        if self.frame >= self.choice.hold:
+            self.event = "done"
+        return np.clip(u, -self.act_scale, self.act_scale).astype(np.float32)
+
+
+class _AutoBehaviour:
+    def __init__(self):
+        self.rng = random.Random(0)
+
+    def reset(self, seed: int) -> None:
+        self.rng = random.Random(seed * 6197 + 13)
+
+    def decide(self, state: _AutoState, last_event=None, last_choice=None) -> _AutoChoice:
+        if self.rng.random() < 0.45:
+            k, h = self.rng.choice(_AUTO_CHOICES)
+            return _AutoChoice(k, h)
+        return _AutoChoice("skill", 14)
+
+
+class _AutoPracticeWorld:
+    settled = True
+
+    def __init__(
+        self,
+        hybrid: HybridODEModel,
+        obs_init: np.ndarray,
+        obs_low: np.ndarray,
+        obs_high: np.ndarray,
+        rew_w: np.ndarray,
+        act_dim: int,
+        act_scale: float,
+        seed: int = 0,
+        max_steps: int = 200,
+    ):
+        self.hybrid = hybrid
+        self.obs_init = obs_init
+        self.obs_low = obs_low
+        self.obs_high = obs_high
+        self.rew_w = rew_w
+        self.act_dim = act_dim
+        self.act_scale = act_scale
+        self.seed = seed
+        self.budget = max_steps
+        self.max_steps = max_steps
+        self.state = _AutoState(obs=obs_init.copy())
+        self.finished = False
+        self.died = False
+
+    def reset(self) -> None:
+        rng = np.random.default_rng(self.seed * 7919 + 11)
+        noise = rng.normal(0.0, 0.04, size=self.obs_init.shape)
+        self.state = _AutoState(obs=(self.obs_init + noise).astype(np.float64))
+        self.finished = False
+        self.died = False
+
+    def step(self, action) -> Step:
+        u = np.clip(np.asarray(action, dtype=np.float64).reshape(self.act_dim), -self.act_scale, self.act_scale)
+        phi = np.concatenate([self.state.obs, u, np.array([1.0], dtype=np.float64)])
+        mode = 1 if float(self.state.obs[0]) >= 0.0 else 0
+        if mode not in self.hybrid._W:
+            mode = next(iter(self.hybrid._W))
+        nobs = self.state.obs + self.hybrid.predict_delta(phi, mode)
+        nobs = np.clip(nobs, -50.0, 50.0)
+        r = float(np.concatenate([nobs, u, np.array([1.0])]) @ self.rew_w)
+        self.state.obs = nobs
+        self.state.score += r
+        self.state.step_count += 1
+        out_of_bounds = bool(np.any(nobs < self.obs_low) or np.any(nobs > self.obs_high) or not np.all(np.isfinite(nobs)))
+        if out_of_bounds:
+            self.died = True
+            return Step(over=True, died=True, finished=False)
+        if self.state.step_count >= self.max_steps:
+            self.finished = True
+            return Step(over=True, died=False, finished=True)
+        return Step()
+
+    def snapshot(self):
+        return (self.state.copy(), self.finished, self.died)
+
+    def restore(self, saved) -> None:
+        st, fin, died = saved
+        self.state = st.copy()
+        self.finished = fin
+        self.died = died
+
+    @property
+    def progress(self) -> float:
+        return self.state.score + 0.5 * self.state.step_count
+
+    furthest = progress
+
+    @property
+    def score(self) -> float:
+        return self.state.score
+
+    @property
+    def passed(self) -> bool:
+        return self.finished
+
+    def close(self) -> None:
+        pass
+
+
+class _AutoTruthSource:
+    def reset(self) -> None:
+        pass
+
+    def read(self, world: _AutoPracticeWorld) -> _AutoState:
+        return world.state.copy()
+
+    def acted(self, action) -> None:
+        pass
+
+
+class _AutoRealWorld:
+    settled = True
+    _next_seed = 0
+
+    def __init__(self, env_id: str, eff_obs_dim: int, max_steps: int = 200):
+        import gymnasium as gym
+
+        self.env = gym.make(env_id)
+        self.eff_obs_dim = eff_obs_dim
+        self.max_steps = max_steps
+        self.obs = None
+        self.steps = 0
+        self.total_reward = 0.0
+        self._seed = _AutoRealWorld._next_seed
+        _AutoRealWorld._next_seed += 1
+
+    def reset(self) -> None:
+        self._seed += 1
+        obs, _ = self.env.reset(seed=self._seed * 41 + 3)
+        self.obs = np.asarray(obs, dtype=np.float64).reshape(-1)[: self.eff_obs_dim]
+        self.steps = 0
+        self.total_reward = 0.0
+
+    def step(self, action) -> Step:
+        obs, reward, term, trunc, _ = self.env.step(np.asarray(action, dtype=np.float32))
+        self.obs = np.asarray(obs, dtype=np.float64).reshape(-1)[: self.eff_obs_dim]
+        self.steps += 1
+        self.total_reward += float(reward)
+        if term:
+            return Step(over=True, died=True, finished=False)
+        if trunc or self.steps >= self.max_steps:
+            return Step(over=True, died=False, finished=True)
+        return Step()
+
+    @property
+    def progress(self) -> float:
+        return self.total_reward
+
+    furthest = progress
+
+    @property
+    def score(self) -> float:
+        return self.total_reward
+
+    def close(self) -> None:
+        self.env.close()
+
+
+class _AutoRealSource:
+    def reset(self) -> None:
+        pass
+
+    def read(self, world: _AutoRealWorld) -> _AutoState:
+        return _AutoState(obs=world.obs.copy(), score=world.total_reward, step_count=world.steps)
+
+    def acted(self, action) -> None:
+        pass
+
+
+class AutoContinuousDomain:
+    """Zero-boilerplate Domain built dynamically in-memory for ANY unseen
+    continuous-control Gymnasium/MuJoCo environment ID (zero domain files!)."""
+
+    modes = ("run",)
+    wait_between_runs = False
+    ends = ("done", "infeasible", "timeout", "died", "finished")
+    longest = 32
+    pace = 1.0
+    practices = ("level",)
+    sources = ("memory",)
+    parts = {}
+    network_parts = ()
+
+    def __init__(
+        self,
+        env_id: str,
+        hybrid: HybridODEModel,
+        skill: CompiledSkillPolicy,
+        obs_init: np.ndarray,
+        obs_mean: np.ndarray,
+        obs_std: np.ndarray,
+        obs_low: np.ndarray,
+        obs_high: np.ndarray,
+        rew_w: np.ndarray,
+        act_dim: int,
+        act_scale: float,
+        max_steps: int = 200,
+    ):
+        self.name = f"auto_{_slug(env_id)}"
+        self.env_id = env_id
+        self.hybrid = hybrid
+        self.skill = skill
+        self.obs_init = obs_init
+        self.obs_low = obs_low
+        self.obs_high = obs_high
+        self.rew_w = rew_w
+        self.act_dim = act_dim
+        self.act_scale = act_scale
+        self.max_steps = max_steps
+        self.idle = np.zeros(act_dim, dtype=np.float32)
+        self.chosen = {}
+        self.space = _AutoSpace(len(obs_init), obs_mean, obs_std)
+
+    def controller(self) -> _AutoController:
+        return _AutoController(self.skill, self.act_dim, self.act_scale)
+
+    def chooser(self, predictor, mode: str) -> OutcomeChooser:
+        return OutcomeChooser(predictor, self.space, 0.0, self.pace)
+
+    def behaviour(self, mode: str) -> _AutoBehaviour:
+        return _AutoBehaviour()
+
+    def practice(self, seed: int, kind: str = "level") -> _AutoPracticeWorld:
+        return _AutoPracticeWorld(
+            self.hybrid,
+            self.obs_init,
+            self.obs_low,
+            self.obs_high,
+            self.rew_w,
+            self.act_dim,
+            self.act_scale,
+            seed=seed,
+            max_steps=self.max_steps,
+        )
+
+    def truth_source(self) -> _AutoTruthSource:
+        return _AutoTruthSource()
+
+    def explore(self, state, candidates, rng):
+        return None
+
+    def probes(self, state) -> list:
+        return []
+
+    def escapes(self, state) -> list:
+        return []
+
+    def real_world(self, level: str = "Standard", start_state=None) -> _AutoRealWorld:
+        return _AutoRealWorld(self.env_id, len(self.obs_init), max_steps=self.max_steps)
+
+    def source(self, kind: str = "memory", level: str = "Standard", vision: str = None) -> _AutoRealSource:
+        return _AutoRealSource()
+
+
+def _train_and_eval_auto_domain(
+    dom: AutoContinuousDomain,
+    work_dir: Path,
+    *,
+    train_levels: int = 60,
+    fresh_levels: int = 15,
+    train_steps: int = 1800,
+    real_runs: int = 5,
+) -> dict:
+    """Run Stage 2 (snapshot-and-branch sampling + OutcomeNetwork training)
+    entirely inside ``dom``'s compiled pure-NumPy world, then evaluate zero-shot
+    on the real unseen environment!"""
+    from .sampling import sample as sample_one
+    from .training import train as train_outcome
+
+    data_dir = work_dir / "data_train"
+    fresh_dir = work_dir / "data_fresh"
+    net_dir = work_dir / "outcome_net"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    fresh_dir.mkdir(parents=True, exist_ok=True)
+
+    t0 = time.perf_counter()
+    n_choices = 0
+    for s in range(train_levels):
+        shard = sample_one(dom, s, "run", kind="level", then=0)
+        n_choices += int(len(shard["outcomes"]))
+        np.savez_compressed(data_dir / f"level_{s:05d}.npz", **shard)
+    for s in range(fresh_levels):
+        shard = sample_one(dom, 10000 + s, "run", kind="level", then=0)
+        np.savez_compressed(fresh_dir / f"level_{s:05d}.npz", **shard)
+    sample_s = time.perf_counter() - t0
+
+    t1 = time.perf_counter()
+    train_outcome(
+        dom,
+        str(data_dir),
+        str(fresh_dir),
+        str(net_dir),
+        steps=train_steps,
+        config=OutcomeConfig(width=64, layers=2, heads=4),
+        half_life=0.0,
+    )
+    train_s = time.perf_counter() - t1
+
+    mc = network_choosers(dom, str(net_dir / "outcome.pt"))
+    src = dom.source("memory")
+    scores, lens, fins = [], [], 0
+    for r in range(real_runs):
+        w = dom.real_world()
+        ag = Agent(src, mc, dom.controller, dom.idle)
+        ag.reset(r, "run")
+        res = play(w, ag, dom.max_steps, 0)
+        scores.append(float(w.score))
+        lens.append(int(res["frames"]))
+        fins += int(res["end"] == "finished")
+        w.close()
+
+    return {
+        "stage2_choices": n_choices,
+        "sample_s": round(sample_s, 2),
+        "train_s": round(train_s, 2),
+        "real_runs": real_runs,
+        "real_finished": fins,
+        "real_mean_score": round(float(np.mean(scores)), 1),
+        "real_std_score": round(float(np.std(scores)), 1),
+        "real_max_score": round(float(np.max(scores)), 1),
+        "real_mean_frames": round(float(np.mean(lens)), 1),
+        "model_path": str(net_dir / "outcome.pt"),
+    }
 
 
 def _slug(env_id: str) -> str:
@@ -67,7 +523,10 @@ def onboard_env(
     seed: int = 0,
     out_path: Path | None = None,
     distill_skill: bool = False,
-    skill_rounds: int = 12,
+    train_stage2: bool = False,
+    skill_rounds: int = 16,
+    train_steps: int = 1800,
+    real_runs: int = 5,
 ) -> dict:
     """Automatically inspect ``env_id``, run the appropriate Stage 1 distiller,
     benchmark compiled pure-NumPy speed, and return a structured report."""
@@ -186,7 +645,8 @@ def onboard_env(
         act_dim = int(np.prod(act_space.shape)) if is_cont else 1
         obs, _ = env.reset(seed=seed)
         obs = np.asarray(obs, dtype=np.float64).reshape(-1)[:eff_obs_dim]
-        X_obs, U_act, dY, modes = [], [], [], []
+        init_obs_list = [obs.copy()]
+        X_obs, U_act, dY, R_rew, modes = [], [], [], [], []
         for t in range(steps):
             if is_cont:
                 u = rng.uniform(act_space.low, act_space.high).astype(np.float32)
@@ -194,22 +654,25 @@ def onboard_env(
             else:
                 u = int(rng.integers(0, act_space.n))
                 u_vec = np.array([float(u)], dtype=np.float64)
-            nobs, _, term, trunc, _ = env.step(u)
+            nobs, r, term, trunc, _ = env.step(u)
             nobs = np.asarray(nobs, dtype=np.float64).reshape(-1)[:eff_obs_dim]
             X_obs.append(obs)
             U_act.append(u_vec)
             dY.append(nobs - obs)
+            R_rew.append(float(r))
             modes.append(1 if float(obs[0]) >= 0.0 else 0)
             obs = nobs
             if term or trunc:
                 obs, _ = env.reset(seed=seed + t + 1)
                 obs = np.asarray(obs, dtype=np.float64).reshape(-1)[:eff_obs_dim]
+                init_obs_list.append(obs.copy())
         env.close()
 
         X_arr = np.asarray(X_obs, dtype=np.float64)
         U_arr = np.asarray(U_act, dtype=np.float64)
         dY_arr = np.asarray(dY, dtype=np.float64)
-        if eff_obs_dim <= 6:
+        R_arr = np.asarray(R_rew, dtype=np.float64)
+        if eff_obs_dim <= 6 and not train_stage2:
             ode = distill_sparse_ode(X_arr, U_arr, dY_arr, trig_dims=(0,), search_freq=True, threshold=1e-4)
             preds = np.stack([ode.predict_delta(X_arr[i], U_arr[i]) for i in range(len(X_arr))], axis=0)
             err1 = float(np.mean(np.abs(preds - dY_arr)))
@@ -250,24 +713,74 @@ def onboard_env(
                 "compiled_fps": round(fps, 1),
                 "distill_s": round(time.perf_counter() - t0, 2),
             }
-            if distill_skill and is_cont:
+            if (distill_skill or train_stage2) and is_cont:
                 from .skill_distill import distill_mbpo_skill
 
-                def _factory():
-                    e = gym.make(env_id)
-                    return e
+                act_scale = float(np.max(np.abs(act_space.high)))
+
+                class _SliceEnv:
+                    def __init__(self):
+                        self.env = gym.make(env_id)
+
+                    def reset(self, seed=None):
+                        o, inf = self.env.reset(seed=seed)
+                        return np.asarray(o, dtype=np.float32).reshape(-1)[:eff_obs_dim], inf
+
+                    def step(self, a):
+                        o, r, tm, tr, inf = self.env.step(a)
+                        return np.asarray(o, dtype=np.float32).reshape(-1)[:eff_obs_dim], r, tm, tr, inf
+
+                    def close(self):
+                        self.env.close()
 
                 pol, sstats = distill_mbpo_skill(
-                    _factory,
-                    obs_dim=obs_dim,
+                    _SliceEnv,
+                    obs_dim=eff_obs_dim,
                     act_dim=act_dim,
-                    act_scale=float(np.max(np.abs(act_space.high))),
+                    act_scale=act_scale,
+                    init_steps=2000,
                     rounds=skill_rounds,
+                    steps_per_round=600,
+                    episode_len=200,
+                    max_horizon=5,
+                    sac_updates=450,
                     seed=seed,
                 )
                 report["skill_distill"] = sstats
                 if out_path is not None:
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
                     pol.save(out_path.with_suffix(".skill.json"))
+
+                if train_stage2:
+                    # Ridge-fit linear reward surrogate + generous empirical bounds for AutoContinuousDomain.
+                    reg_I = 1e-2 * np.eye(Phi.shape[1])
+                    rew_w = np.linalg.solve(Phi.T @ Phi + reg_I, Phi.T @ R_arr)
+                    obs_init = np.mean(np.asarray(init_obs_list), axis=0)
+                    obs_mean = np.mean(X_arr, axis=0)
+                    obs_std = np.std(X_arr, axis=0)
+                    obs_low = np.min(X_arr, axis=0) - 3.0 * np.maximum(obs_std, 0.5)
+                    obs_high = np.max(X_arr, axis=0) + 3.0 * np.maximum(obs_std, 0.5)
+                    auto_dom = AutoContinuousDomain(
+                        env_id=env_id,
+                        hybrid=hybrid,
+                        skill=pol,
+                        obs_init=obs_init,
+                        obs_mean=obs_mean,
+                        obs_std=obs_std,
+                        obs_low=obs_low,
+                        obs_high=obs_high,
+                        rew_w=rew_w,
+                        act_dim=act_dim,
+                        act_scale=act_scale,
+                        max_steps=200,
+                    )
+                    work_dir = (out_path.parent / f"auto_{_slug(env_id)}") if out_path else Path(f"artifacts/onboard/auto_{_slug(env_id)}")
+                    report["stage2_zero_code"] = _train_and_eval_auto_domain(
+                        auto_dom,
+                        work_dir,
+                        train_steps=train_steps,
+                        real_runs=real_runs,
+                    )
 
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -276,13 +789,16 @@ def onboard_env(
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Turnkey Stage 1 auto-onboarding for any Gymnasium/MuJoCo/ALE env")
+    parser = argparse.ArgumentParser(description="Turnkey Stage 1 (+ zero-code Stage 2) auto-onboarding CLI")
     parser.add_argument("--env", required=True, help="Gymnasium / MuJoCo / ALE environment ID")
     parser.add_argument("--steps", type=int, default=450)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--distill-skill", action="store_true")
-    parser.add_argument("--skill-rounds", type=int, default=12)
+    parser.add_argument("--train", action="store_true", help="Run zero-code Stage 2 OutcomeNetwork + zero-shot real eval")
+    parser.add_argument("--skill-rounds", type=int, default=16)
+    parser.add_argument("--train-steps", type=int, default=1800)
+    parser.add_argument("--real-runs", type=int, default=5)
     args = parser.parse_args(argv)
 
     out = args.out or Path(f"artifacts/onboard/{_slug(args.env)}.json")
@@ -292,7 +808,10 @@ def main(argv=None) -> int:
         seed=args.seed,
         out_path=out,
         distill_skill=args.distill_skill,
+        train_stage2=args.train,
         skill_rounds=args.skill_rounds,
+        train_steps=args.train_steps,
+        real_runs=args.real_runs,
     )
     summary = {k: v for k, v in rep.items() if k != "spec"}
     print(f"Onboarded {args.env} -> {out}")
