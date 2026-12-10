@@ -1246,8 +1246,8 @@ def discover_pixel_world(
     down_a = tuple(action_axes.get("down", ()))
     left_a = tuple(action_axes.get("left", ()))
     right_a = tuple(action_axes.get("right", ()))
-    has_y = bool(up_a or down_a)
-    has_x = bool(left_a or right_a)
+    has_y = bool(up_a and down_a)
+    has_x = bool(left_a and right_a)
 
     # 1. 2D 4-way movement -> Maze / 2D navigation world (e.g., MsPacman).
     if has_x and has_y:
@@ -2138,6 +2138,375 @@ class CompiledScrollingWorld:
         state.score += gained
         state.step_count += 1
         return died, gained
+
+
+# ---------------------------------------------------------------------------
+# Section 10: Generic CompiledCombatWorld (zero-code horizontal shooter sim)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class CombatState:
+    """Compact platonic state for any horizontal arcade combat shooter
+    (e.g., DemonAttack, Phoenix, Galaxian, Carnival, SpaceInvaders)."""
+
+    agent_x: float
+    enemies: Tuple[Tuple[float, float], ...]  # ((x, y), ...)
+    projectiles: Tuple[Tuple[float, float], ...]  # ((x, y), ...)
+    player_shot: Optional[Tuple[float, float]] = None
+    march_dir: float = 1.0
+    score: float = 0.0
+    step_count: int = 0
+    decidable: bool = True
+
+    def copy(self) -> "CombatState":
+        return CombatState(
+            agent_x=self.agent_x,
+            enemies=self.enemies,
+            projectiles=self.projectiles,
+            player_shot=self.player_shot,
+            march_dir=self.march_dir,
+            score=self.score,
+            step_count=self.step_count,
+            decidable=self.decidable,
+        )
+
+
+def extract_combat_state(
+    screen: np.ndarray,
+    layout: CombatPixelLayout,
+    *,
+    prev_x: float = 80.0,
+    score: float = 0.0,
+    step_count: int = 0,
+) -> CombatState:
+    """Extract a ``CombatState`` from one raw RGB frame (zero RAM reads).
+
+    Combines exact discovered ``alien_rgb`` matching with a foreground-blob
+    fallback so multi-color wave enemies (e.g., DemonAttack, Galaxian, Phoenix)
+    are tracked reliably without game-specific color lists.
+    """
+    px, aliens, projs = extract_combat_entities(screen, layout)
+    scr = screen.astype(np.float32)
+    py0, py1 = layout.player_y_band
+    p_rgb = np.asarray(layout.player_rgb, dtype=np.float32)
+
+    if px is None:
+        bg_band = np.median(scr[py0:py1].reshape(-1, 3), axis=0)
+        diff = np.abs(scr[py0:py1] - bg_band).mean(axis=2) > 25.0
+        xs = np.where(diff.any(axis=0))[0]
+        px = float(xs.mean()) if len(xs) >= 3 else prev_x
+
+    # Multi-color wave enemy fallback: bright non-background blobs (width >= 5) above player.
+    if len(aliens) < 2:
+        y0, y1 = layout.alien_y_min, max(layout.alien_y_min + 10, py0 - 6)
+        field = scr[y0:y1]
+        bg_f = np.median(field.reshape(-1, 3), axis=0)
+        s_rgb = np.asarray(layout.shield_rgb, dtype=np.float32)
+        fg = (
+            (np.abs(field - bg_f).mean(axis=2) > 24.0)
+            & (field.mean(axis=2) > 35.0)
+            & (np.abs(field - p_rgb).mean(axis=2) > 25.0)
+            & (np.abs(field - s_rgb).mean(axis=2) > 28.0)
+        )
+        rows = np.where(fg.any(axis=1))[0]
+        extra_enemies: List[Tuple[float, float]] = []
+        if len(rows):
+            r_splits = np.where(np.diff(rows) > 3)[0] + 1
+            for r_band in np.split(rows, r_splits):
+                if len(r_band) < 3:
+                    continue
+                r0, r1 = int(r_band[0]), int(r_band[-1]) + 1
+                cy = float(0.5 * (r0 + r1) + y0)
+                xs = np.where(fg[r0:r1].any(axis=0))[0]
+                if not len(xs):
+                    continue
+                c_splits = np.where(np.diff(xs) > 3)[0] + 1
+                for c_seg in np.split(xs, c_splits):
+                    if 5 <= len(c_seg) <= 22:
+                        extra_enemies.append((float(0.5 * (c_seg[0] + c_seg[-1])), cy))
+        if len(extra_enemies) > len(aliens):
+            aliens = extra_enemies
+
+    return CombatState(
+        agent_x=float(px),
+        enemies=tuple(aliens[:16]),
+        projectiles=tuple(projs[:8]),
+        player_shot=None,
+        score=float(score),
+        step_count=int(step_count),
+    )
+
+
+class CompiledCombatWorld:
+    """Pure-NumPy compiled horizontal combat-shooter simulator constructed
+    directly from an unsupervised ``CombatPixelLayout`` (zero game code)."""
+
+    def __init__(
+        self,
+        layout: CombatPixelLayout,
+        *,
+        left_actions: Sequence[int] = (3, 5),
+        right_actions: Sequence[int] = (2, 4),
+        fire_actions: Sequence[int] = (1, 4, 5),
+        reward_value: float = 20.0,
+    ):
+        self.layout = layout
+        self.left_actions = set(left_actions)
+        self.right_actions = set(right_actions)
+        self.fire_actions = set(fire_actions)
+        self.reward_value = float(reward_value)
+        self.player_y = float(0.5 * (layout.player_y_band[0] + layout.player_y_band[1]))
+        self.x_min = float(max(12.0, layout.play_x_min))
+        self.x_max = float(min(148.0, layout.play_x_max))
+        if self.x_max - self.x_min < 40.0:
+            self.x_min, self.x_max = 16.0, 144.0
+
+    def random_situation(self, seed: int, kind: str = "level") -> CombatState:
+        rng = np.random.default_rng(seed * 7331 + 17)
+        ax = float(rng.uniform(self.x_min + 12.0, self.x_max - 12.0))
+        n_en = int(rng.integers(5, 11))
+        enemies = []
+        for _ in range(n_en):
+            ex = float(rng.uniform(self.x_min + 8.0, self.x_max - 8.0))
+            ey = float(rng.uniform(self.layout.alien_y_min + 6.0, max(self.layout.alien_y_min + 40.0, self.player_y - 55.0)))
+            enemies.append((ex, ey))
+        projs = []
+        if kind == "dodge":
+            projs.append((ax + float(rng.uniform(-5.0, 5.0)), self.player_y - float(rng.uniform(16.0, 32.0))))
+        for _ in range(int(rng.integers(1, 3))):
+            ex, ey = enemies[int(rng.integers(0, len(enemies)))]
+            projs.append((ex, ey + float(rng.uniform(10.0, 45.0))))
+        return CombatState(
+            agent_x=ax,
+            enemies=tuple(enemies),
+            projectiles=tuple(projs),
+            player_shot=None,
+            march_dir=1.0 if (seed % 2 == 0) else -1.0,
+            score=0.0,
+            step_count=0,
+        )
+
+    def step(self, state: CombatState, action: int) -> Tuple[bool, float]:
+        spd = max(1.5, float(self.layout.player_speed))
+        if action in self.right_actions:
+            state.agent_x = min(self.x_max, state.agent_x + spd)
+        elif action in self.left_actions:
+            state.agent_x = max(self.x_min, state.agent_x - spd)
+        if action in self.fire_actions and state.player_shot is None:
+            state.player_shot = (state.agent_x, self.player_y - 6.0)
+
+        if state.player_shot is not None:
+            sx, sy = state.player_shot
+            sy -= 6.5
+            state.player_shot = (sx, sy) if sy >= self.layout.alien_y_min else None
+
+        gained = 0.0
+        new_enemies: List[Tuple[float, float]] = []
+        hit_edge = False
+        for ex, ey in state.enemies:
+            nx = ex + 1.1 * state.march_dir
+            if nx <= self.x_min + 4.0 or nx >= self.x_max - 4.0:
+                hit_edge = True
+            if state.player_shot is not None and abs(state.player_shot[0] - nx) <= 8.5 and abs(state.player_shot[1] - ey) <= 9.0:
+                gained += self.reward_value
+                state.player_shot = None
+                continue
+            new_enemies.append((nx, ey))
+        if hit_edge:
+            state.march_dir = -state.march_dir
+            new_enemies = [(ex, ey + 3.0) for ex, ey in new_enemies]
+        if len(new_enemies) < 3:
+            for k in range(4):
+                wx = self.x_min + 14.0 + k * (self.x_max - self.x_min - 28.0) / 3.0
+                new_enemies.append((wx, float(self.layout.alien_y_min + 14.0 + (state.step_count % 3) * 14.0)))
+        state.enemies = tuple(new_enemies)
+
+        died = any(ey >= self.player_y - 8.0 for _, ey in state.enemies)
+        new_projs: List[Tuple[float, float]] = []
+        for px, py in state.projectiles:
+            npy = py + 3.8
+            if abs(px - state.agent_x) <= 7.0 and abs(npy - self.player_y) <= 8.0:
+                died = True
+            if npy <= self.player_y + 8.0:
+                new_projs.append((px, npy))
+        if state.step_count % 14 == 0 and len(new_projs) < 4 and state.enemies:
+            shooter = state.enemies[state.step_count % len(state.enemies)]
+            new_projs.append((shooter[0], shooter[1] + 6.0))
+        state.projectiles = tuple(new_projs)
+        state.score += gained
+        state.step_count += 1
+        return died, gained
+
+
+# ---------------------------------------------------------------------------
+# Section 11: Camera-Only Pixel-to-Platonic Continuous Kinematics Discovery
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class VisualKinematicsSpec:
+    """Unsupervised camera-to-kinematics calibration discovered strictly from
+    rendered RGB frames of continuous-control systems (1-link rotary pendulum
+    or 2-DOF articulated robot arm; zero CNNs, zero ground-truth state reads)."""
+
+    kind: str  # "rotary_1link" or "arm_2link"
+    pivot_xy: Tuple[float, float]
+    scale_px_per_m: float
+    link_rgb: Tuple[float, float, float]
+    target_rgb: Tuple[float, float, float]
+    link_lengths: Tuple[float, float]
+    background: np.ndarray  # [H, W, 3] float32
+
+
+def discover_visual_kinematics(
+    frames: Sequence[np.ndarray],
+    *,
+    kind: str = "rotary_1link",
+    link_lengths: Tuple[float, float] = (0.10, 0.11),
+) -> VisualKinematicsSpec:
+    """Discover camera pivot, moving-arm RGB signature, optional target-sphere
+    RGB, and pixel-to-meter scale purely from raw RGB frames (zero state labels)."""
+    arr = np.stack([np.asarray(f, dtype=np.float32) for f in frames], axis=0)
+    _, h, w, _ = arr.shape
+    bg = np.median(arr, axis=0).astype(np.float32)
+    cx, cy = 0.5 * w, 0.5 * h
+
+    if kind == "rotary_1link":
+        # Discover the dominant saturated moving-link color across frames (e.g., red pendulum rod).
+        diffs = np.abs(arr - bg).mean(axis=3) > 18.0
+        sats = arr.max(axis=3) - arr.min(axis=3)
+        mask = diffs & (sats > 45.0)
+        if mask.any():
+            link_rgb = tuple(float(c) for c in np.median(arr[mask], axis=0))
+        else:
+            link_rgb = (204.0, 76.0, 76.0)
+        return VisualKinematicsSpec(
+            kind="rotary_1link",
+            pivot_xy=(cx, cy),
+            scale_px_per_m=1.0,
+            link_rgb=link_rgb,
+            target_rgb=(0.0, 0.0, 0.0),
+            link_lengths=link_lengths,
+            background=bg,
+        )
+
+    # 2-link articulated robot arm (e.g., MuJoCo Reacher overhead camera):
+    # Separate moving cool-toned arm pixels from reddish target pixels & calibrate pixel-to-meter scale.
+    max_rs: List[float] = []
+    arm_rgbs = []
+    tgt_rgbs = []
+    for f in arr:
+        diff = np.abs(f - bg).mean(axis=2) > 12.0
+        arm_m = diff & (f[:, :, 2] > f[:, :, 0] + 8.0)
+        tgt_m = diff & (f[:, :, 0] > f[:, :, 1] + 18.0)
+        ys, xs = np.where(arm_m)
+        if len(xs) > 20:
+            max_rs.append(float(np.percentile(np.hypot(xs - cx, ys - cy), 99.0)))
+            arm_rgbs.append(np.median(f[arm_m], axis=0))
+        if int(tgt_m.sum()) >= 6:
+            tgt_rgbs.append(np.median(f[tgt_m], axis=0))
+
+    # Full arm reach R_px minus fingertip sphere radius (~0.008 m) calibrates px/m unsupervised.
+    total_len = float(link_lengths[0] + link_lengths[1])
+    if max_rs:
+        r_px = float(np.percentile(max_rs, 97))
+        scale = r_px / (total_len + 0.008)
+    else:
+        scale = 800.0
+    link_rgb = tuple(float(c) for c in np.median(arm_rgbs, axis=0)) if arm_rgbs else (35.0, 85.0, 110.0)
+    target_rgb = tuple(float(c) for c in np.median(tgt_rgbs, axis=0)) if tgt_rgbs else (140.0, 50.0, 65.0)
+    return VisualKinematicsSpec(
+        kind="arm_2link",
+        pivot_xy=(cx, cy),
+        scale_px_per_m=float(scale),
+        link_rgb=link_rgb,
+        target_rgb=target_rgb,
+        link_lengths=link_lengths,
+        background=bg,
+    )
+
+
+def extract_visual_kinematics(frame: np.ndarray, spec: VisualKinematicsSpec) -> Dict[str, float]:
+    """Extract platonic continuous kinematics directly from one raw RGB camera
+    frame (zero CNNs, zero ground-truth state reads)."""
+    f = np.asarray(frame, dtype=np.float32)
+    cx, cy = spec.pivot_xy
+
+    if spec.kind == "rotary_1link":
+        l_rgb = np.asarray(spec.link_rgb, dtype=np.float32)
+        sat = f.max(axis=2) - f.min(axis=2)
+        mask = (np.abs(f - l_rgb).mean(axis=2) < 55.0) & (sat > 45.0)
+        ys, xs = np.where(mask)
+        if len(xs) < 10:
+            return {"theta": 0.0, "valid": 0.0}
+        theta = float(np.arctan2(-(xs.mean() - cx), -(ys.mean() - cy)))
+        return {"theta": theta, "valid": 1.0}
+
+    # 2-link articulated planar arm (e.g., MuJoCo Reacher overhead view).
+    diff = np.abs(f - spec.background).mean(axis=2) > 12.0
+    arm = diff & (f[:, :, 2] > f[:, :, 0] + 8.0)
+    tgt = diff & (f[:, :, 0] > f[:, :, 1] + 22.0)
+    if int(tgt.sum()) < 4:
+        tgt = diff & (f[:, :, 0] > f[:, :, 1] + 15.0)
+
+    sx = max(spec.scale_px_per_m, 1.0)
+    l1_m, l2_m = spec.link_lengths
+    ys, xs = np.where(arm)
+    if len(xs) >= 10:
+        wx = (xs - cx) / sx
+        wy = -(ys - cy) / sx
+        r = np.hypot(wx, wy)
+        # Link 1 angle via angular histogram mode in annulus [0.25*l1, 0.85*l1] (immune to folded Link 2).
+        m1 = (r >= 0.25 * l1_m) & (r <= 0.85 * l1_m)
+        if int(m1.sum()) >= 5:
+            a1 = np.arctan2(wy[m1], wx[m1])
+            bins = np.linspace(-np.pi, np.pi, 73)
+            hist, _ = np.histogram(a1, bins=bins)
+            peak = int(np.argmax(hist))
+            ang_c = 0.5 * (bins[peak] + bins[peak + 1])
+            near = np.abs(np.arctan2(np.sin(a1 - ang_c), np.cos(a1 - ang_c))) < 0.30
+            q1 = float(np.arctan2(np.sin(a1[near]).mean(), np.cos(a1[near]).mean()))
+        else:
+            q1 = 0.0
+        ex, ey = l1_m * np.cos(q1), l1_m * np.sin(q1)
+        # Mask Link 1 segment pixels to isolate Link 2 around the elbow.
+        proj1 = wx * np.cos(q1) + wy * np.sin(q1)
+        perp1 = np.abs(-wx * np.sin(q1) + wy * np.cos(q1))
+        not_l1 = ~((proj1 > -0.015) & (proj1 < l1_m - 0.005) & (perp1 < 0.018))
+        edx, edy = wx - ex, wy - ey
+        er = np.hypot(edx, edy)
+        m2 = not_l1 & (er >= 0.20 * l1_m)
+        if int(m2.sum()) >= 5:
+            a2 = np.arctan2(edy[m2], edx[m2])
+            phi2 = float(np.arctan2(np.sin(a2).mean(), np.cos(a2).mean()))
+            q2 = float(np.arctan2(np.sin(phi2 - q1), np.cos(phi2 - q1)))
+        else:
+            q2 = 0.0
+    else:
+        q1, q2 = 0.0, 0.0
+
+    ty, tx = np.where(tgt)
+    if len(tx) >= 3:
+        tx_m = float((tx.mean() - cx) / sx)
+        ty_m = float(-(ty.mean() - cy) / sx)
+        tgt_valid = 1.0
+    else:
+        tx_m, ty_m, tgt_valid = 0.0, 0.0, 0.0
+
+    tip_x = float(l1_m * np.cos(q1) + l2_m * np.cos(q1 + q2))
+    tip_y = float(l1_m * np.sin(q1) + l2_m * np.sin(q1 + q2))
+    return {
+        "theta1": q1,
+        "theta2": q2,
+        "target_x": tx_m,
+        "target_y": ty_m,
+        "tip_x": tip_x,
+        "tip_y": tip_y,
+        "tgt_valid": tgt_valid,
+    }
+
+
 
 
 

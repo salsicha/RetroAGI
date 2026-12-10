@@ -32,18 +32,24 @@ import numpy as np
 
 from .agent import Agent, play
 from .chooser import OutcomeChooser, network_choosers
-from .fast_skill import CompiledSkillPolicy
+from .fast_skill import CompiledSkillPolicy, distill_fast_skill
 from .interfaces import Candidate, Step
 from .outcome_network import ChoiceSpec, Kind, OutcomeConfig, TokenGroup
 from .world_distill import (
+    CompiledCombatWorld,
     CompiledInteractionWorld,
     CompiledScrollingWorld,
     HybridODEModel,
+    InteractionState,
+    ScrollingState,
     discover_pixel_interactions,
     discover_pixel_world,
     discover_scrolling_world,
     distill_hybrid_ode,
     distill_sparse_ode,
+    extract_combat_state,
+    extract_interaction_entities,
+    extract_scrolling_entities,
 )
 
 # ---------------------------------------------------------------------------
@@ -469,7 +475,7 @@ def _train_and_eval_auto_domain(
     train_s = time.perf_counter() - t1
 
     mc = network_choosers(dom, str(net_dir / "outcome.pt"))
-    src = dom.source("memory")
+    src = dom.source(dom.sources[0])
     scores, lens, fins = [], [], 0
     for r in range(real_runs):
         w = dom.real_world()
@@ -493,6 +499,732 @@ def _train_and_eval_auto_domain(
         "real_mean_frames": round(float(np.mean(lens)), 1),
         "model_path": str(net_dir / "outcome.pt"),
     }
+
+
+# ---------------------------------------------------------------------------
+# Generic Zero-Code AutoPixelDomain (Raw RGB -> Stage 1 -> Stage 2 -> Zero-Shot)
+# ---------------------------------------------------------------------------
+
+_PIXEL_CHOICES = {
+    "combat": (
+        ("hunt_fire", 6),
+        ("left_fire", 5),
+        ("right_fire", 5),
+        ("dodge_left", 5),
+        ("dodge_right", 5),
+        ("fire_hold", 5),
+    ),
+    "interaction": (
+        ("seek", 5),
+        ("up", 4),
+        ("down", 4),
+        ("left", 5),
+        ("right", 5),
+        ("hold", 4),
+    ),
+    "scrolling": (
+        ("hunt_enemy", 6),
+        ("center_fire", 6),
+        ("left_fire", 5),
+        ("right_fire", 5),
+        ("refuel", 6),
+        ("dodge_center", 5),
+    ),
+}
+
+
+def _pixel_action_map(meanings: List[str]) -> Dict[str, int]:
+    """Map canonical action roles directly from ALE ``get_action_meanings()``."""
+    m_up = [m.upper() for m in meanings]
+
+    def _find(*names: str, default: int = 0) -> int:
+        for n in names:
+            if n in m_up:
+                return m_up.index(n)
+        for n in names:
+            for idx, u in enumerate(m_up):
+                if n in u:
+                    return idx
+        return default
+
+    noop = _find("NOOP", default=0)
+    fire = _find("FIRE", default=noop)
+    left = _find("LEFT", default=noop)
+    right = _find("RIGHT", default=noop)
+    up = _find("UP", default=noop)
+    down = _find("DOWN", default=noop)
+    leftfire = _find("LEFTFIRE", default=left if left != noop else fire)
+    rightfire = _find("RIGHTFIRE", default=right if right != noop else fire)
+    return {
+        "noop": noop,
+        "fire": fire,
+        "left": left,
+        "right": right,
+        "up": up,
+        "down": down,
+        "leftfire": leftfire,
+        "rightfire": rightfire,
+    }
+
+
+class _AutoPixelSpace:
+    new_ground = 10.0
+    MAX_OBJS = 8
+
+    def __init__(self, kind: str, engine):
+        self.kind = kind
+        self.engine = engine
+        self.choices = _PIXEL_CHOICES[kind]
+        self.spec = ChoiceSpec(
+            groups=(
+                TokenGroup(name="agent", slots=0, width=10, heads=len(self.choices), scale=(1.0,) * 10),
+                TokenGroup(name="objects", slots=self.MAX_OBJS, width=5, heads=1, scale=(1.0,) * 5),
+            ),
+            kinds=(Kind(name="act", group=0, first=0, modifiers=len(self.choices)),),
+        )
+
+    def candidates(self, state) -> List[Candidate]:
+        return [
+            Candidate(choice=_AutoChoice(kind=k, hold=h), kind=0, ref=None, modifier=i)
+            for i, (k, h) in enumerate(self.choices)
+        ]
+
+    def tokens(self, state) -> Tuple[List[np.ndarray], dict]:
+        obj_arr = np.zeros((self.MAX_OBJS, 5), dtype=np.float32)
+        if self.kind == "combat":
+            py = self.engine.player_y
+            ax = state.agent_x
+            near_e_dx, near_e_dy = 0.0, 120.0
+            if state.enemies:
+                ex, ey = min(state.enemies, key=lambda e: abs(e[0] - ax) + max(0.0, py - e[1]) * 0.4)
+                near_e_dx, near_e_dy = ex - ax, py - ey
+            near_p_dx, near_p_dy = 120.0, 120.0
+            if state.projectiles:
+                px, py_p = min(state.projectiles, key=lambda p: max(0.0, py - p[1]) + abs(p[0] - ax) * 1.5)
+                near_p_dx, near_p_dy = px - ax, py - py_p
+            body = np.array(
+                [
+                    (ax - 80.0) / 65.0,
+                    (ax - self.engine.x_min) / 60.0,
+                    (self.engine.x_max - ax) / 60.0,
+                    float(np.clip(near_e_dx / 50.0, -2.5, 2.5)),
+                    float(np.clip(near_e_dy / 120.0, 0.0, 2.0)),
+                    float(np.clip(near_p_dx / 40.0, -3.0, 3.0)),
+                    float(np.clip(near_p_dy / 100.0, 0.0, 2.0)),
+                    1.0 if state.player_shot is None else 0.0,
+                    float(len(state.enemies)) / 10.0,
+                    float(min(state.score / 500.0, 3.0)),
+                ],
+                dtype=np.float32,
+            )
+            items = [(max(0.0, py - y) + abs(x - ax) * 1.2, x - ax, py - y, -1.0) for x, y in state.projectiles]
+            items += [(max(0.0, py - y) * 0.5 + abs(x - ax), x - ax, py - y, 1.0) for x, y in state.enemies]
+            items.sort(key=lambda it: it[0])
+            for i, (_, dx, dy, ok) in enumerate(items[: self.MAX_OBJS]):
+                obj_arr[i] = [
+                    float(np.clip(dx / 50.0, -2.5, 2.5)),
+                    float(np.clip(dy / 120.0, -0.5, 2.0)),
+                    ok,
+                    1.0 if abs(dx) < 8.0 else 0.0,
+                    1.0 if (ok < 0 and dy < 45.0) else 0.0,
+                ]
+        elif self.kind == "interaction":
+            spec = self.engine.spec
+            n_lanes = max(1, len(spec.lane_bands))
+            ax, al = state.agent_x, state.agent_lane
+            min_haz, best_p, pdx, pdl = 120.0, 1e9, 0.0, 0.0
+            flat = []
+            for li, objs in enumerate(state.lane_objs):
+                for ox, ok in objs:
+                    dx, dl = ox - ax, float(li - al)
+                    dist = abs(dx) + abs(dl) * 24.0
+                    if ok < 0 and li == al:
+                        min_haz = min(min_haz, abs(dx))
+                    if ok > 0 and dist < best_p:
+                        best_p, pdx, pdl = dist, dx, dl
+                    flat.append((dist, dx, dl, float(ok)))
+            body = np.array(
+                [
+                    (ax - 80.0) / 70.0,
+                    al / float(n_lanes),
+                    1.0 if al > 0 else 0.0,
+                    1.0 if al < n_lanes - 1 else 0.0,
+                    float(np.clip(min_haz / 40.0, 0.0, 3.0)),
+                    float(np.clip(pdx / 50.0, -2.5, 2.5)),
+                    float(np.clip(pdl / 4.0, -2.0, 2.0)),
+                    float(min(state.score / 500.0, 3.0)),
+                    0.0,
+                    0.0,
+                ],
+                dtype=np.float32,
+            )
+            flat.sort(key=lambda it: it[0])
+            for i, (_, dx, dl, ok) in enumerate(flat[: self.MAX_OBJS]):
+                obj_arr[i] = [
+                    float(np.clip(dx / 50.0, -2.5, 2.5)),
+                    float(np.clip(dl / 4.0, -2.0, 2.0)),
+                    ok,
+                    1.0 if abs(dl) < 0.5 else 0.0,
+                    1.0 if (ok < 0 and abs(dx) < 25.0) else 0.0,
+                ]
+        else:  # scrolling
+            ay = self.engine.agent_y
+            ax = state.agent_x
+            l0, r0 = state.corridor[0]
+            l1, r1 = state.corridor[1]
+            l2, r2 = state.corridor[2]
+            body = np.array(
+                [
+                    (ax - 80.0) / 60.0,
+                    (ax - l0) / 40.0,
+                    (r0 - ax) / 40.0,
+                    (ax - 0.5 * (l0 + r0)) / 40.0,
+                    (ax - 0.5 * (l1 + r1)) / 40.0,
+                    (ax - 0.5 * (l2 + r2)) / 40.0,
+                    (r0 - l0) / 80.0,
+                    (r1 - l1) / 80.0,
+                    state.fuel,
+                    1.0 if state.bullet is None else 0.0,
+                ],
+                dtype=np.float32,
+            )
+            ranked = sorted(state.objects, key=lambda o: max(0.0, ay - o[1]) + abs(o[0] - ax) * 0.5)
+            for i, (ox, oy, ok) in enumerate(ranked[: self.MAX_OBJS]):
+                dx, dy = ox - ax, ay - oy
+                obj_arr[i] = [
+                    float(np.clip(dx / 50.0, -2.5, 2.5)),
+                    float(np.clip(dy / 110.0, -0.5, 2.0)),
+                    float(ok),
+                    1.0 if abs(dx) < 10.0 else 0.0,
+                    1.0 if (0.0 <= dy <= 40.0) else 0.0,
+                ]
+        return [body, obj_arr], {}
+
+    def place(self, state) -> Tuple[float, None]:
+        return float(state.score + 0.5 * state.step_count), None
+
+    def signature(self, candidate: Candidate, state) -> Tuple[str, int]:
+        return candidate.choice.kind, candidate.choice.hold
+
+    def waits(self, candidate: Candidate) -> bool:
+        return candidate.choice.kind in ("hold", "fire_hold", "dodge_center")
+
+    def still(self, candidate: Candidate) -> bool:
+        return False
+
+    def changing(self, state) -> bool:
+        return True
+
+
+def _pixel_skill_features(kind: str, engine, state, choice_kind: str) -> np.ndarray:
+    """Compact 16-D pure-NumPy feature vector for AutoPixelDomain's compiled fast skill."""
+    choices = [c[0] for c in _PIXEL_CHOICES[kind]]
+    oh = [1.0 if choice_kind == c else 0.0 for c in choices]
+    if kind == "combat":
+        py = engine.player_y
+        ax = state.agent_x
+        ex, ey = (min(state.enemies, key=lambda e: abs(e[0] - ax) + max(0.0, py - e[1]) * 0.3) if state.enemies else (80.0, 40.0))
+        px, py_p = (min(state.projectiles, key=lambda p: max(0.0, py - p[1]) + abs(p[0] - ax) * 1.5) if state.projectiles else (ax + 80.0, 20.0))
+        base = [
+            (ax - 80.0) / 65.0,
+            (ax - engine.x_min) / 60.0,
+            (engine.x_max - ax) / 60.0,
+            float(np.clip((ex - ax) / 50.0, -2.5, 2.5)),
+            float(np.clip((py - ey) / 120.0, 0.0, 2.0)),
+            float(np.clip((px - ax) / 40.0, -3.0, 3.0)),
+            float(np.clip((py - py_p) / 100.0, 0.0, 2.0)),
+            1.0 if state.player_shot is None else 0.0,
+            1.0 if (state.step_count % 2 == 0) else 0.0,
+            float(len(state.enemies)) / 10.0,
+        ]
+    elif kind == "interaction":
+        n_lanes = max(1, len(engine.spec.lane_bands))
+        ax, al = state.agent_x, state.agent_lane
+        hdx, pdx, pdl, best_p = 80.0, 0.0, 0.0, 1e9
+        for li, objs in enumerate(state.lane_objs):
+            for ox, ok in objs:
+                dx = ox - ax
+                if ok < 0 and li == al and abs(dx) < abs(hdx):
+                    hdx = dx
+                if ok > 0 and (abs(dx) + abs(li - al) * 24.0) < best_p:
+                    best_p, pdx, pdl = abs(dx) + abs(li - al) * 24.0, dx, float(li - al)
+        base = [
+            (ax - 80.0) / 70.0,
+            al / float(n_lanes),
+            1.0 if al > 0 else 0.0,
+            1.0 if al < n_lanes - 1 else 0.0,
+            float(np.clip(hdx / 40.0, -2.5, 2.5)),
+            float(np.clip(pdx / 50.0, -2.5, 2.5)),
+            float(np.clip(pdl / 4.0, -2.0, 2.0)),
+            1.0 if abs(hdx) < 24.0 else 0.0,
+            0.0,
+            0.0,
+        ]
+    else:
+        ay = engine.agent_y
+        ax = state.agent_x
+        l0, r0 = state.corridor[0]
+        l1, r1 = state.corridor[1]
+        en = [(o[0] - ax, ay - o[1]) for o in state.objects if o[2] < 0 and o[1] <= ay]
+        fu = [(o[0] - ax, ay - o[1]) for o in state.objects if o[2] > 0 and o[1] <= ay]
+        edx, edy = min(en, key=lambda d: d[1] + abs(d[0]) * 0.6) if en else (0.0, 120.0)
+        fdx, fdy = min(fu, key=lambda d: d[1] + abs(d[0]) * 0.6) if fu else (0.0, 120.0)
+        base = [
+            (ax - 0.5 * (l0 + r0)) / 40.0,
+            (ax - 0.5 * (l1 + r1)) / 40.0,
+            (ax - l0) / 40.0,
+            (r0 - ax) / 40.0,
+            float(np.clip(edx / 40.0, -2.5, 2.5)),
+            float(np.clip(edy / 100.0, 0.0, 2.0)),
+            float(np.clip(fdx / 40.0, -2.5, 2.5)),
+            float(np.clip(fdy / 100.0, 0.0, 2.0)),
+            state.fuel,
+            1.0 if (state.step_count % 2 == 0) else 0.0,
+        ]
+    return np.array(base + oh, dtype=np.float32)
+
+
+class _AutoPixelController:
+    def __init__(
+        self,
+        kind: str,
+        engine,
+        amap: Dict[str, int],
+        fast_skill: Optional[CompiledSkillPolicy] = None,
+        action_table: Tuple[int, ...] = (),
+    ):
+        self.kind = kind
+        self.engine = engine
+        self.amap = amap
+        self.fast_skill = fast_skill
+        self.action_table = action_table or tuple(sorted(set(amap.values())))
+        self.choice: Optional[_AutoChoice] = None
+        self.event: Optional[str] = None
+        self.frame = 0
+
+    def observe(self, state) -> None:
+        pass
+
+    def another(self) -> "_AutoPixelController":
+        return _AutoPixelController(self.kind, self.engine, self.amap, self.fast_skill, self.action_table)
+
+    def start(self, choice: _AutoChoice, state) -> None:
+        self.choice = choice
+        self.event = None
+        self.frame = 0
+
+    def analytic_action(self, state, choice_kind: str) -> int:
+        a = self.amap
+        fire_tick = (self.frame % 2 == 1)
+        if self.kind == "combat":
+            ax = state.agent_x
+            py = self.engine.player_y
+            # Immediate projectile dodge if a descending shot is directly overhead.
+            if state.projectiles:
+                px, py_p = min(state.projectiles, key=lambda p: max(0.0, py - p[1]) + abs(p[0] - ax) * 2.0)
+                if 0.0 <= (py - py_p) <= 38.0 and abs(px - ax) <= 10.0:
+                    if ax < self.engine.x_min + 12.0:
+                        return a["rightfire"] if fire_tick else a["right"]
+                    if ax > self.engine.x_max - 12.0:
+                        return a["leftfire"] if fire_tick else a["left"]
+                    return (a["leftfire"] if fire_tick else a["left"]) if px >= ax else (a["rightfire"] if fire_tick else a["right"])
+            if choice_kind == "left_fire":
+                return a["leftfire"] if fire_tick else a["left"]
+            if choice_kind == "right_fire":
+                return a["rightfire"] if fire_tick else a["right"]
+            if choice_kind == "dodge_left":
+                return a["left"]
+            if choice_kind == "dodge_right":
+                return a["right"]
+            if choice_kind == "fire_hold":
+                return a["fire"] if fire_tick else a["noop"]
+            # hunt_fire: align under nearest enemy and shoot!
+            if state.enemies:
+                ex, _ = min(state.enemies, key=lambda e: abs(e[0] - ax) + max(0.0, py - e[1]) * 0.25)
+                if ex > ax + 4.0:
+                    return a["rightfire"] if fire_tick else a["right"]
+                if ex < ax - 4.0:
+                    return a["leftfire"] if fire_tick else a["left"]
+            return a["fire"] if fire_tick else a["noop"]
+        if self.kind == "interaction":
+            ax, al = state.agent_x, state.agent_lane
+            if choice_kind == "up":
+                return a["up"]
+            if choice_kind == "down":
+                return a["down"]
+            if choice_kind == "left":
+                return a["left"]
+            if choice_kind == "right":
+                return a["right"]
+            if choice_kind == "hold":
+                return a["noop"]
+            # seek nearest collectible while stepping off immediate same-lane hazards.
+            for ox, ok in state.lane_objs[al]:
+                if ok < 0 and abs(ox - ax) < 18.0:
+                    return a["up"] if al > 0 else a["down"]
+            best = (1e9, 0.0, 0)
+            for li, objs in enumerate(state.lane_objs):
+                for ox, ok in objs:
+                    if ok > 0:
+                        d = abs(ox - ax) + abs(li - al) * 20.0
+                        if d < best[0]:
+                            best = (d, ox - ax, li - al)
+            if best[0] < 1e8:
+                if best[2] < 0:
+                    return a["up"]
+                if best[2] > 0:
+                    return a["down"]
+                return a["right"] if best[1] > 3.0 else (a["left"] if best[1] < -3.0 else a["noop"])
+            return a["noop"]
+        # scrolling
+        l0, r0 = state.corridor[0]
+        l1, r1 = state.corridor[1]
+        safe_mid = 0.5 * (0.5 * (l0 + r0) + 0.5 * (l1 + r1))
+        ax = state.agent_x
+        ay = self.engine.agent_y
+        if ax < l0 + 10.0:
+            return a["rightfire"] if (fire_tick and choice_kind != "refuel") else a["right"]
+        if ax > r0 - 10.0:
+            return a["leftfire"] if (fire_tick and choice_kind != "refuel") else a["left"]
+        if choice_kind == "left_fire":
+            return a["leftfire"] if fire_tick else a["left"]
+        if choice_kind == "right_fire":
+            return a["rightfire"] if fire_tick else a["right"]
+        if choice_kind == "dodge_center":
+            return a["right"] if ax < safe_mid - 4.0 else (a["left"] if ax > safe_mid + 4.0 else a["noop"])
+        if choice_kind == "refuel":
+            fu = [(o[0] - ax, ay - o[1]) for o in state.objects if o[2] > 0 and o[1] <= ay]
+            if fu:
+                fdx, _ = min(fu, key=lambda d: d[1] + abs(d[0]) * 0.6)
+                if abs(fdx) > 3.0:
+                    return a["right"] if fdx > 0 else a["left"]
+            return a["right"] if ax < safe_mid - 4.0 else (a["left"] if ax > safe_mid + 4.0 else a["noop"])
+        if choice_kind == "hunt_enemy":
+            en = [(o[0] - ax, ay - o[1]) for o in state.objects if o[2] < 0 and o[1] <= ay]
+            if en:
+                edx, _ = min(en, key=lambda d: d[1] + abs(d[0]) * 0.6)
+                if edx > 4.0:
+                    return a["rightfire"] if fire_tick else a["right"]
+                if edx < -4.0:
+                    return a["leftfire"] if fire_tick else a["left"]
+                return a["fire"]
+        return a["rightfire"] if ax < safe_mid - 4.0 else (a["leftfire"] if ax > safe_mid + 4.0 else (a["fire"] if fire_tick else a["noop"]))
+
+    def press(self, state) -> int:
+        if self.choice is None or self.event is not None:
+            return self.amap["noop"]
+        self.frame += 1
+        if self.fast_skill is not None:
+            idx = int(self.fast_skill.act(_pixel_skill_features(self.kind, self.engine, state, self.choice.kind)))
+            act = self.action_table[idx % len(self.action_table)]
+        else:
+            act = self.analytic_action(state, self.choice.kind)
+        if self.frame >= self.choice.hold:
+            self.event = "done"
+        return int(act)
+
+
+class _AutoPixelBehaviour:
+    def __init__(self, kind: str):
+        self.choices = _PIXEL_CHOICES[kind]
+        self.rng = random.Random(0)
+
+    def reset(self, seed: int) -> None:
+        self.rng = random.Random(seed * 6311 + 19)
+
+    def decide(self, state, last_event=None, last_choice=None) -> _AutoChoice:
+        if self.rng.random() < 0.50:
+            k, h = self.rng.choice(self.choices)
+            return _AutoChoice(k, h)
+        k, h = self.choices[0]
+        return _AutoChoice(k, h)
+
+
+class _AutoPixelPracticeWorld:
+    settled = True
+
+    def __init__(self, engine, seed: int = 0, kind: str = "level", max_steps: int = 300):
+        self.engine = engine
+        self.seed = seed
+        self.kind = kind
+        self.budget = max_steps
+        self.max_steps = max_steps
+        self.state = engine.random_situation(seed, kind)
+        self.finished = False
+        self.died = False
+
+    def reset(self) -> None:
+        self.state = self.engine.random_situation(self.seed, self.kind)
+        self.finished = False
+        self.died = False
+
+    def step(self, action) -> Step:
+        died, _ = self.engine.step(self.state, int(action))
+        if died:
+            self.died = True
+            return Step(over=True, died=True, finished=False)
+        if self.state.step_count >= self.max_steps:
+            self.finished = True
+            return Step(over=True, died=False, finished=True)
+        return Step()
+
+    def snapshot(self):
+        return (self.state.copy(), self.finished, self.died)
+
+    def restore(self, saved) -> None:
+        st, fin, died = saved
+        self.state = st.copy()
+        self.finished = fin
+        self.died = died
+
+    @property
+    def progress(self) -> float:
+        return float(self.state.score + 0.5 * self.state.step_count)
+
+    furthest = progress
+
+    @property
+    def score(self) -> float:
+        return float(self.state.score)
+
+    @property
+    def passed(self) -> bool:
+        return self.finished
+
+    def close(self) -> None:
+        pass
+
+
+class _AutoPixelRealWorld:
+    settled = True
+    _next_seed = 0
+
+    def __init__(self, env_id: str, max_steps: int = 600):
+        import ale_py
+        import gymnasium as gym
+
+        gym.register_envs(ale_py)
+        self.env = gym.make(env_id, obs_type="rgb", frameskip=4, repeat_action_probability=0.0)
+        self.max_steps = max_steps
+        self.screen = None
+        self.total_reward = 0.0
+        self.steps = 0
+        self._lives = 0
+        self._seed = _AutoPixelRealWorld._next_seed
+        _AutoPixelRealWorld._next_seed += 1
+
+    def reset(self) -> None:
+        self._seed += 1
+        obs, info = self.env.reset(seed=self._seed * 37 + 5)
+        # Non-aliased start offset (0..18 no-op frames) for genuine multi-seed diversity.
+        for _ in range((self._seed * 5) % 19):
+            obs, _, tm, tr, info = self.env.step(0)
+            if tm or tr:
+                obs, info = self.env.reset(seed=self._seed * 37 + 7)
+        self.screen = obs
+        self.total_reward = 0.0
+        self.steps = 0
+        self._lives = int(info.get("lives", 0)) if isinstance(info, dict) else 0
+
+    def step(self, action) -> Step:
+        obs, r, term, trunc, info = self.env.step(int(action))
+        self.screen = obs
+        self.total_reward += float(r)
+        self.steps += 1
+        if term:
+            return Step(over=True, died=True, finished=False)
+        if trunc or self.steps >= self.max_steps:
+            return Step(over=True, died=False, finished=True)
+        return Step()
+
+    @property
+    def progress(self) -> float:
+        return self.total_reward
+
+    furthest = progress
+
+    @property
+    def score(self) -> float:
+        return self.total_reward
+
+    def close(self) -> None:
+        self.env.close()
+
+
+class _AutoPixelRealSource:
+    """Zero-RAM, zero-CNN RGB pixel extractor for ``AutoPixelDomain``."""
+
+    def __init__(self, kind: str, engine):
+        self.kind = kind
+        self.engine = engine
+        self._prev_x = 80.0
+        self._prev_lane = 0
+
+    def reset(self) -> None:
+        self._prev_x = 80.0
+        self._prev_lane = 0
+
+    def read(self, world: _AutoPixelRealWorld):
+        if self.kind == "combat":
+            st = extract_combat_state(
+                world.screen,
+                self.engine.layout,
+                prev_x=self._prev_x,
+                score=world.total_reward,
+                step_count=world.steps,
+            )
+            self._prev_x = st.agent_x
+            return st
+        if self.kind == "interaction":
+            ax, al, objs = extract_interaction_entities(world.screen, self.engine.spec)
+            if ax is None:
+                ax, al = self._prev_x, self._prev_lane
+            else:
+                self._prev_x, self._prev_lane = ax, al
+            return InteractionState(
+                agent_x=float(ax),
+                agent_lane=int(al),
+                lane_objs=objs,
+                score=float(world.total_reward),
+                step_count=int(world.steps),
+            )
+        ax, corr, objs = extract_scrolling_entities(world.screen, self.engine.spec)
+        if ax is None:
+            ax = self._prev_x
+        else:
+            self._prev_x = ax
+        return ScrollingState(
+            agent_x=float(ax),
+            corridor=corr,
+            objects=objs,
+            bullet=None,
+            fuel=0.85,
+            score=float(world.total_reward),
+            step_count=int(world.steps),
+        )
+
+    def acted(self, action) -> None:
+        pass
+
+
+class AutoPixelDomain:
+    """Zero-boilerplate Domain built dynamically in-memory for ANY unseen
+    raw-RGB Atari environment ID (zero domain files, zero RAM, zero CNN!)."""
+
+    modes = ("run",)
+    wait_between_runs = False
+    ends = ("done", "infeasible", "timeout", "died", "finished")
+    longest = 16
+    pace = 1.0
+    practices = ("level",)
+    sources = ("pixels",)
+    parts = {}
+    network_parts = ()
+
+    def __init__(
+        self,
+        env_id: str,
+        kind: str,
+        engine,
+        amap: Dict[str, int],
+        *,
+        fast_skill: Optional[CompiledSkillPolicy] = None,
+        action_table: Tuple[int, ...] = (),
+        max_steps: int = 600,
+    ):
+        self.name = f"auto_{_slug(env_id)}"
+        self.env_id = env_id
+        self.kind = kind
+        self.engine = engine
+        self.amap = amap
+        self.fast_skill = fast_skill
+        self.action_table = action_table or tuple(sorted(set(amap.values())))
+        self.max_steps = max_steps
+        self.idle = amap["noop"]
+        self.chosen = {}
+        self.space = _AutoPixelSpace(kind, engine)
+
+    def controller(self) -> _AutoPixelController:
+        return _AutoPixelController(
+            self.kind,
+            self.engine,
+            self.amap,
+            fast_skill=self.fast_skill,
+            action_table=self.action_table,
+        )
+
+    def chooser(self, predictor, mode: str) -> OutcomeChooser:
+        return OutcomeChooser(predictor, self.space, 0.0, self.pace)
+
+    def behaviour(self, mode: str) -> _AutoPixelBehaviour:
+        return _AutoPixelBehaviour(self.kind)
+
+    def practice(self, seed: int, kind: str = "level") -> _AutoPixelPracticeWorld:
+        return _AutoPixelPracticeWorld(self.engine, seed=seed, kind=kind, max_steps=240)
+
+    def truth_source(self) -> _AutoTruthSource:
+        return _AutoTruthSource()
+
+    def explore(self, state, candidates, rng):
+        return None
+
+    def probes(self, state) -> list:
+        return []
+
+    def escapes(self, state) -> list:
+        return []
+
+    def real_world(self, level: str = "Standard", start_state=None) -> _AutoPixelRealWorld:
+        return _AutoPixelRealWorld(self.env_id, max_steps=self.max_steps)
+
+    def source(self, kind: str = "pixels", level: str = "Standard", vision: str = None) -> _AutoPixelRealSource:
+        return _AutoPixelRealSource(self.kind, self.engine)
+
+
+def _distill_auto_pixel_fast_skill(
+    kind: str,
+    engine,
+    amap: Dict[str, int],
+    *,
+    n_samples: int = 12_000,
+    seed: int = 0,
+) -> Tuple[CompiledSkillPolicy, Tuple[int, ...], dict]:
+    """Compile the generic analytic pixel controller into a tiny pure-NumPy
+    MLP fast skill directly inside the discovered block world."""
+    action_table = tuple(sorted(set(amap.values())))
+    act_to_idx = {a: i for i, a in enumerate(action_table)}
+    ctrl = _AutoPixelController(kind, engine, amap, fast_skill=None, action_table=action_table)
+    choices = _PIXEL_CHOICES[kind]
+    rng = random.Random(seed + 42)
+    X, Y = [], []
+    ep = 0
+    while len(X) < n_samples:
+        st = engine.random_situation(ep, "level")
+        ep += 1
+        for _ in range(120):
+            ck, ch = rng.choice(choices)
+            ctrl.start(_AutoChoice(ck, ch), st)
+            for _ in range(ch):
+                feat = _pixel_skill_features(kind, engine, st, ck)
+                act = ctrl.press(st)
+                X.append(feat)
+                Y.append(act_to_idx[act])
+                died, _ = engine.step(st, act)
+                if died or len(X) >= n_samples:
+                    break
+            if len(X) >= n_samples:
+                break
+    pol = distill_fast_skill(
+        np.asarray(X, dtype=np.float32),
+        np.asarray(Y, dtype=np.int64),
+        mode="discrete",
+        hidden=48,
+        steps=900,
+        seed=seed,
+    )
+    preds = np.array([int(pol.act(x)) for x in X[:2000]], dtype=np.int64)
+    acc = float(np.mean(preds == np.asarray(Y[:2000], dtype=np.int64)))
+    return pol, action_table, {"samples": len(X), "classes": len(action_table), "accuracy": round(acc, 4)}
 
 
 def _slug(env_id: str) -> str:
@@ -569,14 +1301,21 @@ def onboard_env(
                 prev_lives = int(info.get("lives", 0)) if isinstance(info, dict) else 0
         env.close()
 
-        # Auto-select visual distiller: scrolling shooter vs multi-lane interactions vs unified pixel world.
+        # Auto-select visual distiller: scrolling corridor vs multi-lane interactions vs combat/unified pixel world.
         arr_sample = np.stack(screens[:: max(1, len(screens) // 40)], axis=0)
+        bg_med = np.median(arr_sample, axis=0).astype(np.float32)
         bg_var = float(np.abs(arr_sample[1:].astype(np.int16) - arr_sample[:-1].astype(np.int16)).mean())
         has_fire = "fire" in axes
         has_x = "left" in axes and "right" in axes
         has_y = "up" in axes and "down" in axes
+        margin_rgb = 0.5 * (bg_med[30:-30, :12].mean(axis=(0, 1)) + bg_med[30:-30, -12:].mean(axis=(0, 1)))
+        center_rgb = bg_med[30:-30, 68:92].mean(axis=(0, 1))
+        has_margins = float(margin_rgb.mean()) > 55.0 and float(np.abs(margin_rgb - center_rgb).mean()) > 25.0
+        amap = _pixel_action_map(meanings)
+        pixel_kind: Optional[str] = None
+        pixel_eng = None
 
-        if has_fire and has_x and bg_var > 4.0:
+        if has_fire and has_x and bg_var > 4.0 and has_margins:
             spec = discover_scrolling_world(
                 screens,
                 actions,
@@ -592,6 +1331,7 @@ def onboard_env(
                 if died:
                     st = eng.random_situation(i + 1, "level")
             fps = 10_000 / max(time.perf_counter() - tb, 1e-9)
+            pixel_kind, pixel_eng = "scrolling", eng
             report = {
                 "env_id": env_id,
                 "modality": "rgb_pixels",
@@ -619,6 +1359,7 @@ def onboard_env(
                 if died:
                     st = eng.random_situation(i + 1, "level")
             fps = 10_000 / max(time.perf_counter() - tb, 1e-9)
+            pixel_kind, pixel_eng = "interaction", eng
             report = {
                 "env_id": env_id,
                 "modality": "rgb_pixels",
@@ -637,6 +1378,49 @@ def onboard_env(
                 "agent_dof": pw.agent_dof,
                 "distill_s": round(time.perf_counter() - t0, 2),
             }
+            if pw.topology == "combat_formation":
+                pos_rews = [r for r in rewards if r > 0]
+                rew_val = float(np.median(pos_rews)) if pos_rews else 20.0
+                eng = CompiledCombatWorld(
+                    pw.layout,
+                    left_actions=axes.get("left", (3, 5)),
+                    right_actions=axes.get("right", (2, 4)),
+                    fire_actions=axes.get("fire", (1, 4, 5)),
+                    reward_value=rew_val,
+                )
+                st = eng.random_situation(0, "level")
+                tb = time.perf_counter()
+                a_cycle = (amap["fire"], amap["leftfire"], amap["rightfire"], amap["left"], amap["right"])
+                for i in range(10_000):
+                    died, _ = eng.step(st, a_cycle[i % len(a_cycle)])
+                    if died:
+                        st = eng.random_situation(i + 1, "level")
+                fps = 10_000 / max(time.perf_counter() - tb, 1e-9)
+                report["compiled_fps"] = round(fps, 1)
+                pixel_kind, pixel_eng = "combat", eng
+
+        if train_stage2 and pixel_kind is not None and pixel_eng is not None:
+            pol, act_tbl, fstats = _distill_auto_pixel_fast_skill(pixel_kind, pixel_eng, amap, seed=seed)
+            report["fast_skill"] = fstats
+            work_dir = (out_path.parent / f"auto_{_slug(env_id)}") if out_path else Path(f"artifacts/onboard/auto_{_slug(env_id)}")
+            if out_path is not None:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                pol.save(out_path.with_suffix(".fast_skill.json"))
+            auto_dom = AutoPixelDomain(
+                env_id=env_id,
+                kind=pixel_kind,
+                engine=pixel_eng,
+                amap=amap,
+                fast_skill=pol,
+                action_table=act_tbl,
+                max_steps=600,
+            )
+            report["stage2_zero_code"] = _train_and_eval_auto_domain(
+                auto_dom,
+                work_dir,
+                train_steps=train_steps,
+                real_runs=real_runs,
+            )
     else:
         # Branch 2 & 3: Vector Physics / MuJoCo Robotics.
         obs_dim = int(np.prod(obs_space.shape))
