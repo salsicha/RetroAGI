@@ -7,7 +7,11 @@ from typing import Optional
 import numpy as np
 
 from retroagi.framework.interfaces import Step
-from retroagi.framework.world_distill import PixelWorldSpec, discover_pixel_world, extract_pixel_world
+from retroagi.framework.world_distill import (
+    PixelWorldSpec,
+    discover_pixel_world,
+    extract_pixel_world,
+)
 
 from .distilled_world import DOWN, LEFT, NOOP, RIGHT, UP, DistilledMsPacmanModel, MsPacmanState
 

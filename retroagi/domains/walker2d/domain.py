@@ -13,7 +13,14 @@ from retroagi.framework.world_distill import HybridODEModel
 
 from .choices import ExploratoryChooser, WalkerSpace
 from .controller import Controller
-from .distilled_world import ACT_DIM, OBS_DIM, PRACTICES, DistilledWalkerModel, DistilledWalkerWorld, TruthSource
+from .distilled_world import (
+    ACT_DIM,
+    OBS_DIM,
+    PRACTICES,
+    DistilledWalkerModel,
+    DistilledWalkerWorld,
+    TruthSource,
+)
 
 DEFAULT_ARTIFACT = Path("artifacts/walker2d/distilled_world.json")
 DEFAULT_STRIDE_SKILL = Path("artifacts/walker2d/stride_skill.json")

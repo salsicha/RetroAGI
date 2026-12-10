@@ -13,7 +13,14 @@ from retroagi.framework.world_distill import HybridODEModel
 
 from .choices import AntSpace, ExploratoryChooser
 from .controller import Controller
-from .distilled_world import ACT_DIM, OBS_DIM, PRACTICES, DistilledAntModel, DistilledAntWorld, TruthSource
+from .distilled_world import (
+    ACT_DIM,
+    OBS_DIM,
+    PRACTICES,
+    DistilledAntModel,
+    DistilledAntWorld,
+    TruthSource,
+)
 
 DEFAULT_ARTIFACT = Path("artifacts/ant/distilled_world.json")
 DEFAULT_STRIDE_SKILL = Path("artifacts/ant/stride_skill.json")

@@ -6,8 +6,8 @@ Usage:
 """
 
 import argparse
-from pathlib import Path
 import time
+from pathlib import Path
 
 import imageio.v2 as imageio
 import numpy as np
@@ -75,8 +75,6 @@ def _render_platonic(domain_name: str, state, h: int, w: int) -> np.ndarray:
     elif domain_name == "ms_pacman":
         # Draw surviving pellets (grid), 4 ghosts, and Ms. Pac-Man.
         gh, gw = state.pellets.shape
-        cw = max(1, w // gw)
-        ch = max(1, 172 // gh)
         _draw_rect(canvas, 0, 0, w, 172, (28, 22, 65))
         for r in range(gh):
             for c in range(gw):
@@ -92,7 +90,6 @@ def _render_platonic(domain_name: str, state, h: int, w: int) -> np.ndarray:
         _draw_rect(canvas, ax - 4, ay - 4, ax + 4, ay + 4, (245, 210, 60))
     elif domain_name == "asterix":
         # Draw 8 horizontal lanes, red hazards, silver/gold collectibles, and Asterix.
-        n_lanes = len(state.lane_objs)
         for li, objs in enumerate(state.lane_objs):
             ly = 29 + li * 16
             _draw_rect(canvas, 0, ly + 8, w, ly + 9, (45, 45, 65))

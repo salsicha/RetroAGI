@@ -13,15 +13,13 @@ Pure Python and NumPy only — zero deep-learning libraries and zero domain
 imports.
 """
 
-from collections import defaultdict
-from dataclasses import dataclass, field
 import json
 import math
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-
 
 # ── 1. Sparse symbolic ODE identification (SINDy / STLSQ) ────────────────────
 
@@ -157,7 +155,6 @@ def _build_design(
 
 def _stlsq(Phi: np.ndarray, Y: np.ndarray, threshold: float = 1e-4, iters: int = 8) -> np.ndarray:
     """Sequentially Thresholded Least Squares (SINDy) per output column."""
-    n_terms = Phi.shape[1]
     out_dim = Y.shape[1]
     W, *_ = np.linalg.lstsq(Phi, Y, rcond=None)
     for _ in range(iters):
@@ -1984,6 +1981,8 @@ def extract_scrolling_entities(
             if len(seg) < 3 or len(seg) > 36:
                 continue
             x_mid = float(seg.mean())
+            if x_mid < 10.0 or x_mid > w - 10.0:
+                continue
             y_mid = float(spec.play_y_min + y0 + 6)
             seg_pix = play[y0:y1, seg][sub_fg[:, seg]]
             if len(seg_pix) == 0:

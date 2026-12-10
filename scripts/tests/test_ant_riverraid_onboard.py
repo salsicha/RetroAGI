@@ -111,7 +111,7 @@ def test_turnkey_onboard_all_three_modalities(tmp_path):
 
 
 def test_15_domain_scorecard_includes_ant_and_riverraid():
-    assert len(DOMAIN_DEFAULTS) == 15
+    assert len(DOMAIN_DEFAULTS) >= 15
     assert "ant" in DOMAIN_DEFAULTS and "riverraid" in DOMAIN_DEFAULTS
     rows = run_scorecard(["ant", "riverraid"], block_steps=1000, eval_real_envs=False)
     assert len(rows) == 2

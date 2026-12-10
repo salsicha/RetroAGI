@@ -8,8 +8,8 @@ controllers, and writes a reproducible JSON + Markdown summary."""
 
 import argparse
 import json
-from pathlib import Path
 import time
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -77,6 +77,14 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "frames": 250,
         "model": "artifacts/block_ant/outcome_ant_1_1/outcome.pt",
         "fast_skill": "artifacts/ant/fast_skill.json",
+    },
+    "humanoid": {
+        "hz": 66.7,
+        "level": "Standard",
+        "source": "memory",
+        "frames": 250,
+        "model": "artifacts/block_humanoid/outcome_hum_1_1/outcome.pt",
+        "fast_skill": "artifacts/humanoid/fast_skill.json",
     },
     "breakout": {
         "hz": 30.0,

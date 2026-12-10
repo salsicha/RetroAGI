@@ -100,6 +100,8 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
         "retroagi/domains/ant/controller.py",
         "retroagi/domains/riverraid/distilled_world.py",
         "retroagi/domains/riverraid/controller.py",
+        "retroagi/domains/humanoid/distilled_world.py",
+        "retroagi/domains/humanoid/controller.py",
     )
     assert not [
         m for m in modules
@@ -122,13 +124,14 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
                 "retroagi.domains.asterix.real",
                 "retroagi.domains.ant.real",
                 "retroagi.domains.riverraid.real",
+                "retroagi.domains.humanoid.real",
             )
         )
     ]
 
 
 def test_half_cheetah_and_space_invaders_meet_the_interfaces():
-    for name in ("half_cheetah", "space_invaders", "ms_pacman", "walker2d", "asterix", "ant", "riverraid"):
+    for name in ("half_cheetah", "space_invaders", "ms_pacman", "walker2d", "asterix", "ant", "riverraid", "humanoid"):
         domain = registry.load(name)
         assert isinstance(domain.space.spec, ChoiceSpec) and domain.ends.index("infeasible") >= 0
         for kind in domain.practices:

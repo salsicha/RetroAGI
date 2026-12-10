@@ -4,8 +4,8 @@ and Track C (zero-RAM 2D maze ALE/MsPacman-v5 domain)."""
 
 import time
 
-import gymnasium as gym
 import ale_py
+import gymnasium as gym
 import numpy as np
 
 from retroagi.domains.ms_pacman.controller import Choice as PacChoice

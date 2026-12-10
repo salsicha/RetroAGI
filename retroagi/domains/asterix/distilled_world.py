@@ -3,9 +3,6 @@ for Atari 2600 Asterix (ZERO hand-written game physics, ZERO ale_py/PyTorch impo
 
 import json
 from pathlib import Path
-from typing import Tuple
-
-import numpy as np
 
 from retroagi.framework.interfaces import Step
 from retroagi.framework.world_distill import (
