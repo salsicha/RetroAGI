@@ -557,6 +557,11 @@ class Controller:
                     g = choice.goal
                     if g is not None and g.kind in ("land", "bump"):
                         tx = (g.x0 + 8.0) if g.prefer == "near" else ((g.x1 - 8.0) if g.prefer == "far" else 0.5 * (g.x0 + g.x1))
+                    elif g is not None and g.kind in ("stomp", "pass"):
+                        thing = next((e for e in state.enemies + state.items if e.ref == g.ref), None)
+                        if thing is not None:
+                            ex = 0.5 * (thing.box[0] + thing.box[2]) + float(thing.vx) * 14.0
+                            tx = ex + (24.0 * g.side if g.kind == "pass" else 0.0)
                     self._fast_params = (pre_run, hold, direction, tx)
         elif choice.verb == "wait" and state.grounded and not _thrown_clear(state, choice.care, choice.frames, self.dynamics):
             self.event = "infeasible"
@@ -608,16 +613,31 @@ class Controller:
             if self._fast_params is not None:
                 pre_run, hold, direction, tx = self._fast_params
                 step = self.frame - 1
-                # Guard: never run off a pit ledge during pre_run — take off immediately!
-                if step < pre_run and state.grounded and pit_ahead(state, direction):
-                    self._fast_params = (step, hold, direction, tx)
-                    pre_run = step
+                mx = 0.5 * (state.body[0] + state.body[2])
+                my = float(state.body[3])
+                # Guards during pre_run: never walk off a pit, into a wall, or face-first into an enemy!
+                if step < pre_run and state.grounded:
+                    x0, top, x1, feet = state.body
+                    wall_close = blocked(x0 + direction * 2, x0, x1 - x0, top, feet, state.solids)
+                    enemy_close = any(
+                        0.0 <= ((0.5 * (e.box[0] + e.box[2]) - mx) * direction) <= 30.0
+                        and abs(e.box[3] - my) <= 20.0
+                        for e in state.enemies
+                    )
+                    if pit_ahead(state, direction) or wall_close or enemy_close:
+                        self._fast_params = (step, hold, direction, tx)
+                        pre_run = step
                 if step < pre_run:
                     return BUTTON[direction, False]
                 if step < pre_run + hold:
                     return BUTTON[direction, True]
-                # Post-hold airborne steering toward target x (plain arithmetic).
-                mx = 0.5 * (state.body[0] + state.body[2])
+                # Post-hold airborne steering toward target x (with live enemy-lead for stomp/pass).
+                g = self.choice.goal
+                if g is not None and g.kind in ("stomp", "pass"):
+                    thing = next((e for e in state.enemies + state.items if e.ref == g.ref), None)
+                    if thing is not None:
+                        ex = 0.5 * (thing.box[0] + thing.box[2]) + float(thing.vx) * 6.0
+                        tx = ex + (24.0 * g.side if g.kind == "pass" else 0.0)
                 if (mx - tx) * direction > 8.0:
                     return 0
                 return BUTTON[direction, False]

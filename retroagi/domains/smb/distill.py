@@ -415,15 +415,15 @@ def verify_distilled_smb(model: DistilledSMBModel, level: str = "Level2-1") -> d
 
 
 def distill_smb_fast_skill(
-    n_levels: int = 120,
-    hidden: int = 96,
-    steps: int = 3600,
+    n_levels: int = 180,
+    hidden: int = 128,
+    steps: int = 4500,
     seed: int = 7,
 ) -> tuple:
     """Distill SMB's search-based jump planner (``planner.py``) purely inside
     Block SMB into a tiny compiled pure-NumPy ``CompiledSkillPolicy`` that
     predicts ``[feasible, pre_run, hold, direction]`` in a single O(1) pass
-    from a 46-D local tile/pit/wall/enemy clearance strip (<0.02 ms/jump,
+    from a 46-D local tile/pit/wall/enemy clearance strip (<0.025 ms/jump,
     zero search rollouts, zero PyTorch)."""
     from retroagi.framework.fast_skill import distill_fast_skill
 
@@ -437,7 +437,7 @@ def distill_smb_fast_skill(
 
     def _encode_plan(plan) -> list:
         if plan is None:
-            return [-1.0, -1.0, -1.0, 1.0]
+            return [-1.0, -0.8, 0.0, 1.0]
         pre_run = float(plan.pre_run)
         rest = plan.buttons[plan.pre_run :]
         hold = float(next((k for k, b in enumerate(rest) if b not in (2, 4, 5)), len(rest)))
