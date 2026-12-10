@@ -63,7 +63,7 @@ python -c 'import torch; print(torch.__version__, torch.version.cuda, torch.cuda
 ## 3. Run The Test Suite
 
 ```bash
-python -m pytest scripts/tests
+python -m pytest --ignore=scripts/tests/legacy scripts/tests
 ```
 
 ## 4. Train The Vision Network
@@ -133,3 +133,18 @@ Keep, for each run: the commit hash, the exact commands, the run folders under
 `artifacts/`, the sampled outcomes under `data/datasets/block_smb/`, and the
 vision checkpoints with their `.json` summaries. Never
 commit or upload the game ROM.
+
+## 8. Unified 11-Domain Pipeline & Scorecard (No ROMs Required for 9 Domains)
+
+For any Gymnasium (`mountain_car`, `pendulum`), MuJoCo (`reacher`, `hopper`,
+`half_cheetah`), or zero-RAM ALE Atari (`breakout`, `freeway`, `space_invaders`,
+`ms_pacman`) domain, one command runs Stage 1 distillation, Stage 2 sampling
+and training, held-out practice exams, and zero-shot real evaluation:
+
+```bash
+python -m retroagi.framework.pipeline --domain ms_pacman --name pac_1 --distill --rounds 1 --levels 200 --scenes 200 --steps 3500 --real-level Start --real-source pixels --real-runs 4 --real-frames 1500
+python -m retroagi.framework.pipeline --domain half_cheetah --use sim=noisy --name cheetah_3 --distill --rounds 1 --levels 200 --scenes 200 --steps 3500 --real-level Standard --real-runs 4 --real-frames 250
+
+# Reproducible 11-domain benchmark scorecard (see docs/scorecard.md)
+python -m retroagi.framework.scorecard --runs 4 --out artifacts/scorecard.json
+```
