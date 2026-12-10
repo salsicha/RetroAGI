@@ -94,6 +94,10 @@ artifacts/block_smb/full_curve_*
 /artifacts/space_invaders/*
 !/artifacts/space_invaders/distilled_world.json
 !/artifacts/space_invaders/fast_skill.json
+/artifacts/block_ms_pacman/*
+/artifacts/ms_pacman/*
+!/artifacts/ms_pacman/distilled_world.json
+!/artifacts/ms_pacman/fast_skill.json
 /artifacts/reel/
 /artifacts/scorecard.json
 /artifacts/full_smb/*

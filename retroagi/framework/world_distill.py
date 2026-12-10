@@ -1031,5 +1031,294 @@ def extract_combat_entities(
     return player_x, aliens, projectiles
 
 
+# ── 7. Unsupervised 2D maze discovery & unified discover_pixel_world() ────────
+
+
+@dataclass
+class MazePixelLayout:
+    """Unsupervised 2D 4-way maze playfield, wall mask, controlled 2D agent,
+    pursuing adversary RGB clusters, and collectible pellet color discovered
+    purely from raw RGB frames and actions (zero RAM reads)."""
+
+    background: np.ndarray  # [H, W, 3] uint8
+    play_y_min: int
+    play_y_max: int
+    play_x_min: int
+    play_x_max: int
+    bg_rgb: Tuple[float, float, float]
+    wall_rgb: Tuple[float, float, float]
+    agent_rgb: Tuple[float, float, float]
+    enemy_rgbs: List[Tuple[float, float, float]]
+    walkable_grid: np.ndarray  # [grid_h, grid_w] uint8 (1=corridor, 0=wall)
+    agent_speed: float = 2.0
+
+
+def discover_maze_layout(
+    screens: Sequence[np.ndarray],
+    actions: Sequence[int],
+    *,
+    up_actions: Sequence[int] = (1, 5, 6),
+    right_actions: Sequence[int] = (2, 5, 7),
+    left_actions: Sequence[int] = (3, 6, 8),
+    down_actions: Sequence[int] = (4, 7, 8),
+    grid_h: int = 21,
+    grid_w: int = 20,
+) -> MazePixelLayout:
+    """Discover a 2D 4-way maze playfield, controlled agent RGB (via 2D
+    UP/DOWN/LEFT/RIGHT action–displacement correlation), multiple chasing
+    adversary RGB signatures, and static maze corridors strictly from raw RGB
+    frames + actions (zero game-memory reads)."""
+    arr = np.stack(screens, axis=0)
+    bg = np.median(arr[:: max(1, len(screens) // 80)], axis=0).astype(np.uint8)
+    _, h, w, _ = arr.shape
+
+    # 1. Playfield bounds: exclude bottom score/lives HUD (~18% in Atari maze games).
+    play_y_min = 2
+    play_y_max = int(0.82 * h)
+    play_x_min = 0
+    play_x_max = w
+
+    # 2. Dominant corridor background color vs static maze wall color in playfield median bg.
+    bg_play = bg[play_y_min:play_y_max, play_x_min:play_x_max]
+    q_bg = (bg_play // 16) * 16
+    vals_b, cnts_b = np.unique(q_bg.reshape(-1, 3), axis=0, return_counts=True)
+    ord_b = np.argsort(-cnts_b)
+    bg_c = vals_b[ord_b[0]].astype(np.float32) + 8.0
+    wall_c = (vals_b[ord_b[1]].astype(np.float32) + 8.0) if len(ord_b) > 1 else np.array([224.0, 96.0, 96.0])
+    # Refine exact RGBs from actual pixels matching those quantized bins.
+    bg_mask = np.abs(bg_play.astype(np.float32) - bg_c).mean(axis=2) < 20.0
+    wall_mask = np.abs(bg_play.astype(np.float32) - wall_c).mean(axis=2) < 20.0
+    if bg_mask.any():
+        bg_c = np.median(bg_play[bg_mask], axis=0).astype(np.float32)
+    if wall_mask.any():
+        wall_c = np.median(bg_play[wall_mask], axis=0).astype(np.float32)
+
+    # 3. Cluster moving foreground RGB colors (excluding corridor bg & static walls/pellets).
+    diff = np.any(np.abs(arr[:, play_y_min:play_y_max].astype(np.int16) - bg_play.astype(np.int16)) > 15, axis=3)
+    fg_pix = arr[:, play_y_min:play_y_max][diff].astype(np.float32)
+    keep = (np.abs(fg_pix - bg_c).mean(axis=1) > 25.0) & (np.abs(fg_pix - wall_c).mean(axis=1) > 22.0)
+    sprite_pix = fg_pix[keep]
+    cand_rgbs: List[np.ndarray] = []
+    if len(sprite_pix):
+        q_sp = (sprite_pix.astype(np.int32) // 24) * 24
+        u_vals, u_cnts = np.unique(q_sp, axis=0, return_counts=True)
+        for idx in np.argsort(-u_cnts):
+            if u_cnts[idx] < 40:
+                break
+            c_approx = u_vals[idx].astype(np.float32) + 12.0
+            near = np.abs(sprite_pix - c_approx).mean(axis=1) < 24.0
+            c_med = np.median(sprite_pix[near], axis=0).astype(np.float32) if near.any() else c_approx
+            # Deduplicate close RGB clusters.
+            if all(np.abs(c_med - prev).mean() > 26.0 for prev in cand_rgbs):
+                cand_rgbs.append(c_med)
+            if len(cand_rgbs) >= 6:
+                break
+
+    # 4. Identify controlled 2D agent via 4-way action-displacement correlation!
+    u_s, d_s, r_s, l_s = set(up_actions), set(down_actions), set(right_actions), set(left_actions)
+
+    def corr_2d(rgb_c: np.ndarray) -> Tuple[float, float]:
+        score, n = 0.0, 0
+        spds = []
+        prev = None
+        for t in range(len(screens)):
+            patch = arr[t, play_y_min:play_y_max, play_x_min:play_x_max].astype(np.float32)
+            m = np.abs(patch - rgb_c).mean(axis=2) < 24.0
+            ys, xs = np.where(m)
+            pos = (float(xs.mean() + play_x_min), float(ys.mean() + play_y_min)) if 4 <= len(ys) <= 220 else None
+            if prev is not None and pos is not None and t > 0:
+                dx, dy = pos[0] - prev[0], pos[1] - prev[1]
+                if abs(dx) <= 14.0 and abs(dy) <= 14.0:
+                    a = actions[t - 1]
+                    if a in r_s and abs(dx) > 0.2:
+                        score += dx
+                        n += 1
+                        spds.append(abs(dx))
+                    elif a in l_s and abs(dx) > 0.2:
+                        score -= dx
+                        n += 1
+                        spds.append(abs(dx))
+                    if a in d_s and abs(dy) > 0.2:
+                        score += dy
+                        n += 1
+                        spds.append(abs(dy))
+                    elif a in u_s and abs(dy) > 0.2:
+                        score -= dy
+                        n += 1
+                        spds.append(abs(dy))
+            prev = pos
+        # Rank by total signed action-aligned displacement (rewards consistent control over coincidence).
+        return score, (float(np.median(spds)) if spds else 2.0)
+
+    if cand_rgbs:
+        scored = sorted([(corr_2d(c), c) for c in cand_rgbs], key=lambda item: -item[0][0])
+        agent_rgb_arr = scored[0][1]
+        agent_speed = scored[0][0][1]
+        enemy_rgbs = [tuple(float(v) for v in c) for _, c in scored[1:5]]
+    else:
+        agent_rgb_arr = np.array([210.0, 164.0, 74.0], dtype=np.float32)
+        agent_speed = 2.0
+        enemy_rgbs = []
+
+    # 5. Downsample static corridor walkability mask onto [grid_h, grid_w].
+    walk = np.zeros((grid_h, grid_w), dtype=np.uint8)
+    ph, pw = play_y_max - play_y_min, play_x_max - play_x_min
+    is_corridor = (np.abs(bg_play.astype(np.float32) - bg_c).mean(axis=2) < 25.0)
+    for r in range(grid_h):
+        r0, r1 = int(r * ph / grid_h), max(int(r * ph / grid_h) + 1, int((r + 1) * ph / grid_h))
+        for c in range(grid_w):
+            c0, c1 = int(c * pw / grid_w), max(int(c * pw / grid_w) + 1, int((c + 1) * pw / grid_w))
+            if float(is_corridor[r0:r1, c0:c1].mean()) > 0.35:
+                walk[r, c] = 1
+
+    return MazePixelLayout(
+        background=bg,
+        play_y_min=play_y_min,
+        play_y_max=play_y_max,
+        play_x_min=play_x_min,
+        play_x_max=play_x_max,
+        bg_rgb=(float(bg_c[0]), float(bg_c[1]), float(bg_c[2])),
+        wall_rgb=(float(wall_c[0]), float(wall_c[1]), float(wall_c[2])),
+        agent_rgb=(float(agent_rgb_arr[0]), float(agent_rgb_arr[1]), float(agent_rgb_arr[2])),
+        enemy_rgbs=enemy_rgbs,
+        walkable_grid=walk,
+        agent_speed=agent_speed,
+    )
+
+
+def extract_maze_entities(
+    screen: np.ndarray,
+    layout: MazePixelLayout,
+) -> Tuple[Optional[Tuple[float, float]], List[Tuple[float, float]], np.ndarray]:
+    """Extract ``(agent_xy, ghosts[(x, y), ...], pellet_grid[H, W])`` from one
+    raw RGB frame (zero RAM reads)."""
+    y0, y1 = layout.play_y_min, layout.play_y_max
+    x0, x1 = layout.play_x_min, layout.play_x_max
+    patch = screen[y0:y1, x0:x1].astype(np.float32)
+
+    a_rgb = np.asarray(layout.agent_rgb, dtype=np.float32)
+    am = np.abs(patch - a_rgb).mean(axis=2) < 24.0
+    ays, axs = np.where(am)
+    agent_xy = (float(axs.mean() + x0), float(ays.mean() + y0)) if 4 <= len(ays) <= 220 else None
+
+    ghosts: List[Tuple[float, float]] = []
+    for e_rgb in layout.enemy_rgbs:
+        em = np.abs(patch - np.asarray(e_rgb, dtype=np.float32)).mean(axis=2) < 24.0
+        eys, exs = np.where(em)
+        if 4 <= len(eys) <= 220:
+            ghosts.append((float(exs.mean() + x0), float(eys.mean() + y0)))
+
+    # Pellets: wall/pellet-colored pixels sitting inside corridor cells (small isolated dots!).
+    gh, gw = layout.walkable_grid.shape
+    pellets = np.zeros((gh, gw), dtype=np.uint8)
+    w_rgb = np.asarray(layout.wall_rgb, dtype=np.float32)
+    w_mask = np.abs(patch - w_rgb).mean(axis=2) < 24.0
+    ph, pw = y1 - y0, x1 - x0
+    for r in range(gh):
+        r0, r1 = int(r * ph / gh), max(int(r * ph / gh) + 1, int((r + 1) * ph / gh))
+        for c in range(gw):
+            if not layout.walkable_grid[r, c]:
+                continue
+            c0, c1 = int(c * pw / gw), max(int(c * pw / gw) + 1, int((c + 1) * pw / gw))
+            frac = float(w_mask[r0:r1, c0:c1].mean())
+            if 0.02 <= frac <= 0.30:
+                pellets[r, c] = 1
+    return agent_xy, ghosts, pellets
+
+
+@dataclass
+class PixelWorldSpec:
+    """Unified object-centric visual world specification auto-discovered from
+    raw RGB frames + actions (zero RAM reads, zero domain-specific layout code)."""
+
+    topology: str  # "paddle_ball", "brick_grid", "traffic_lanes", "combat_formation", "maze_2d"
+    agent_dof: str  # "1d_y", "1d_x", "2d_xy"
+    layout: object  # PixelLayout | GridPixelLayout | LanePixelLayout | CombatPixelLayout | MazePixelLayout
+
+
+def discover_pixel_world(
+    screens: Sequence[np.ndarray],
+    actions: Sequence[int],
+    action_axes: Dict[str, Sequence[int]],
+) -> PixelWorldSpec:
+    """Unified domain-agnostic Stage 1 visual distiller: takes raw RGB frames,
+    integer actions, and directional action IDs (``up``, ``down``, ``left``,
+    ``right``), automatically classifies the visual topology, and returns a
+    ``PixelWorldSpec`` (zero RAM reads, zero per-game layout code)."""
+    up_a = tuple(action_axes.get("up", ()))
+    down_a = tuple(action_axes.get("down", ()))
+    left_a = tuple(action_axes.get("left", ()))
+    right_a = tuple(action_axes.get("right", ()))
+    has_y = bool(up_a or down_a)
+    has_x = bool(left_a or right_a)
+
+    # 1. 2D 4-way movement -> Maze / 2D navigation world (e.g., MsPacman).
+    if has_x and has_y:
+        layout = discover_maze_layout(
+            screens,
+            actions,
+            up_actions=up_a,
+            down_actions=down_a,
+            left_actions=left_a,
+            right_actions=right_a,
+        )
+        return PixelWorldSpec(topology="maze_2d", agent_dof="2d_xy", layout=layout)
+
+    arr = np.stack(screens[:: max(1, len(screens) // 80)], axis=0)
+    bg = np.median(arr, axis=0).astype(np.uint8)
+    _, h, w, _ = arr.shape
+    diff = np.any(np.abs(arr.astype(np.int16) - bg.astype(np.int16)) > 15, axis=3)
+
+    # 2. Vertical 1D movement -> multi-lane traffic (Freeway) vs vertical paddle-ball (Pong).
+    if has_y:
+        row_act = diff[:, int(0.10 * h) : int(0.90 * h), :].mean(axis=(0, 2))
+        # Count distinct horizontal bands with broad cross-screen activity.
+        col_spread = (diff[:, int(0.10 * h) : int(0.90 * h), :].mean(axis=0) > 0.02).mean(axis=1)
+        wide_rows = np.where((row_act > 0.015) & (col_spread > 0.35))[0]
+        n_bands = int(np.sum(np.diff(wide_rows) > 3) + 1) if len(wide_rows) >= 8 else 0
+        if n_bands >= 4:
+            layout = discover_lane_layout(
+                screens, actions, up_action=up_a[0] if up_a else 1, down_action=down_a[0] if down_a else 2
+            )
+            return PixelWorldSpec(topology="traffic_lanes", agent_dof="1d_y", layout=layout)
+        layout = discover_pixel_layout(
+            screens, actions, up_action=up_a[0] if up_a else 1, down_action=down_a[0] if down_a else 2
+        )
+        return PixelWorldSpec(topology="paddle_ball", agent_dof="1d_y", layout=layout)
+
+    # 3. Horizontal 1D movement -> static destructible brick grid (Breakout) vs marching combat swarm (Space Invaders).
+    upper_bg = bg[int(0.20 * h) : int(0.55 * h), int(0.10 * w) : int(0.90 * w)]
+    upper_sat = (upper_bg.max(axis=2).astype(np.float32) - upper_bg.min(axis=2).astype(np.float32)).mean(axis=1)
+    upper_motion = diff[:, int(0.15 * h) : int(0.65 * h), int(0.10 * w) : int(0.90 * w)].mean()
+    if int((upper_sat > 20.0).sum()) >= 10 and upper_motion < 0.04:
+        layout = discover_grid_layout(
+            screens, actions, right_action=right_a[0] if right_a else 2, left_action=left_a[0] if left_a else 3
+        )
+        return PixelWorldSpec(topology="brick_grid", agent_dof="1d_x", layout=layout)
+    layout = discover_combat_layout(screens, actions, right_actions=right_a or (2, 4), left_actions=left_a or (3, 5))
+    return PixelWorldSpec(topology="combat_formation", agent_dof="1d_x", layout=layout)
+
+
+def extract_pixel_world(screen: np.ndarray, spec: PixelWorldSpec) -> dict:
+    """Uniform entity extraction from one raw RGB frame using ``PixelWorldSpec``."""
+    if spec.topology == "paddle_ball":
+        bx, by, ay, others = extract_pixel_entities(screen, spec.layout)
+        return {"topology": spec.topology, "agent": ay, "mover": (bx, by), "others": others}
+    if spec.topology == "brick_grid":
+        bx, by, px, pw, bricks = extract_grid_entities(screen, spec.layout)
+        return {"topology": spec.topology, "agent": (px, pw), "mover": (bx, by), "bricks": bricks}
+    if spec.topology == "traffic_lanes":
+        ay, lanes = extract_lane_entities(screen, spec.layout)
+        return {"topology": spec.topology, "agent": ay, "lanes": lanes}
+    if spec.topology == "combat_formation":
+        px, aliens, projs = extract_combat_entities(screen, spec.layout)
+        return {"topology": spec.topology, "agent": px, "aliens": aliens, "projectiles": projs}
+    if spec.topology == "maze_2d":
+        axy, ghosts, pellets = extract_maze_entities(screen, spec.layout)
+        return {"topology": spec.topology, "agent": axy, "ghosts": ghosts, "pellets": pellets}
+    raise ValueError(f"Unknown topology {spec.topology!r}")
+
+
+
 
 
