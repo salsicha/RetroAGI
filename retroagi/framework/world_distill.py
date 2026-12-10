@@ -657,3 +657,205 @@ def extract_grid_entities(
     return ball_x, ball_y, paddle_x, paddle_w, bricks
 
 
+# ── 5. Unsupervised raw-RGB multi-entity lane & vertical-agent discovery ──────
+
+
+@dataclass
+class LanePixelLayout:
+    """Unsupervised multi-entity horizontal traffic lanes, per-lane velocities
+    & widths, and vertical agent column discovered purely from raw RGB frames
+    and actions (zero RAM reads)."""
+
+    background: np.ndarray  # [H, W, 3] uint8
+    lanes: List[Tuple[int, int]]  # list of (y0, y1) horizontal moving bands
+    lane_speeds: List[float]  # signed vx in px/step (- left, + right)
+    lane_widths: List[float]  # median entity width in px per lane
+    agent_x_band: Tuple[int, int]  # (x0, x1) vertical column of controlled agent
+    agent_rgb: Tuple[float, float, float]
+    agent_y_min: float  # goal top y
+    agent_y_max: float  # start bottom y
+    agent_speed: float = 2.0
+    screen_w: int = 160
+
+
+def discover_lane_layout(
+    screens: Sequence[np.ndarray],
+    actions: Sequence[int],
+    *,
+    up_action: int = 1,
+    down_action: int = 2,
+    corr_dt: int = 6,
+) -> LanePixelLayout:
+    """Discover horizontal multi-entity traffic lanes, each lane's signed speed
+    and vehicle width (via 1-D horizontal cross-correlation), and the vertical
+    controlled agent column & RGB signature strictly from raw RGB frames and
+    actions (zero game-memory reads)."""
+    arr = np.stack(screens, axis=0)
+    bg = np.median(arr[:: max(1, len(screens) // 120)], axis=0).astype(np.uint8)
+    _, h, w, _ = arr.shape
+    diff = np.any(np.abs(arr.astype(np.int16) - bg.astype(np.int16)) > 15, axis=3)
+
+    # 1. Discover horizontal moving traffic lanes (skip HUD top < 10% and bottom sidewalk > 90%).
+    y_lo, y_hi = int(0.10 * h), int(0.90 * h)
+    row_act = diff.mean(axis=(0, 2))
+    active_y = np.where((np.arange(h) >= y_lo) & (np.arange(h) <= y_hi) & (row_act > 0.015))[0]
+    lanes: List[Tuple[int, int]] = []
+    if len(active_y):
+        s = e = int(active_y[0])
+        for y in active_y[1:]:
+            if int(y) <= e + 2:
+                e = int(y)
+            else:
+                if 4 <= e - s <= 22:
+                    lanes.append((s, e))
+                s = e = int(y)
+        if 4 <= e - s <= 22:
+            lanes.append((s, e))
+
+    # 2. Discover vertical agent x-band via bottom-sidewalk activity & UP/DOWN motion correlation.
+    bot_y0 = (lanes[-1][1] + 2) if lanes else int(0.88 * h)
+    bot_y1 = min(h, bot_y0 + 22)
+    col_act_bot = diff[:, bot_y0:bot_y1, :].mean(axis=(0, 1))
+    ax_cols = np.where(col_act_bot > 0.02)[0]
+    if len(ax_cols):
+        # Pick contiguous cluster whose vertical motion correlates best with UP/DOWN actions.
+        splits = np.where(np.diff(ax_cols) > 3)[0] + 1
+        clusters = [c for c in np.split(ax_cols, splits) if len(c) >= 2]
+        best_band = (int(clusters[0].min()) - 1, int(clusters[0].max()) + 1)
+        best_corr = -1e9
+        for cl in clusters:
+            x0, x1 = max(0, int(cl.min()) - 1), min(w - 1, int(cl.max()) + 1)
+            bot_m = diff[:, bot_y0:bot_y1, x0 : x1 + 1]
+            if not bot_m.any():
+                continue
+            rgb = np.median(arr[:, bot_y0:bot_y1, x0 : x1 + 1][bot_m], axis=0)
+            score, n = 0.0, 0
+            prev_y = None
+            for t in range(len(screens)):
+                col_rgb = arr[t, :, x0 : x1 + 1].astype(np.float32)
+                m = np.abs(col_rgb - rgb).mean(axis=2) < 28.0
+                ys = np.where(m.any(axis=1))[0]
+                ys = ys[(ys >= max(0, y_lo - 10)) & (ys <= bot_y1)]
+                y_now = float(ys.mean()) if len(ys) >= 2 else None
+                if prev_y is not None and y_now is not None and t > 0:
+                    dy = y_now - prev_y
+                    a = actions[t - 1]
+                    if a == up_action and abs(dy) > 0.1:
+                        score -= dy
+                        n += 1
+                    elif a == down_action and abs(dy) > 0.1:
+                        score += dy
+                        n += 1
+                prev_y = y_now
+            cval = score / max(1, n)
+            if cval > best_corr:
+                best_corr = cval
+                best_band = (x0, x1)
+        ax0, ax1 = best_band
+    else:
+        ax0, ax1 = 44, 49
+
+    bot_m = diff[:, bot_y0:bot_y1, ax0 : ax1 + 1]
+    if bot_m.any():
+        agent_rgb_arr = np.median(arr[:, bot_y0:bot_y1, ax0 : ax1 + 1][bot_m], axis=0)
+    else:
+        agent_rgb_arr = np.array([252.0, 252.0, 84.0], dtype=np.float32)
+    agent_rgb = (float(agent_rgb_arr[0]), float(agent_rgb_arr[1]), float(agent_rgb_arr[2]))
+
+    # 3. Measure agent vertical speed and y range strictly from raw RGB tracks.
+    dys, ays = [], []
+    prev_y = None
+    for t in range(len(screens)):
+        col_rgb = arr[t, :, ax0 : ax1 + 1].astype(np.float32)
+        m = np.abs(col_rgb - agent_rgb_arr).mean(axis=2) < 28.0
+        ys = np.where(m.any(axis=1))[0]
+        ys = ys[(ys >= max(0, y_lo - 12)) & (ys <= bot_y1)]
+        y_now = float(ys.mean()) if len(ys) >= 2 else None
+        if y_now is not None:
+            ays.append(y_now)
+        if prev_y is not None and y_now is not None and t > 0:
+            dy = abs(y_now - prev_y)
+            if actions[t - 1] in (up_action, down_action) and 0.5 <= dy <= 6.0:
+                dys.append(dy)
+        prev_y = y_now
+
+    agent_y_max = float(np.max(ays)) if ays else float(bot_y0 + 7)
+    agent_y_min = float((lanes[0][0] - 8) if lanes else 18.0)
+    agent_speed = float(np.median(dys)) if dys else 2.0
+
+    # 4. Discover per-lane signed speed & median vehicle width via 1-D circular cross-correlation.
+    lane_speeds: List[float] = []
+    lane_widths: List[float] = []
+    dt = max(1, min(int(corr_dt), len(screens) - 2))
+    for y0, y1 in lanes:
+        prof = diff[:, y0 : y1 + 1, :].any(axis=1).astype(np.float32)
+        prof[:, ax0 : ax1 + 1] = 0.0
+        best_dx, best_c = 0, -1.0
+        for dx in range(-28, 29):
+            if dx == 0:
+                continue
+            c = float(np.mean(prof[:-dt] * np.roll(prof[dt:], -dx, axis=1)))
+            if c > best_c:
+                best_c, best_dx = c, dx
+        lane_speeds.append(float(best_dx) / float(dt))
+        ws = []
+        for t in range(0, len(screens), max(1, len(screens) // 60)):
+            xs = np.where(prof[t] > 0.5)[0]
+            if len(xs):
+                splits = np.where(np.diff(xs) > 2)[0] + 1
+                for seg in np.split(xs, splits):
+                    if len(seg) >= 3:
+                        ws.append(len(seg))
+        lane_widths.append(float(np.median(ws)) if ws else 8.0)
+
+    return LanePixelLayout(
+        background=bg,
+        lanes=lanes,
+        lane_speeds=lane_speeds,
+        lane_widths=lane_widths,
+        agent_x_band=(ax0, ax1),
+        agent_rgb=agent_rgb,
+        agent_y_min=agent_y_min,
+        agent_y_max=agent_y_max,
+        agent_speed=agent_speed,
+        screen_w=w,
+    )
+
+
+def extract_lane_entities(
+    screen: np.ndarray,
+    layout: LanePixelLayout,
+) -> Tuple[Optional[float], List[List[Tuple[float, float]]]]:
+    """Extract ``(agent_y, lane_entities)`` from one raw RGB frame (zero RAM).
+    ``lane_entities[i]`` is a list of ``(x_center, width)`` spans for every
+    visible moving entity in lane ``i``."""
+    ax0, ax1 = layout.agent_x_band
+    rgb = np.asarray(layout.agent_rgb, dtype=np.float32)
+    y_top = max(0, int(layout.agent_y_min) - 10)
+    y_bot = min(screen.shape[0], int(layout.agent_y_max) + 12)
+
+    col_rgb = screen[y_top:y_bot, ax0 : ax1 + 1].astype(np.float32)
+    amask = np.abs(col_rgb - rgb).mean(axis=2) < 28.0
+    ays = np.where(amask.any(axis=1))[0]
+    agent_y = float(ays.mean() + y_top) if len(ays) >= 2 else None
+
+    diff = np.any(np.abs(screen.astype(np.int16) - layout.background.astype(np.int16)) > 15, axis=2)
+    lane_entities: List[List[Tuple[float, float]]] = []
+    for y0, y1 in layout.lanes:
+        row_mask = diff[y0 : y1 + 1].copy()
+        # Exclude agent pixels matching agent RGB inside the agent x-band so the chicken isn't seen as a car.
+        patch_rgb = screen[y0 : y1 + 1, ax0 : ax1 + 1].astype(np.float32)
+        is_agent = np.abs(patch_rgb - rgb).mean(axis=2) < 28.0
+        row_mask[:, ax0 : ax1 + 1] &= ~is_agent
+        xs = np.where(row_mask.any(axis=0))[0]
+        ents: List[Tuple[float, float]] = []
+        if len(xs):
+            splits = np.where(np.diff(xs) > 2)[0] + 1
+            for seg in np.split(xs, splits):
+                if len(seg) >= 3:
+                    ents.append((float(0.5 * (seg[0] + seg[-1])), float(seg[-1] - seg[0] + 1)))
+        lane_entities.append(ents)
+    return agent_y, lane_entities
+
+
+
