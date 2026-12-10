@@ -86,6 +86,10 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
         "retroagi/domains/breakout/controller.py",
         "retroagi/domains/freeway/distilled_world.py",
         "retroagi/domains/freeway/controller.py",
+        "retroagi/domains/half_cheetah/distilled_world.py",
+        "retroagi/domains/half_cheetah/controller.py",
+        "retroagi/domains/space_invaders/distilled_world.py",
+        "retroagi/domains/space_invaders/controller.py",
     )
     assert not [
         m for m in modules
@@ -101,9 +105,39 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
                 "retroagi.domains.hopper.real",
                 "retroagi.domains.breakout.real",
                 "retroagi.domains.freeway.real",
+                "retroagi.domains.half_cheetah.real",
+                "retroagi.domains.space_invaders.real",
             )
         )
     ]
+
+
+def test_half_cheetah_and_space_invaders_meet_the_interfaces():
+    for name in ("half_cheetah", "space_invaders"):
+        domain = registry.load(name)
+        assert isinstance(domain.space.spec, ChoiceSpec) and domain.ends.index("infeasible") >= 0
+        for kind in domain.practices:
+            world = domain.practice(5, kind)
+            assert isinstance(world, World) and isinstance(world, Practice)
+            world.reset()
+            source = domain.truth_source()
+            source.reset()
+            state = source.read(world)
+            assert state.decidable
+            options = domain.space.candidates(state)
+            assert options and all(isinstance(c, Candidate) for c in options)
+            tokens, slots = domain.space.tokens(state)
+            assert [t.shape[-1] for t in tokens] == [g.width for g in domain.space.spec.groups]
+            assert all(c.ref in slots for c in options if c.ref is not None)
+            for k in domain.space.spec.kinds:
+                assert k.first + k.modifiers <= domain.space.spec.groups[k.group].heads
+            controller = domain.controller()
+            controller.start(options[0].choice, state)
+            saved = world.snapshot()
+            act = controller.press(state)
+            assert isinstance(world.step(act), Step)
+            world.restore(saved)
+            assert source.read(world) == state
 
 
 def test_freeway_meets_the_interfaces():

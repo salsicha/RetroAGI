@@ -54,6 +54,14 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "model": "artifacts/block_hopper/outcome_hop_1_1/outcome.pt",
         "fast_skill": "artifacts/hopper/fast_skill.json",
     },
+    "half_cheetah": {
+        "hz": 20.0,
+        "level": "Standard",
+        "source": "memory",
+        "frames": 250,
+        "model": "artifacts/block_half_cheetah/outcome_cheetah_2_1/outcome.pt",
+        "fast_skill": "artifacts/half_cheetah/fast_skill.json",
+    },
     "breakout": {
         "hz": 30.0,
         "level": "Start",
@@ -69,6 +77,14 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "frames": 4096,
         "model": "artifacts/block_freeway/outcome_frw_1_1/outcome.pt",
         "fast_skill": "artifacts/freeway/fast_skill.json",
+    },
+    "space_invaders": {
+        "hz": 15.0,
+        "level": "Start",
+        "source": "pixels",
+        "frames": 2000,
+        "model": "artifacts/block_space_invaders/outcome_si_2_1/outcome.pt",
+        "fast_skill": "artifacts/space_invaders/fast_skill.json",
     },
     "pong": {
         "hz": 60.0,
@@ -219,7 +235,18 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--domains",
         nargs="+",
-        default=["mountain_car", "pendulum", "reacher", "hopper", "breakout", "freeway", "pong", "smb"],
+        default=[
+            "mountain_car",
+            "pendulum",
+            "reacher",
+            "hopper",
+            "half_cheetah",
+            "breakout",
+            "freeway",
+            "space_invaders",
+            "pong",
+            "smb",
+        ],
     )
     parser.add_argument("--runs", type=int, default=4)
     parser.add_argument("--block-steps", type=int, default=10_000)
