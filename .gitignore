@@ -116,6 +116,11 @@ artifacts/block_smb/full_curve_*
 /artifacts/riverraid/*
 !/artifacts/riverraid/distilled_world.json
 !/artifacts/riverraid/fast_skill.json
+/artifacts/block_humanoid/*
+/artifacts/humanoid/*
+!/artifacts/humanoid/distilled_world.json
+!/artifacts/humanoid/stride_skill.json
+!/artifacts/humanoid/fast_skill.json
 /artifacts/onboard/
 /artifacts/reel/
 /artifacts/scorecard.json
