@@ -1,10 +1,13 @@
-"""Domain-agnostic Stage 1->2 MBPO skill distiller (zero domain imports).
+"""Domain-agnostic Stage 1->2 Probabilistic-Ensemble MBPO + SAC skill distiller
+(zero domain imports).
 
-Trains an ensemble of dynamics world models on bounded exploratory transitions
-from a continuous-action environment, runs short-horizon branched rollouts
-strictly inside the distilled world ensemble to train a compact actor-critic
-(TD3), and exports the actor as a pure-NumPy ``CompiledSkillPolicy`` (<0.01 ms
-per step, zero PyTorch at runtime).
+Trains an ensemble of probabilistic Gaussian dynamics models (predicting both
+mean and variance of ``[d_obs, reward]``, selecting the top-K elites by
+held-out validation NLL), runs short-horizon stochastic branched rollouts
+strictly inside the elite ensemble to train an entropy-regularized Soft
+Actor-Critic (SAC) policy, and exports the deterministic mean actor bit-for-bit
+as a pure-NumPy ``CompiledSkillPolicy`` (<0.015 ms/step, zero PyTorch at
+runtime).
 """
 
 import time
@@ -23,23 +26,22 @@ def distill_mbpo_skill(
     act_scale: float = 1.0,
     done_fn: Optional[Callable] = None,
     init_steps: int = 4000,
-    rounds: int = 20,
+    rounds: int = 24,
     steps_per_round: int = 1000,
-    episode_len: int = 250,
+    episode_len: int = 300,
     world_hidden: int = 200,
-    n_models: int = 5,
+    n_models: int = 7,
+    n_elites: int = 5,
     actor_hidden: int = 64,
     critic_hidden: int = 256,
-    max_horizon: int = 6,
+    max_horizon: int = 8,
+    sac_updates: int = 600,
     seed: int = 0,
     verbose: bool = True,
 ) -> Tuple[CompiledSkillPolicy, dict]:
-    """Distill a continuous-action motor skill via a GPU/CPU MBPO world
-    ensemble and export it as a pure-NumPy ``CompiledSkillPolicy``.
-
-    ``done_fn(next_obs_tensor)`` optionally returns a float mask ``[B, 1]`` of
-    terminal states during model rollouts (defaults to non-terminating).
-    """
+    """Distill a continuous-action motor skill via a GPU/CPU probabilistic
+    MBPO world ensemble + Soft Actor-Critic (SAC), and export its deterministic
+    mean network bit-for-bit as a pure-NumPy ``CompiledSkillPolicy``."""
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
@@ -47,45 +49,86 @@ def distill_mbpo_skill(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
+    out_dim = obs_dim + 1
 
-    class _WorldNet(nn.Module):
-        def __init__(self):
+    class _ProbWorldEnsemble(nn.Module):
+        """Batched probabilistic Gaussian dynamics ensemble: E independent
+        3-layer SiLU MLPs running in one vectorized GPU forward pass."""
+
+        def __init__(self, E: int):
             super().__init__()
-            self.net = nn.Sequential(
-                nn.Linear(obs_dim + act_dim, world_hidden),
-                nn.SiLU(),
-                nn.Linear(world_hidden, world_hidden),
-                nn.SiLU(),
-                nn.Linear(world_hidden, obs_dim + 1),
-            )
+            self.E = E
+            in_d = obs_dim + act_dim
+            self.w1 = nn.Parameter(torch.randn(E, in_d, world_hidden) * (1.0 / np.sqrt(in_d)))
+            self.b1 = nn.Parameter(torch.zeros(E, 1, world_hidden))
+            self.w2 = nn.Parameter(torch.randn(E, world_hidden, world_hidden) * (1.0 / np.sqrt(world_hidden)))
+            self.b2 = nn.Parameter(torch.zeros(E, 1, world_hidden))
+            self.w3 = nn.Parameter(torch.randn(E, world_hidden, out_dim * 2) * (0.5 / np.sqrt(world_hidden)))
+            self.b3 = nn.Parameter(torch.zeros(E, 1, out_dim * 2))
+            self.max_logvar = nn.Parameter(torch.full((1, 1, out_dim), 0.5))
+            self.min_logvar = nn.Parameter(torch.full((1, 1, out_dim), -10.0))
 
-        def forward(self, x):
-            return self.net(x)
+        def forward(self, x: torch.Tensor):
+            # x: [E, B, in_d]
+            h = F.silu(torch.bmm(x, self.w1) + self.b1)
+            h = F.silu(torch.bmm(h, self.w2) + self.b2)
+            raw = torch.bmm(h, self.w3) + self.b3
+            mean, logvar = raw[..., :out_dim], raw[..., out_dim:]
+            logvar = self.max_logvar - F.softplus(self.max_logvar - logvar)
+            logvar = self.min_logvar + F.softplus(logvar - self.min_logvar)
+            return mean, logvar
 
-    class _Actor(nn.Module):
+        def loss(self, x: torch.Tensor, y: torch.Tensor):
+            mean, logvar = self.forward(x)
+            inv_var = torch.exp(-logvar)
+            mse_loss = ((mean - y) ** 2) * inv_var
+            var_loss = logvar
+            bound_loss = 0.01 * (self.max_logvar.sum() - self.min_logvar.sum())
+            return (mse_loss + var_loss).mean() + bound_loss
+
+    class _SACActor(nn.Module):
+        """2-hidden-layer tanh Gaussian actor whose deterministic mean exports
+        bit-for-bit to ``CompiledSkillPolicy(activation='tanh')``."""
+
         def __init__(self):
             super().__init__()
             self.fc1 = nn.Linear(obs_dim, actor_hidden)
-            self.fc2 = nn.Linear(actor_hidden, act_dim)
+            self.fc2 = nn.Linear(actor_hidden, actor_hidden)
+            self.mu_head = nn.Linear(actor_hidden, act_dim)
+            self.logstd_head = nn.Linear(actor_hidden, act_dim)
 
-        def forward(self, x):
-            return torch.tanh(self.fc2(torch.tanh(self.fc1(x)))) * act_scale
+        def forward(self, x: torch.Tensor):
+            h = torch.tanh(self.fc2(torch.tanh(self.fc1(x))))
+            mu = self.mu_head(h)
+            log_std = self.logstd_head(h).clamp(-5.0, 2.0)
+            return mu, log_std
 
-    class _Critic(nn.Module):
+        def sample(self, x: torch.Tensor):
+            mu, log_std = self.forward(x)
+            std = log_std.exp()
+            eps = torch.randn_like(mu)
+            u = mu + std * eps
+            a = torch.tanh(u) * act_scale
+            # Squashed Gaussian log-prob with numerically stable Jacobian correction.
+            log_prob = (-0.5 * (eps.pow(2) + 2.0 * log_std + np.log(2.0 * np.pi))).sum(dim=-1, keepdim=True)
+            log_prob -= (2.0 * (np.log(2.0) - u - F.softplus(-2.0 * u))).sum(dim=-1, keepdim=True)
+            return a, log_prob
+
+    class _SACCritic(nn.Module):
         def __init__(self):
             super().__init__()
             self.q1 = nn.Sequential(
                 nn.Linear(obs_dim + act_dim, critic_hidden),
-                nn.ReLU(),
+                nn.SiLU(),
                 nn.Linear(critic_hidden, critic_hidden),
-                nn.ReLU(),
+                nn.SiLU(),
                 nn.Linear(critic_hidden, 1),
             )
             self.q2 = nn.Sequential(
                 nn.Linear(obs_dim + act_dim, critic_hidden),
-                nn.ReLU(),
+                nn.SiLU(),
                 nn.Linear(critic_hidden, critic_hidden),
-                nn.ReLU(),
+                nn.SiLU(),
                 nn.Linear(critic_hidden, 1),
             )
 
@@ -118,19 +161,20 @@ def distill_mbpo_skill(
     t_start = time.perf_counter()
     _collect(lambda _o: rng.uniform(-act_scale, act_scale, act_dim), init_steps, noise=0.0)
 
-    actor = _Actor().to(device)
-    actor_t = _Actor().to(device)
-    actor_t.load_state_dict(actor.state_dict())
-    critic = _Critic().to(device)
-    critic_t = _Critic().to(device)
+    ens = _ProbWorldEnsemble(n_models).to(device)
+    opt_w = torch.optim.Adam(ens.parameters(), lr=1e-3, weight_decay=1e-5)
+
+    actor = _SACActor().to(device)
+    critic = _SACCritic().to(device)
+    critic_t = _SACCritic().to(device)
     critic_t.load_state_dict(critic.state_dict())
-    opt_a = torch.optim.Adam(actor.parameters(), lr=1e-3)
-    opt_c = torch.optim.Adam(critic.parameters(), lr=1e-3)
+    opt_a = torch.optim.Adam(actor.parameters(), lr=3e-4)
+    opt_c = torch.optim.Adam(critic.parameters(), lr=3e-4)
+    target_entropy = -float(act_dim)
+    log_alpha = torch.tensor(np.log(0.2), dtype=torch.float32, device=device, requires_grad=True)
+    opt_alpha = torch.optim.Adam([log_alpha], lr=3e-4)
 
-    models = [_WorldNet().to(device) for _ in range(n_models)]
-    opt_ws = [torch.optim.Adam(m.parameters(), lr=2e-3) for m in models]
-
-    M_cap = 180_000
+    M_cap = 250_000
     M_s = torch.zeros(M_cap, obs_dim, device=device)
     M_a = torch.zeros(M_cap, act_dim, device=device)
     M_r = torch.zeros(M_cap, 1, device=device)
@@ -152,10 +196,10 @@ def distill_mbpo_skill(
             x_std=sd_t.detach().cpu().numpy().astype(np.float32),
             w1=actor.fc1.weight.detach().cpu().numpy().T.astype(np.float32),
             b1=actor.fc1.bias.detach().cpu().numpy().astype(np.float32),
-            w2=np.zeros((0, 0), dtype=np.float32),
-            b2=np.zeros((0,), dtype=np.float32),
-            w3=actor.fc2.weight.detach().cpu().numpy().T.astype(np.float32),
-            b3=actor.fc2.bias.detach().cpu().numpy().astype(np.float32),
+            w2=actor.fc2.weight.detach().cpu().numpy().T.astype(np.float32),
+            b2=actor.fc2.bias.detach().cpu().numpy().astype(np.float32),
+            w3=actor.mu_head.weight.detach().cpu().numpy().T.astype(np.float32),
+            b3=actor.mu_head.bias.detach().cpu().numpy().astype(np.float32),
         )
 
     for rnd in range(rounds):
@@ -172,29 +216,49 @@ def distill_mbpo_skill(
         Y_w = torch.cat([(NS - S) / sd, R / r_scale], dim=1)
         X_w = torch.cat([(S - mu) / sd, A / act_scale], dim=1)
         N = len(S)
-        n_fit = 350 if rnd == 0 else 120
-        for wm, opt_w in zip(models, opt_ws):
-            wm.train()
-            for _ in range(n_fit):
-                idx = torch.randint(0, N, (256,), device=device)
-                loss = F.mse_loss(wm(X_w[idx]), Y_w[idx])
-                opt_w.zero_grad()
-                loss.backward()
-                opt_w.step()
-            wm.eval()
+        # Hold out 15% for elite-model selection.
+        perm = torch.randperm(N, device=device)
+        n_val = max(64, int(0.15 * N))
+        val_idx, tr_idx = perm[:n_val], perm[n_val:]
+        n_tr = len(tr_idx)
 
+        ens.train()
+        n_fit = 450 if rnd == 0 else 150
+        for _ in range(n_fit):
+            b_idx = tr_idx[torch.randint(0, n_tr, (n_models, 256), device=device)]
+            loss = ens.loss(X_w[b_idx], Y_w[b_idx])
+            opt_w.zero_grad()
+            loss.backward()
+            opt_w.step()
+        ens.eval()
+
+        # Select top-K elite models by held-out validation MSE.
+        with torch.no_grad():
+            xv = X_w[val_idx].unsqueeze(0).expand(n_models, -1, -1)
+            yv = Y_w[val_idx].unsqueeze(0).expand(n_models, -1, -1)
+            vm, _ = ens(xv)
+            val_err = ((vm - yv) ** 2).mean(dim=(1, 2))
+            elites = torch.argsort(val_err)[: min(n_elites, n_models)]
+
+        # Short-horizon stochastic branched rollouts inside the elite probabilistic ensemble.
         H = min(max_horizon, 1 + rnd // 3)
         with torch.no_grad():
-            B = 4000
+            B = 6000
             idx = torch.randint(0, N, (B,), device=device)
             s = S[idx]
-            for h in range(H):
+            for _ in range(H):
                 sn = (s - mu) / sd
-                a = (actor(sn) + torch.randn(B, act_dim, device=device) * (0.15 * act_scale)).clamp(-act_scale, act_scale)
-                wm = models[(rnd + h) % n_models]
-                out = wm(torch.cat([sn, a / act_scale], dim=1))
-                ns = s + out[:, :obs_dim] * sd
-                r = out[:, obs_dim : obs_dim + 1] * r_scale
+                a, _ = actor.sample(sn)
+                xin = torch.cat([sn, a / act_scale], dim=1).unsqueeze(0).expand(n_models, -1, -1)
+                m_all, lv_all = ens(xin)
+                # Pick a random elite model per trajectory step (exact MBPO!).
+                pick_e = elites[torch.randint(0, len(elites), (B,), device=device)]
+                b_ar = torch.arange(B, device=device)
+                m_b = m_all[pick_e, b_ar]
+                std_b = (0.5 * lv_all[pick_e, b_ar]).exp()
+                sample_out = m_b + std_b * torch.randn_like(m_b)
+                ns = s + sample_out[:, :obs_dim] * sd
+                r = sample_out[:, obs_dim : obs_dim + 1] * r_scale
                 dead = done_fn(ns) if done_fn is not None else torch.zeros(B, 1, device=device)
                 end = min(M_ptr + B, M_cap)
                 k_n = end - M_ptr
@@ -205,9 +269,13 @@ def distill_mbpo_skill(
                 M_d[M_ptr:end] = dead[:k_n]
                 M_ptr = (M_ptr + k_n) % M_cap
                 M_len = min(M_cap, M_len + k_n)
+                alive = (dead[:, 0] < 0.5) & (ns.abs().max(dim=1).values < 50.0)
+                if not alive.any():
+                    break
                 s = ns
 
-        for it in range(500):
+        # Train SAC actor-critic on 90% distilled-world + 10% real exploratory transitions.
+        for _ in range(sac_updates):
             nm, nr = 230, 26
             im = torch.randint(0, M_len, (nm,), device=device)
             ir = torch.randint(0, N, (nr,), device=device)
@@ -218,26 +286,32 @@ def distill_mbpo_skill(
             d = torch.cat([M_d[im], D[ir]], dim=0)
             sn = (s - mu) / sd
             nsn = (ns - mu) / sd
+            alpha = log_alpha.exp().detach()
+
             with torch.no_grad():
-                na = (actor_t(nsn) + (torch.randn_like(a) * (0.15 * act_scale)).clamp(-0.3 * act_scale, 0.3 * act_scale)).clamp(
-                    -act_scale, act_scale
-                )
+                na, nlogp = actor.sample(nsn)
                 tq1, tq2 = critic_t(nsn, na)
-                y = r + 0.99 * (1.0 - d) * torch.minimum(tq1, tq2)
+                y = r + 0.99 * (1.0 - d) * (torch.minimum(tq1, tq2) - alpha * nlogp)
             q1, q2 = critic(sn, a)
             c_loss = F.mse_loss(q1, y) + F.mse_loss(q2, y)
             opt_c.zero_grad()
             c_loss.backward()
             opt_c.step()
-            if it % 2 == 0:
-                a_loss = -critic(sn, actor(sn))[0].mean()
-                opt_a.zero_grad()
-                a_loss.backward()
-                opt_a.step()
-                for p, pt in zip(actor.parameters(), actor_t.parameters()):
-                    pt.data.mul_(0.995).add_(0.005 * p.data)
-                for p, pt in zip(critic.parameters(), critic_t.parameters()):
-                    pt.data.mul_(0.995).add_(0.005 * p.data)
+
+            pa, logp = actor.sample(sn)
+            pq1, pq2 = critic(sn, pa)
+            a_loss = (alpha * logp - torch.minimum(pq1, pq2)).mean()
+            opt_a.zero_grad()
+            a_loss.backward()
+            opt_a.step()
+
+            alpha_loss = -(log_alpha * (logp.detach() + target_entropy)).mean()
+            opt_alpha.zero_grad()
+            alpha_loss.backward()
+            opt_alpha.step()
+
+            for p, pt in zip(critic.parameters(), critic_t.parameters()):
+                pt.data.mul_(0.995).add_(0.005 * p.data)
 
         pol_now = _export_np(mu, sd)
         if rnd % 4 == 0 or rnd == rounds - 1:
@@ -258,17 +332,24 @@ def distill_mbpo_skill(
                 best_policy = pol_now
             if verbose:
                 print(
-                    f"[skill_distill] rnd={rnd:2d}/{rounds} trans={len(R_s):5d} H={H} "
-                    f"elapsed={time.perf_counter() - t_start:4.1f}s eval_score={ms:7.1f}",
+                    f"[skill_distill/SAC-MBPO] rnd={rnd:2d}/{rounds} trans={len(R_s):5d} H={H} "
+                    f"alpha={float(log_alpha.exp().item()):.3f} elapsed={time.perf_counter() - t_start:4.1f}s "
+                    f"eval_score={ms:7.1f}",
                     flush=True,
                 )
 
         if rnd < rounds - 1:
-            _collect(pol_now.act, steps_per_round, noise=0.18 * act_scale)
+            # Stochastic exploration from current SAC policy for fresh Stage 1 world coverage.
+            @torch.no_grad()
+            def _stoch(obs_np):
+                t_o = (torch.tensor(obs_np, dtype=torch.float32, device=device) - mu) / sd
+                a_s, _ = actor.sample(t_o.unsqueeze(0))
+                return a_s[0].cpu().numpy()
+
+            _collect(_stoch, steps_per_round, noise=0.0)
 
     env.close()
     assert best_policy is not None
-    # Benchmark pure-NumPy inference speed.
     sample = np.zeros(obs_dim, dtype=np.float32)
     t1 = time.perf_counter()
     n_bench = 20_000
