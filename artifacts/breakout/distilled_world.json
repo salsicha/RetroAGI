@@ -1,0 +1,14 @@
+{
+  "ball_vx_mag": 2.0,
+  "ball_vy_mag": 2.0,
+  "grid_cols": 18,
+  "grid_rows": 6,
+  "grid_y_max": 93.0,
+  "grid_y_min": 57.0,
+  "paddle_speed": 11.0,
+  "paddle_w": 16.0,
+  "paddle_y": 189.0,
+  "x_max": 152.0,
+  "x_min": 8.0,
+  "y_min": 32.0
+}
