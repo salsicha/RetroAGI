@@ -76,10 +76,16 @@ artifacts/block_smb/full_curve_*
 /artifacts/hopper/*
 !/artifacts/hopper/distilled_world.json
 !/artifacts/hopper/fast_skill.json
+!/artifacts/hopper/leap_skill.json
 /artifacts/block_breakout/*
 /artifacts/breakout/*
 !/artifacts/breakout/distilled_world.json
 !/artifacts/breakout/fast_skill.json
+/artifacts/block_freeway/*
+/artifacts/freeway/*
+!/artifacts/freeway/distilled_world.json
+!/artifacts/freeway/fast_skill.json
+/artifacts/scorecard.json
 /artifacts/full_smb/*
 !/artifacts/full_smb/documented_benchmark_seed0/
 !/artifacts/full_smb/p3a_env_check.json

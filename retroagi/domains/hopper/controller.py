@@ -88,10 +88,12 @@ class Controller:
         model: DistilledHopperModel,
         online_id: bool = True,
         fast_skill: Optional[CompiledSkillPolicy] = None,
+        leap_skill: Optional[CompiledSkillPolicy] = None,
     ):
         self.model = model
         self.online_id = online_id
         self.fast_skill = fast_skill
+        self.leap_skill = leap_skill
         self.online = OnlineHopperDynamics(model) if online_id else None
         self.choice: Optional[Choice] = None
         self.event: Optional[str] = None
@@ -102,7 +104,12 @@ class Controller:
             self.online.observe(state)
 
     def another(self) -> "Controller":
-        ctrl = Controller(self.model, online_id=self.online_id, fast_skill=self.fast_skill)
+        ctrl = Controller(
+            self.model,
+            online_id=self.online_id,
+            fast_skill=self.fast_skill,
+            leap_skill=self.leap_skill,
+        )
         if self.online is not None and ctrl.online is not None:
             ctrl.online.rls = self.online.rls.copy()
             ctrl.online.updates = self.online.updates
@@ -123,6 +130,11 @@ class Controller:
 
         if self.fast_skill is not None:
             u = np.asarray(self.fast_skill.act(hopper_skill_features(state, kind)), dtype=np.float64).reshape(ACT_DIM)
+        elif kind == "hop" and self.leap_skill is not None:
+            # Distilled ballistic flight-hopping skill, adapted by passive 3-ch RLS scales.
+            u_nom = np.asarray(self.leap_skill.act(state.obs), dtype=np.float64).reshape(ACT_DIM)
+            scales = np.array([max(0.65, s) for s in state.b_scales], dtype=np.float64)
+            u = u_nom / scales
         else:
             ref = _ref_vec(kind)
             u_nom = -(self.model._K @ (state.obs - ref))

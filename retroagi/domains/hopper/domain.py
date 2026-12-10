@@ -23,6 +23,7 @@ from .distilled_world import (
 
 DEFAULT_DISTILLED = "artifacts/hopper/distilled_world.json"
 DEFAULT_FAST_SKILL = "artifacts/hopper/fast_skill.json"
+DEFAULT_LEAP_SKILL = "artifacts/hopper/leap_skill.json"
 
 
 def _default_model() -> DistilledHopperModel:
@@ -104,10 +105,12 @@ class Hopper:
 
     def controller(self) -> Controller:
         use_skill = self.parts["controller"][self.chosen["controller"]]()
+        leap = _load_fast_skill(DEFAULT_LEAP_SKILL)
         return Controller(
             self._model(),
             online_id=self.parts["online"][self.chosen["online"]](),
             fast_skill=self._fast_skill() if use_skill else None,
+            leap_skill=leap,
         )
 
     def chooser(self, predictor, mode: str) -> OutcomeChooser:

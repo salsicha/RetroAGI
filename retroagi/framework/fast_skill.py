@@ -33,11 +33,16 @@ class CompiledSkillPolicy:
     w3: np.ndarray
     b3: np.ndarray
     out_scale: float = 1.0
+    activation: str = "relu"
 
     def forward(self, x: np.ndarray) -> np.ndarray:
         z = (x - self.x_mean) / self.x_std
-        h1 = np.maximum(0.0, z @ self.w1 + self.b1)
-        h2 = np.maximum(0.0, h1 @ self.w2 + self.b2)
+        if self.activation == "tanh":
+            h1 = np.tanh(z @ self.w1 + self.b1)
+            h2 = np.tanh(h1 @ self.w2 + self.b2) if self.w2.size else h1
+        else:
+            h1 = np.maximum(0.0, z @ self.w1 + self.b1)
+            h2 = np.maximum(0.0, h1 @ self.w2 + self.b2) if self.w2.size else h1
         raw = h2 @ self.w3 + self.b3
         if self.mode == "continuous":
             return np.tanh(raw) * self.out_scale
@@ -55,6 +60,7 @@ class CompiledSkillPolicy:
         return {
             "mode": self.mode,
             "out_scale": float(self.out_scale),
+            "activation": self.activation,
             "x_mean": self.x_mean.tolist(),
             "x_std": self.x_std.tolist(),
             "w1": self.w1.tolist(),
@@ -71,6 +77,7 @@ class CompiledSkillPolicy:
         return cls(
             mode=str(d["mode"]),
             out_scale=float(d.get("out_scale", 1.0)),
+            activation=str(d.get("activation", "relu")),
             x_mean=f32(d["x_mean"]),
             x_std=f32(d["x_std"]),
             w1=f32(d["w1"]),
