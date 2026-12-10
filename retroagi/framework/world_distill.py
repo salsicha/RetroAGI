@@ -2366,11 +2366,50 @@ def discover_visual_kinematics(
     link_lengths: Tuple[float, float] = (0.10, 0.11),
 ) -> VisualKinematicsSpec:
     """Discover camera pivot, moving-arm RGB signature, optional target-sphere
-    RGB, and pixel-to-meter scale purely from raw RGB frames (zero state labels)."""
+    RGB, and pixel-to-meter scale purely from raw RGB frames (zero state labels).
+
+    Supports ``kind`` in ``('auto', 'rotary_1link', 'cart_pole', 'arm_2link')``.
+    """
     arr = np.stack([np.asarray(f, dtype=np.float32) for f in frames], axis=0)
     _, h, w, _ = arr.shape
     bg = np.median(arr, axis=0).astype(np.float32)
     cx, cy = 0.5 * w, 0.5 * h
+
+    if kind == "auto":
+        bg_bright = float(bg[:20, :20].mean())
+        if bg_bright < 180.0:
+            kind = "arm_2link"
+        else:
+            # Distinguish CartPole (dark horizontal cart + tan pole on white bg) vs Pendulum (red rod around center).
+            dark_counts = [
+                int(((f[:, :, 0] < 35.0) & (f[:, :, 1] < 35.0) & (f[:, :, 2] < 35.0)).sum())
+                for f in arr[:: max(1, len(arr) // 10)]
+            ]
+            kind = "cart_pole" if float(np.median(dark_counts)) > 400.0 else "rotary_1link"
+
+    if kind == "cart_pole":
+        # Discover dark sliding cart and warm-colored upright pole strictly from raw RGB frames.
+        pole_rgbs = []
+        cart_ys = []
+        for f in arr:
+            cm = (f[:, :, 0] < 35.0) & (f[:, :, 1] < 35.0) & (f[:, :, 2] < 35.0)
+            pm = (f[:, :, 0] > 150.0) & (f[:, :, 1] > 110.0) & ((f[:, :, 0] - f[:, :, 2]) > 35.0)
+            if int(cm.sum()) > 50:
+                ys_c, _ = np.where(cm)
+                cart_ys.append(float(ys_c.mean()))
+            if int(pm.sum()) > 50:
+                pole_rgbs.append(np.median(f[pm], axis=0))
+        link_rgb = tuple(float(c) for c in np.median(pole_rgbs, axis=0)) if pole_rgbs else (202.0, 152.0, 101.0)
+        cart_y = float(np.median(cart_ys)) if cart_ys else 0.75 * h
+        return VisualKinematicsSpec(
+            kind="cart_pole",
+            pivot_xy=(cx, cart_y),
+            scale_px_per_m=float(w) / 4.8,
+            link_rgb=link_rgb,
+            target_rgb=(0.0, 0.0, 0.0),
+            link_lengths=link_lengths,
+            background=bg,
+        )
 
     if kind == "rotary_1link":
         # Discover the dominant saturated moving-link color across frames (e.g., red pendulum rod).
@@ -2432,6 +2471,20 @@ def extract_visual_kinematics(frame: np.ndarray, spec: VisualKinematicsSpec) -> 
     frame (zero CNNs, zero ground-truth state reads)."""
     f = np.asarray(frame, dtype=np.float32)
     cx, cy = spec.pivot_xy
+
+    if spec.kind == "cart_pole":
+        l_rgb = np.asarray(spec.link_rgb, dtype=np.float32)
+        cm = (f[:, :, 0] < 35.0) & (f[:, :, 1] < 35.0) & (f[:, :, 2] < 35.0)
+        pm = (np.abs(f - l_rgb).mean(axis=2) < 45.0) & ((f[:, :, 0] - f[:, :, 2]) > 30.0)
+        cy_c, cx_c = np.where(cm)
+        py_p, px_p = np.where(pm)
+        if len(cx_c) < 20 or len(px_p) < 20:
+            return {"x": 0.0, "theta": 0.0, "valid": 0.0}
+        cart_x_px = float(cx_c.mean())
+        cart_y_px = float(cy_c.mean())
+        x_m = float((cart_x_px - cx) / max(spec.scale_px_per_m, 1.0))
+        theta = float(np.arctan2(float(px_p.mean()) - cart_x_px, cart_y_px - float(py_p.mean())))
+        return {"x": x_m, "theta": theta, "valid": 1.0}
 
     if spec.kind == "rotary_1link":
         l_rgb = np.asarray(spec.link_rgb, dtype=np.float32)

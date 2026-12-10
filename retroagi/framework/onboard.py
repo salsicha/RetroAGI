@@ -42,14 +42,17 @@ from .world_distill import (
     HybridODEModel,
     InteractionState,
     ScrollingState,
+    VisualKinematicsSpec,
     discover_pixel_interactions,
     discover_pixel_world,
     discover_scrolling_world,
+    discover_visual_kinematics,
     distill_hybrid_ode,
     distill_sparse_ode,
     extract_combat_state,
     extract_interaction_entities,
     extract_scrolling_entities,
+    extract_visual_kinematics,
 )
 
 # ---------------------------------------------------------------------------
@@ -1076,10 +1079,11 @@ class _AutoPixelRealSource:
             self._prev_x = st.agent_x
             return st
         if self.kind == "interaction":
-            ax, al, objs = extract_interaction_entities(world.screen, self.engine.spec)
-            if ax is None:
+            agent_pos, objs = extract_interaction_entities(world.screen, self.engine.spec)
+            if agent_pos is None:
                 ax, al = self._prev_x, self._prev_lane
             else:
+                ax, al = agent_pos
                 self._prev_x, self._prev_lane = ax, al
             return InteractionState(
                 agent_x=float(ax),
@@ -1231,6 +1235,705 @@ def _slug(env_id: str) -> str:
     return env_id.lower().replace("/", "_").replace("-", "_")
 
 
+# ---------------------------------------------------------------------------
+# Generic Zero-Code AutoCameraDomain (Camera RGB -> Platonic ODE -> Zero-Shot)
+# ---------------------------------------------------------------------------
+
+_CAMERA_CHOICES = (
+    ("stabilize", 10),
+    ("aggressive", 10),
+    ("gentle", 10),
+    ("hold", 8),
+)
+
+
+def _solve_dlqr(A: np.ndarray, B: np.ndarray, Q: np.ndarray, R: np.ndarray, iters: int = 120) -> np.ndarray:
+    """Pure-NumPy discrete-time LQR Riccati solver derived directly from
+    camera-distilled ODE matrices ``(A, B)`` (zero hand-coded gains)."""
+    P = Q.copy()
+    for _ in range(iters):
+        bt_p = B.T @ P
+        K = np.linalg.solve(R + bt_p @ B, bt_p @ A)
+        P_next = Q + A.T @ P @ (A - B @ K)
+        if float(np.max(np.abs(P_next - P))) < 1e-8:
+            P = P_next
+            break
+        P = P_next
+    return np.linalg.solve(R + B.T @ P @ B, B.T @ P @ A)
+
+
+class _AutoCameraController:
+    def __init__(
+        self,
+        kind: str,
+        *,
+        is_discrete: bool,
+        act_scale: float,
+        lqr_k: Optional[np.ndarray] = None,
+        a_grav: float = 0.75,
+        b_ctrl: float = 0.15,
+        dt: float = 0.05,
+        fast_skill: Optional[CompiledSkillPolicy] = None,
+    ):
+        self.kind = kind
+        self.is_discrete = is_discrete
+        self.act_scale = float(act_scale)
+        self.lqr_k = lqr_k
+        self.a_grav = float(a_grav)
+        self.b_ctrl = float(b_ctrl)
+        self.dt = float(dt)
+        self.fast_skill = fast_skill
+        self.choice: Optional[_AutoChoice] = None
+        self.event: Optional[str] = None
+        self.frame = 0
+
+    def observe(self, state: _AutoState) -> None:
+        pass
+
+    def another(self) -> "_AutoCameraController":
+        return _AutoCameraController(
+            self.kind,
+            is_discrete=self.is_discrete,
+            act_scale=self.act_scale,
+            lqr_k=self.lqr_k,
+            a_grav=self.a_grav,
+            b_ctrl=self.b_ctrl,
+            dt=self.dt,
+            fast_skill=self.fast_skill,
+        )
+
+    def start(self, choice: _AutoChoice, state: _AutoState) -> None:
+        self.choice = choice
+        self.event = None
+        self.frame = 0
+
+    def analytic_action(self, obs: np.ndarray, choice_kind: str):
+        gain = 1.0 if choice_kind == "stabilize" else (1.35 if choice_kind == "aggressive" else (0.70 if choice_kind == "gentle" else 0.45))
+        if self.kind == "cart_pole":
+            u_val = float(-(self.lqr_k @ obs.reshape(-1))[0]) * gain
+            return 1 if u_val >= 0.0 else 0
+        th, om = float(obs[0]), float(obs[1])
+        a_g, b_c, dt = max(self.a_grav, 1e-3), max(abs(self.b_ctrl), 1e-3), self.dt
+        sign_b = 1.0 if self.b_ctrl >= 0 else -1.0
+        ratio = a_g / b_c  # exact gravity/control torque ratio from camera-distilled ODE (~5.0 for Pendulum)
+        if abs(th) < 0.70:
+            u = sign_b * (-ratio * np.sin(th) - (1.6 * ratio * gain) * th - (0.45 * ratio * gain) * om)
+        else:
+            g_eff = a_g / dt
+            energy = 0.5 * om * om + g_eff * (np.cos(th) - 1.0)
+            pump = -0.35 * gain * energy * (om if abs(om) > 0.15 else (1.0 if th >= 0 else -1.0))
+            u = sign_b * float(np.clip(pump, -self.act_scale, self.act_scale))
+        return np.array([float(np.clip(u, -self.act_scale, self.act_scale))], dtype=np.float32)
+
+    def _skill_features(self, obs: np.ndarray, choice_kind: str) -> np.ndarray:
+        oh = np.array([1.0 if choice_kind == c[0] else 0.0 for c in _CAMERA_CHOICES], dtype=np.float32)
+        if self.kind == "rotary_1link":
+            th, om = float(obs[0]), float(obs[1])
+            return np.concatenate([np.array([np.cos(th), np.sin(th), om / 8.0], dtype=np.float32), oh])
+        return np.concatenate([obs.astype(np.float32), oh])
+
+    def press(self, state: _AutoState):
+        if self.choice is None or self.event is not None:
+            return 0 if self.is_discrete else np.zeros(1, dtype=np.float32)
+        self.frame += 1
+        if self.fast_skill is not None:
+            feat = self._skill_features(state.obs, self.choice.kind)
+            raw = self.fast_skill.act(feat)
+            act = int(raw) if self.is_discrete else np.asarray(raw, dtype=np.float32).reshape(1)
+        else:
+            act = self.analytic_action(state.obs, self.choice.kind)
+        if self.frame >= self.choice.hold:
+            self.event = "done"
+        return act
+
+
+class _AutoCameraSpace:
+    new_ground = 8.0
+
+    def __init__(self, obs_dim: int, obs_scale: np.ndarray):
+        self.obs_dim = obs_dim
+        self.obs_scale = np.maximum(obs_scale.astype(np.float32), 1e-2)
+        self.spec = ChoiceSpec(
+            groups=(
+                TokenGroup(name="body", slots=0, width=obs_dim, heads=len(_CAMERA_CHOICES), scale=(1.0,) * obs_dim),
+            ),
+            kinds=(Kind(name="ctrl", group=0, first=0, modifiers=len(_CAMERA_CHOICES)),),
+        )
+
+    def candidates(self, state: _AutoState) -> List[Candidate]:
+        return [
+            Candidate(choice=_AutoChoice(kind=k, hold=h), kind=0, ref=None, modifier=i)
+            for i, (k, h) in enumerate(_CAMERA_CHOICES)
+        ]
+
+    def tokens(self, state: _AutoState) -> Tuple[List[np.ndarray], dict]:
+        vec = np.clip(state.obs.astype(np.float32) / self.obs_scale, -5.0, 5.0)
+        return [vec], {}
+
+    def place(self, state: _AutoState) -> Tuple[float, None]:
+        return float(state.score + 0.5 * state.step_count), None
+
+    def signature(self, candidate: Candidate, state: _AutoState) -> Tuple[str, int]:
+        return candidate.choice.kind, candidate.choice.hold
+
+    def waits(self, candidate: Candidate) -> bool:
+        return candidate.choice.kind == "hold"
+
+    def still(self, candidate: Candidate) -> bool:
+        return False
+
+    def changing(self, state: _AutoState) -> bool:
+        return True
+
+
+class _AutoCameraBehaviour:
+    def __init__(self):
+        self.rng = random.Random(0)
+
+    def reset(self, seed: int) -> None:
+        self.rng = random.Random(seed * 6421 + 17)
+
+    def decide(self, state: _AutoState, last_event=None, last_choice=None) -> _AutoChoice:
+        if self.rng.random() < 0.45:
+            k, h = self.rng.choice(_CAMERA_CHOICES)
+            return _AutoChoice(k, h)
+        return _AutoChoice("stabilize", 10)
+
+
+class _AutoCameraPracticeWorld:
+    settled = True
+
+    def __init__(
+        self,
+        kind: str,
+        *,
+        A: Optional[np.ndarray] = None,
+        B: Optional[np.ndarray] = None,
+        a_grav: float = 0.75,
+        b_ctrl: float = 0.15,
+        dt: float = 0.05,
+        u_max: float = 2.0,
+        seed: int = 0,
+        max_steps: int = 200,
+    ):
+        self.kind = kind
+        self.A = A
+        self.B = B
+        self.a_grav = a_grav
+        self.b_ctrl = b_ctrl
+        self.dt = dt
+        self.u_max = u_max
+        self.seed = seed
+        self.budget = max_steps
+        self.max_steps = max_steps
+        self.state = _AutoState(obs=np.zeros(4 if kind == "cart_pole" else 2, dtype=np.float64))
+        self.finished = False
+        self.died = False
+        self.upright_steps = 0
+
+    def reset(self) -> None:
+        rng = np.random.default_rng(self.seed * 8191 + 29)
+        if self.kind == "cart_pole":
+            obs = rng.uniform([-0.15, -0.2, -0.10, -0.2], [0.15, 0.2, 0.10, 0.2]).astype(np.float64)
+        else:
+            obs = np.array([float(rng.uniform(-np.pi, np.pi)), float(rng.uniform(-1.5, 1.5))], dtype=np.float64)
+        self.state = _AutoState(obs=obs, score=0.0, step_count=0)
+        self.finished = False
+        self.died = False
+        self.upright_steps = 0
+
+    def step(self, action) -> Step:
+        if self.kind == "cart_pole":
+            u = 1.0 if int(action) == 1 else -1.0
+            nobs = self.A @ self.state.obs + (self.B[:, 0] * u)
+            self.state.obs = nobs
+            self.state.score += 1.0
+            self.state.step_count += 1
+            if abs(nobs[0]) > 2.2 or abs(nobs[2]) > 0.21:
+                self.died = True
+                return Step(over=True, died=True, finished=False)
+            if self.state.step_count >= self.max_steps:
+                self.finished = True
+                return Step(over=True, died=False, finished=True)
+            return Step()
+        u = float(np.clip(np.asarray(action, dtype=np.float64).reshape(-1)[0], -self.u_max, self.u_max))
+        th, om = float(self.state.obs[0]), float(self.state.obs[1])
+        om = float(np.clip(om + self.a_grav * np.sin(th) + self.b_ctrl * u, -8.0, 8.0))
+        th = float(np.arctan2(np.sin(th + self.dt * om), np.cos(th + self.dt * om)))
+        self.state.obs = np.array([th, om], dtype=np.float64)
+        self.state.score += -(th * th + 0.1 * om * om + 0.001 * u * u)
+        self.state.step_count += 1
+        if abs(th) < 0.25 and abs(om) < 1.0:
+            self.upright_steps += 1
+        else:
+            self.upright_steps = 0
+        if self.upright_steps >= 35:
+            self.finished = True
+            return Step(over=True, died=False, finished=True)
+        if self.state.step_count >= self.max_steps:
+            self.died = True
+            return Step(over=True, died=True, finished=False)
+        return Step()
+
+    def snapshot(self):
+        return (self.state.copy(), self.finished, self.died, self.upright_steps)
+
+    def restore(self, saved) -> None:
+        st, fin, died, up = saved
+        self.state = st.copy()
+        self.finished = fin
+        self.died = died
+        self.upright_steps = up
+
+    @property
+    def progress(self) -> float:
+        if self.kind == "cart_pole":
+            return float(self.state.score)
+        return float(np.cos(self.state.obs[0]) * 35.0 + self.upright_steps * 2.5 + (120.0 if self.finished else 0.0))
+
+    furthest = progress
+
+    @property
+    def score(self) -> float:
+        return float(self.state.score)
+
+    @property
+    def passed(self) -> bool:
+        return self.finished
+
+    def close(self) -> None:
+        pass
+
+
+class _AutoCameraRealWorld:
+    """Real Gymnasium environment evaluated STRICTLY via ``env.render()``
+    (never exposes ``obs`` to the agent or state source!)."""
+
+    settled = True
+    _next_seed = 0
+
+    def __init__(self, env_id: str, kind: str, max_steps: int = 500):
+        import gymnasium as gym
+
+        self.env = gym.make(env_id, render_mode="rgb_array")
+        self.kind = kind
+        self.max_steps = max_steps
+        self.steps = 0
+        self.total_reward = 0.0
+        self.upright_steps = 0
+        self._last_obs_eval_only = None
+        self._seed = _AutoCameraRealWorld._next_seed
+        _AutoCameraRealWorld._next_seed += 1
+
+    def reset(self) -> None:
+        self._seed += 1
+        obs, _ = self.env.reset(seed=self._seed * 43 + 7)
+        self._last_obs_eval_only = obs
+        self.steps = 0
+        self.total_reward = 0.0
+        self.upright_steps = 0
+
+    def render_rgb(self) -> np.ndarray:
+        return np.asarray(self.env.render(), dtype=np.uint8)
+
+    def step(self, action) -> Step:
+        obs, reward, term, trunc, _ = self.env.step(action)
+        self._last_obs_eval_only = obs
+        self.steps += 1
+        self.total_reward += float(reward)
+        if self.kind == "rotary_1link":
+            th = float(np.arctan2(obs[1], obs[0]))
+            om = float(obs[2])
+            self.upright_steps = (self.upright_steps + 1) if (abs(th) < 0.25 and abs(om) < 1.0) else 0
+            if self.upright_steps >= 35:
+                return Step(over=True, died=False, finished=True)
+            if term or trunc or self.steps >= self.max_steps:
+                return Step(over=True, died=True, finished=False)
+            return Step()
+        if term:
+            return Step(over=True, died=True, finished=False)
+        if trunc or self.steps >= self.max_steps:
+            return Step(over=True, died=False, finished=True)
+        return Step()
+
+    @property
+    def progress(self) -> float:
+        return self.total_reward
+
+    furthest = progress
+
+    @property
+    def score(self) -> float:
+        return self.total_reward
+
+    def close(self) -> None:
+        self.env.close()
+
+
+class _AutoCameraRealSource:
+    """100% camera-only state source for ``AutoCameraDomain`` (zero reads of
+    simulator ``obs`` vectors; computes finite-difference velocities from RGB)."""
+
+    def __init__(self, spec: VisualKinematicsSpec, dt: float = 0.02):
+        self.spec = spec
+        self.dt = float(dt)
+        self._prev_x: Optional[float] = None
+        self._prev_th: Optional[float] = None
+        self._dx: float = 0.0
+        self._dth: float = 0.0
+
+    def reset(self) -> None:
+        self._prev_x = None
+        self._prev_th = None
+        self._dx = 0.0
+        self._dth = 0.0
+
+    def read(self, world: _AutoCameraRealWorld) -> _AutoState:
+        kin = extract_visual_kinematics(world.render_rgb(), self.spec)
+        if self.spec.kind == "cart_pole":
+            x = kin["x"] if kin["valid"] > 0.5 else (self._prev_x or 0.0)
+            th = kin["theta"] if kin["valid"] > 0.5 else (self._prev_th or 0.0)
+            if self._prev_x is not None:
+                dx_raw = float(np.clip((x - self._prev_x) / self.dt, -6.0, 6.0))
+                dth_raw = float(np.clip((th - self._prev_th) / self.dt, -8.0, 8.0))
+                self._dx = 0.55 * self._dx + 0.45 * dx_raw
+                self._dth = 0.55 * self._dth + 0.45 * dth_raw
+            else:
+                self._dx, self._dth = 0.0, 0.0
+            self._prev_x, self._prev_th = x, th
+            obs = np.array([x, self._dx, th, self._dth], dtype=np.float64)
+        else:
+            th = kin["theta"] if kin["valid"] > 0.5 else (self._prev_th or 0.0)
+            if self._prev_th is not None:
+                dth = float(np.arctan2(np.sin(th - self._prev_th), np.cos(th - self._prev_th)))
+                self._dth = float(np.clip(dth / self.dt, -8.0, 8.0))
+            else:
+                self._dth = 0.0
+            self._prev_th = th
+            obs = np.array([th, self._dth], dtype=np.float64)
+        return _AutoState(obs=obs, score=world.total_reward, step_count=world.steps)
+
+    def acted(self, action) -> None:
+        pass
+
+
+class AutoCameraDomain:
+    """Zero-code camera-only continuous-physics Domain: distills kinematics,
+    ODE physics, fast skill, and Stage 2 OutcomeNetwork strictly from rendered
+    RGB frames (zero domain files, zero CNNs, zero ``obs`` vector reads)."""
+
+    modes = ("run",)
+    wait_between_runs = False
+    ends = ("done", "infeasible", "timeout", "died", "finished")
+    longest = 24
+    pace = 1.0
+    practices = ("level",)
+    sources = ("pixels",)
+    parts = {}
+    network_parts = ()
+
+    def __init__(
+        self,
+        env_id: str,
+        spec: VisualKinematicsSpec,
+        *,
+        is_discrete: bool,
+        dt: float,
+        u_max: float,
+        A: Optional[np.ndarray] = None,
+        B: Optional[np.ndarray] = None,
+        lqr_k: Optional[np.ndarray] = None,
+        a_grav: float = 0.75,
+        b_ctrl: float = 0.15,
+        fast_skill: Optional[CompiledSkillPolicy] = None,
+        max_steps: int = 500,
+    ):
+        self.name = f"auto_cam_{_slug(env_id)}"
+        self.env_id = env_id
+        self.spec = spec
+        self.kind = spec.kind
+        self.is_discrete = is_discrete
+        self.dt = dt
+        self.u_max = u_max
+        self.A = A
+        self.B = B
+        self.lqr_k = lqr_k
+        self.a_grav = a_grav
+        self.b_ctrl = b_ctrl
+        self.fast_skill = fast_skill
+        self.max_steps = max_steps
+        self.idle = 0 if is_discrete else np.zeros(1, dtype=np.float32)
+        self.chosen = {}
+        obs_dim = 4 if self.kind == "cart_pole" else 2
+        scale = np.array([2.4, 3.0, 0.25, 3.0] if obs_dim == 4 else [np.pi, 8.0], dtype=np.float32)
+        self.space = _AutoCameraSpace(obs_dim, scale)
+
+    def controller(self) -> _AutoCameraController:
+        return _AutoCameraController(
+            self.kind,
+            is_discrete=self.is_discrete,
+            act_scale=self.u_max,
+            lqr_k=self.lqr_k,
+            a_grav=self.a_grav,
+            b_ctrl=self.b_ctrl,
+            dt=self.dt,
+            fast_skill=self.fast_skill,
+        )
+
+    def chooser(self, predictor, mode: str) -> OutcomeChooser:
+        return OutcomeChooser(predictor, self.space, 0.0, self.pace)
+
+    def behaviour(self, mode: str) -> _AutoCameraBehaviour:
+        return _AutoCameraBehaviour()
+
+    def practice(self, seed: int, kind: str = "level") -> _AutoCameraPracticeWorld:
+        return _AutoCameraPracticeWorld(
+            self.kind,
+            A=self.A,
+            B=self.B,
+            a_grav=self.a_grav,
+            b_ctrl=self.b_ctrl,
+            dt=self.dt,
+            u_max=self.u_max,
+            seed=seed,
+            max_steps=min(self.max_steps, 200),
+        )
+
+    def truth_source(self) -> _AutoTruthSource:
+        return _AutoTruthSource()
+
+    def explore(self, state, candidates, rng):
+        return None
+
+    def probes(self, state) -> list:
+        return []
+
+    def escapes(self, state) -> list:
+        return []
+
+    def real_world(self, level: str = "Standard", start_state=None) -> _AutoCameraRealWorld:
+        return _AutoCameraRealWorld(self.env_id, self.kind, max_steps=self.max_steps)
+
+    def source(self, kind: str = "pixels", level: str = "Standard", vision: str = None) -> _AutoCameraRealSource:
+        return _AutoCameraRealSource(self.spec, dt=self.dt)
+
+
+def _onboard_camera_env(
+    env_id: str,
+    *,
+    steps: int = 360,
+    seed: int = 0,
+    out_path: Path | None = None,
+    train_stage2: bool = False,
+    train_steps: int = 1200,
+    real_runs: int = 5,
+) -> dict:
+    """Zero-code camera-only Stage 1 (+ Stage 2) onboarding for continuous-physics
+    environments strictly via rendered RGB camera frames (zero ``obs`` reads!)."""
+    import gymnasium as gym
+
+    rng = np.random.default_rng(seed)
+    t0 = time.perf_counter()
+    env = gym.make(env_id, render_mode="rgb_array")
+    act_space = env.action_space
+    is_discrete = not hasattr(act_space, "low")
+    u_max = 1.0 if is_discrete else float(np.max(np.abs(act_space.high)))
+
+    episodes_frames: List[List[np.ndarray]] = []
+    episodes_acts: List[List[float]] = []
+    total = 0
+    ep_i = 0
+    while total < steps:
+        env.reset(seed=int(seed + ep_i * 17))
+        ep_i += 1
+        ef, ea = [], []
+        for _ in range(60):
+            ef.append(np.asarray(env.render(), dtype=np.uint8))
+            if is_discrete:
+                a_env = int(rng.integers(0, act_space.n))
+                u_val = 1.0 if a_env == 1 else -1.0
+            else:
+                u_val = float(rng.uniform(-u_max, u_max))
+                a_env = np.array([u_val], dtype=np.float32)
+            ea.append(u_val)
+            _, _, term, trunc, _ = env.step(a_env)
+            total += 1
+            if term or trunc or total >= steps:
+                ef.append(np.asarray(env.render(), dtype=np.uint8))
+                break
+        if len(ef) >= 4:
+            episodes_frames.append(ef)
+            episodes_acts.append(ea)
+    env.close()
+
+    cal_frames = [f for ef in episodes_frames for f in ef[::2]][:80]
+    spec = discover_visual_kinematics(cal_frames, kind="auto")
+    dt = 0.02 if spec.kind == "cart_pole" else 0.05
+
+    if spec.kind == "cart_pole":
+        # Regress 2nd-order accelerations [ddx, ddth] directly on [th, u] (immune to finite-diff EIV bias!)
+        Phi_acc, Y_acc = [], []
+        for ef, ea in zip(episodes_frames, episodes_acts):
+            kins = [extract_visual_kinematics(f, spec) for f in ef]
+            for t in range(0, min(len(ea), len(ef) - 2)):
+                if kins[t]["valid"] < 0.5 or kins[t + 1]["valid"] < 0.5 or kins[t + 2]["valid"] < 0.5:
+                    continue
+                x0, x1, x2 = kins[t]["x"], kins[t + 1]["x"], kins[t + 2]["x"]
+                th0, th1, th2 = kins[t]["theta"], kins[t + 1]["theta"], kins[t + 2]["theta"]
+                ddx = (x2 - 2.0 * x1 + x0) / (dt * dt)
+                ddth = (th2 - 2.0 * th1 + th0) / (dt * dt)
+                Phi_acc.append([th0, ea[t]])
+                Y_acc.append([ddx, ddth])
+        Phi_a = np.asarray(Phi_acc, dtype=np.float64)
+        Y_a = np.asarray(Y_acc, dtype=np.float64)
+        W_a = np.linalg.solve(Phi_a.T @ Phi_a + 1e-3 * np.eye(2), Phi_a.T @ Y_a)
+        err1 = float(np.mean(np.abs(Phi_a @ W_a - Y_a)))
+        # Assemble exact discrete-time 4D state-space (A, B) from camera-identified accelerations!
+        A = np.array(
+            [
+                [1.0, dt, 0.0, 0.0],
+                [0.0, 1.0, dt * W_a[0, 0], 0.0],
+                [0.0, 0.0, 1.0, dt],
+                [0.0, 0.0, dt * W_a[0, 1], 1.0],
+            ],
+            dtype=np.float64,
+        )
+        B = np.array([[0.0], [dt * W_a[1, 0]], [0.0], [dt * W_a[1, 1]]], dtype=np.float64)
+        Q = np.diag([1.0, 0.5, 16.0, 2.5])
+        R = np.array([[0.15]])
+        K = _solve_dlqr(A, B, Q, R)
+
+        pw = _AutoCameraPracticeWorld("cart_pole", A=A, B=B, dt=dt, max_steps=200)
+        pw.reset()
+        tb = time.perf_counter()
+        for i in range(10_000):
+            st = pw.step(i % 2)
+            if st.over:
+                pw.reset()
+        fps = 10_000 / max(time.perf_counter() - tb, 1e-9)
+        report: dict = {
+            "env_id": env_id,
+            "modality": "camera_rgb_ode",
+            "visual_kind": spec.kind,
+            "distiller": "discover_visual_kinematics+linear_ode",
+            "err1_mae": round(err1, 5),
+            "lqr_gain": [round(float(v), 4) for v in K.reshape(-1)],
+            "compiled_fps": round(fps, 1),
+            "distill_s": round(time.perf_counter() - t0, 2),
+        }
+        if train_stage2:
+            ctrl_ref = _AutoCameraController("cart_pole", is_discrete=True, act_scale=1.0, lqr_k=K, dt=dt)
+            Xf, Yf = [], []
+            for s_i in range(10_000):
+                o_s = rng.uniform([-1.6, -2.0, -0.22, -2.5], [1.6, 2.0, 0.22, 2.5])
+                ck = _CAMERA_CHOICES[s_i % len(_CAMERA_CHOICES)][0]
+                oh = np.array([1.0 if ck == c[0] else 0.0 for c in _CAMERA_CHOICES], dtype=np.float32)
+                Xf.append(np.concatenate([o_s.astype(np.float32), oh]))
+                Yf.append(int(ctrl_ref.analytic_action(o_s, ck)))
+            pol = distill_fast_skill(np.asarray(Xf), np.asarray(Yf, dtype=np.int64), mode="discrete", hidden=32, steps=900, seed=seed)
+            acc = float(np.mean([int(pol.act(x)) == y for x, y in zip(Xf[:1000], Yf[:1000])]))
+            report["fast_skill"] = {"samples": len(Xf), "accuracy": round(acc, 4)}
+            auto_dom = AutoCameraDomain(
+                env_id=env_id,
+                spec=spec,
+                is_discrete=True,
+                dt=dt,
+                u_max=1.0,
+                A=A,
+                B=B,
+                lqr_k=K,
+                fast_skill=pol,
+                max_steps=500,
+            )
+            work_dir = (out_path.parent / f"auto_cam_{_slug(env_id)}") if out_path else Path(f"artifacts/onboard/auto_cam_{_slug(env_id)}")
+            report["stage2_zero_code"] = _train_and_eval_auto_domain(
+                auto_dom, work_dir, train_levels=40, fresh_levels=10, train_steps=train_steps, real_runs=real_runs
+            )
+    else:
+        X_rows, U_rows, dW_rows = [], [], []
+        for ef, ea in zip(episodes_frames, episodes_acts):
+            ths = [extract_visual_kinematics(f, spec)["theta"] for f in ef]
+            for t in range(1, min(len(ea), len(ef) - 1)):
+                om_t = float(np.arctan2(np.sin(ths[t] - ths[t - 1]), np.cos(ths[t] - ths[t - 1])) / dt)
+                om_n = float(np.arctan2(np.sin(ths[t + 1] - ths[t]), np.cos(ths[t + 1] - ths[t])) / dt)
+                if abs(om_t) < 7.4 and abs(om_n) < 7.4:
+                    X_rows.append([ths[t], om_t])
+                    U_rows.append([ea[t]])
+                    dW_rows.append([om_n - om_t])
+        X_arr = np.asarray(X_rows, dtype=np.float64)
+        U_arr = np.asarray(U_rows, dtype=np.float64)
+        dW_arr = np.asarray(dW_rows, dtype=np.float64)
+        ode = distill_sparse_ode(X_arr, U_arr, dW_arr, trig_dims=(0,), search_freq=False, threshold=1e-2)
+        a_grav, b_ctrl = 0.0, 0.0
+        for term, row in zip(ode.terms, ode.coef):
+            if term == "sin(1*x0)":
+                a_grav = float(row[0])
+            elif term == "u0":
+                b_ctrl = float(row[0])
+        preds = np.stack([ode.predict_delta(X_arr[i], U_arr[i]) for i in range(len(X_arr))], axis=0)
+        err1 = float(np.mean(np.abs(preds - dW_arr)))
+
+        pw = _AutoCameraPracticeWorld("rotary_1link", a_grav=a_grav, b_ctrl=b_ctrl, dt=dt, u_max=u_max, max_steps=200)
+        pw.reset()
+        tb = time.perf_counter()
+        for i in range(10_000):
+            st = pw.step([1.0 if i % 2 == 0 else -1.0])
+            if st.over:
+                pw.reset()
+        fps = 10_000 / max(time.perf_counter() - tb, 1e-9)
+        report = {
+            "env_id": env_id,
+            "modality": "camera_rgb_ode",
+            "visual_kind": spec.kind,
+            "distiller": "discover_visual_kinematics+distill_sparse_ode",
+            "equations": ode.active_equations(),
+            "err1_mae": round(err1, 5),
+            "compiled_fps": round(fps, 1),
+            "distill_s": round(time.perf_counter() - t0, 2),
+        }
+        if train_stage2:
+            ctrl_ref = _AutoCameraController(
+                "rotary_1link", is_discrete=False, act_scale=u_max, a_grav=a_grav, b_ctrl=b_ctrl, dt=dt
+            )
+            Xf, Yf = [], []
+            for s_i in range(16_000):
+                o_s = np.array([rng.uniform(-np.pi, np.pi), rng.uniform(-6.0, 6.0)])
+                ck = _CAMERA_CHOICES[s_i % len(_CAMERA_CHOICES)][0]
+                Xf.append(ctrl_ref._skill_features(o_s, ck))
+                Yf.append(ctrl_ref.analytic_action(o_s, ck))
+            pol = distill_fast_skill(
+                np.asarray(Xf),
+                np.asarray(Yf, dtype=np.float32),
+                mode="continuous",
+                out_scale=u_max,
+                hidden=48,
+                steps=1600,
+                seed=seed,
+            )
+            mae = float(np.mean([abs(float(pol.act(x)[0]) - float(y[0])) for x, y in zip(Xf[:1000], Yf[:1000])]))
+            report["fast_skill"] = {"samples": len(Xf), "mae": round(mae, 4)}
+            auto_dom = AutoCameraDomain(
+                env_id=env_id,
+                spec=spec,
+                is_discrete=False,
+                dt=dt,
+                u_max=u_max,
+                a_grav=a_grav,
+                b_ctrl=b_ctrl,
+                fast_skill=pol,
+                max_steps=200,
+            )
+            work_dir = (out_path.parent / f"auto_cam_{_slug(env_id)}") if out_path else Path(f"artifacts/onboard/auto_cam_{_slug(env_id)}")
+            report["stage2_zero_code"] = _train_and_eval_auto_domain(
+                auto_dom, work_dir, train_levels=40, fresh_levels=10, train_steps=train_steps, real_runs=real_runs
+            )
+
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    return report
+
+
 def _action_axes_from_meanings(meanings: List[str]) -> Dict[str, List[int]]:
     axes: Dict[str, List[int]] = {"up": [], "down": [], "left": [], "right": [], "fire": []}
     for i, m in enumerate(meanings):
@@ -1254,6 +1957,7 @@ def onboard_env(
     steps: int = 400,
     seed: int = 0,
     out_path: Path | None = None,
+    camera: bool = False,
     distill_skill: bool = False,
     train_stage2: bool = False,
     skill_rounds: int = 16,
@@ -1262,6 +1966,16 @@ def onboard_env(
 ) -> dict:
     """Automatically inspect ``env_id``, run the appropriate Stage 1 distiller,
     benchmark compiled pure-NumPy speed, and return a structured report."""
+    if camera:
+        return _onboard_camera_env(
+            env_id,
+            steps=steps,
+            seed=seed,
+            out_path=out_path,
+            train_stage2=train_stage2,
+            train_steps=train_steps,
+            real_runs=real_runs,
+        )
     import gymnasium as gym
 
     if env_id.startswith("ALE/"):
@@ -1578,6 +2292,7 @@ def main(argv=None) -> int:
     parser.add_argument("--steps", type=int, default=450)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument("--camera", action="store_true", help="Distill & deploy strictly from rendered RGB camera frames (zero obs reads)")
     parser.add_argument("--distill-skill", action="store_true")
     parser.add_argument("--train", action="store_true", help="Run zero-code Stage 2 OutcomeNetwork + zero-shot real eval")
     parser.add_argument("--skill-rounds", type=int, default=16)
@@ -1591,6 +2306,7 @@ def main(argv=None) -> int:
         steps=args.steps,
         seed=args.seed,
         out_path=out,
+        camera=args.camera,
         distill_skill=args.distill_skill,
         train_stage2=args.train,
         skill_rounds=args.skill_rounds,
