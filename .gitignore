@@ -107,6 +107,16 @@ artifacts/block_smb/full_curve_*
 /artifacts/asterix/*
 !/artifacts/asterix/distilled_world.json
 !/artifacts/asterix/fast_skill.json
+/artifacts/block_ant/*
+/artifacts/ant/*
+!/artifacts/ant/distilled_world.json
+!/artifacts/ant/stride_skill.json
+!/artifacts/ant/fast_skill.json
+/artifacts/block_riverraid/*
+/artifacts/riverraid/*
+!/artifacts/riverraid/distilled_world.json
+!/artifacts/riverraid/fast_skill.json
+/artifacts/onboard/
 /artifacts/reel/
 /artifacts/scorecard.json
 /artifacts/full_smb/*
