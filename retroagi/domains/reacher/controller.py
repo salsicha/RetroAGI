@@ -105,8 +105,7 @@ class Controller:
     def another(self) -> "Controller":
         ctrl = Controller(self.model, online_id=self.online_id, fast_skill=self.fast_skill)
         if self.online is not None and ctrl.online is not None:
-            ctrl.online.theta = [t.copy() for t in self.online.theta]
-            ctrl.online.P = [p.copy() for p in self.online.P]
+            ctrl.online.rls = self.online.rls.copy()
             ctrl.online.updates = self.online.updates
         return ctrl
 

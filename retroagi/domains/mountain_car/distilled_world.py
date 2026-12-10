@@ -15,6 +15,7 @@ import random
 from typing import ClassVar
 
 from retroagi.framework.interfaces import Step
+from retroagi.framework.online_id import RecursiveLeastSquares
 
 LEFT, COAST, RIGHT = 0, 1, 2
 ACTIONS = (LEFT, COAST, RIGHT)
@@ -148,10 +149,13 @@ class OnlineCarDynamics:
     def __init__(self, base: DistilledMountainCarModel, forgetting: float = 0.96, p0: float = 1.0):
         self.model = DistilledMountainCarModel.from_dict(base.to_dict())
         self.forgetting = forgetting
-        # 2x2 inverse covariance matrix P (symmetric: p00, p01, p11)
-        self._p00 = float(p0)
-        self._p01 = 0.0
-        self._p11 = float(p0)
+        self.rls = RecursiveLeastSquares.create(
+            [self.model.force, self.model.grav_cos],
+            init_cov=p0,
+            lam=forgetting,
+            bounds=([0.0002, -0.01], [0.005, -0.0002]),
+            min_excitation=1e-9,
+        )
         self._last = None  # (x, v, action)
         self.updates = 0
 
@@ -164,23 +168,13 @@ class OnlineCarDynamics:
                 and abs(state.v) < 0.95 * self.model.v_max
                 and abs(pv) < 0.95 * self.model.v_max
             ):
-                _, pred_v = self.model.step_values(px, pv, pact)
-                err = state.v - pred_v
                 phi0 = float(int(pact) - 1)
                 phi1 = math.cos(self.model.freq * px)
-                # P * phi
-                q0 = self._p00 * phi0 + self._p01 * phi1
-                q1 = self._p01 * phi0 + self._p11 * phi1
-                denom = self.forgetting + phi0 * q0 + phi1 * q1
-                k0 = q0 / denom
-                k1 = q1 / denom
-                self.model.force = max(0.0002, min(0.005, self.model.force + k0 * err))
-                self.model.grav_cos = max(-0.01, min(-0.0002, self.model.grav_cos + k1 * err))
-                inv_l = 1.0 / self.forgetting
-                self._p00 = (self._p00 - k0 * q0) * inv_l
-                self._p01 = (self._p01 - k0 * q1) * inv_l
-                self._p11 = (self._p11 - k1 * q1) * inv_l
-                self.updates += 1
+                y = state.v - pv - self.model.bias - self.model.grav_sin * math.sin(self.model.freq * px)
+                self.rls.update((phi0, phi1), y)
+                self.model.force = float(self.rls.theta[0])
+                self.model.grav_cos = float(self.rls.theta[1])
+                self.updates = self.rls.updates
         if last_action is not None:
             self._last = (state.x, state.v, last_action)
 

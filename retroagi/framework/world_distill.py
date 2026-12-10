@@ -381,3 +381,279 @@ def extract_pixel_entities(
     ):
         return int(bxs.min()), int(bys.min() + y0), agent_y, other_ys
     return 0, 0, agent_y, other_ys
+
+
+# ── 3. Hybrid piecewise / contact-switched multi-DOF ODE distillation ─────────
+
+
+@dataclass
+class HybridODEModel:
+    """Piecewise regime-switched multi-DOF discrete-time dynamics model
+    (e.g. ``mode=0`` flight vs ``mode=1`` ground-stance contact), compiled to
+    pure NumPy matrix products (zero deep-learning or simulator imports)."""
+
+    mode_coefs: Dict[int, List[List[float]]]  # mode_id -> [n_basis, d_out]
+    default_mode: int = 0
+
+    def __post_init__(self):
+        self._W = {int(k): np.asarray(v, dtype=np.float64) for k, v in self.mode_coefs.items()}
+
+    def predict_delta(self, phi: np.ndarray, mode: int) -> np.ndarray:
+        W = self._W.get(int(mode), self._W[int(self.default_mode)])
+        return np.asarray(phi, dtype=np.float64) @ W
+
+    def to_dict(self) -> dict:
+        return {
+            "default_mode": int(self.default_mode),
+            "mode_coefs": {str(k): [[float(x) for x in row] for row in W.tolist()] for k, W in self._W.items()},
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "HybridODEModel":
+        return cls(
+            mode_coefs={int(k): v for k, v in data["mode_coefs"].items()},
+            default_mode=int(data.get("default_mode", 0)),
+        )
+
+    def save(self, path) -> None:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n")
+
+    @classmethod
+    def load(cls, path) -> "HybridODEModel":
+        return cls.from_dict(json.loads(Path(path).read_text()))
+
+
+def distill_hybrid_ode(
+    Phi: np.ndarray,
+    dY: np.ndarray,
+    modes: np.ndarray,
+    *,
+    reg: float = 1e-3,
+    threshold: float = 1e-4,
+    iters: int = 4,
+) -> HybridODEModel:
+    """Identify one sparse ridge-regularized dynamics matrix per discrete
+    contact/regime mode ``m in unique(modes)`` from observed ``(Phi, dY, modes)``."""
+    Phi = np.asarray(Phi, dtype=np.float64)
+    dY = np.asarray(dY, dtype=np.float64)
+    modes = np.asarray(modes, dtype=np.int64).reshape(-1)
+    if dY.ndim == 1:
+        dY = dY[:, None]
+
+    n_feat = Phi.shape[1]
+    d_out = dY.shape[1]
+    eye = reg * np.eye(n_feat, dtype=np.float64)
+
+    def _fit(P: np.ndarray, Y: np.ndarray) -> np.ndarray:
+        W = np.linalg.solve(P.T @ P + eye, P.T @ Y)
+        for _ in range(iters):
+            small = np.abs(W) < threshold
+            W[small] = 0.0
+            for c in range(d_out):
+                act = ~small[:, c]
+                if act.any():
+                    Pa = P[:, act]
+                    W[act, c] = np.linalg.solve(
+                        Pa.T @ Pa + reg * np.eye(int(act.sum()), dtype=np.float64),
+                        Pa.T @ Y[:, c],
+                    )
+        return W
+
+    W_global = _fit(Phi, dY)
+    mode_coefs: Dict[int, List[List[float]]] = {}
+    unique_modes = sorted(int(m) for m in np.unique(modes))
+    for m in unique_modes:
+        mask = modes == m
+        if int(mask.sum()) >= max(n_feat + 4, 20):
+            W_m = _fit(Phi[mask], dY[mask])
+        else:
+            W_m = W_global
+        mode_coefs[m] = W_m.tolist()
+    return HybridODEModel(mode_coefs=mode_coefs, default_mode=unique_modes[0] if unique_modes else 0)
+
+
+# ── 4. Unsupervised raw-RGB discovery for horizontal-paddle + brick-grid games ─
+
+
+@dataclass
+class GridPixelLayout:
+    """Unsupervised playfield, horizontal agent bar, and destructible static
+    grid discovered purely from raw RGB frames and actions (zero RAM reads)."""
+
+    background: np.ndarray  # [H, W, 3] uint8
+    play_x_min: int
+    play_x_max: int
+    play_y_min: int
+    play_y_max: int
+    agent_y_band: Tuple[int, int]
+    grid_y_min: int
+    grid_y_max: int
+    grid_rows: int = 6
+    grid_cols: int = 18
+    mover_area_max: int = 24
+
+
+def discover_grid_layout(
+    screens: Sequence[np.ndarray],
+    actions: Sequence[int],
+    *,
+    right_action: int = 2,
+    left_action: int = 3,
+    grid_rows: int = 6,
+    grid_cols: int = 18,
+) -> GridPixelLayout:
+    """Discover playfield walls, horizontal agent paddle (via action-motion
+    correlation), and upper destructible brick-grid region directly from raw
+    RGB frames (zero game-memory reads)."""
+    arr = np.stack(screens[:: max(1, len(screens) // 120)], axis=0)
+    bg = np.median(arr, axis=0).astype(np.uint8)
+    h, w, _ = bg.shape
+
+    # 1. Detect vertical side walls from uniformly bright columns in the middle band.
+    mid_band = bg[h // 3 : 3 * h // 4]
+    col_bright = (mid_band.mean(axis=2) > 60).mean(axis=0)
+    left_walls = np.where(col_bright[: w // 4] > 0.75)[0]
+    right_walls = np.where(col_bright[3 * w // 4 :] > 0.75)[0] + 3 * w // 4
+    play_x_min = int(left_walls.max() + 1) if len(left_walls) else 8
+    play_x_max = int(right_walls.min()) if len(right_walls) else w - 8
+
+    # 2. Detect top horizontal wall (uniform neutral-colored bright row in upper third).
+    band_top = bg[:, play_x_min:play_x_max]
+    row_mean_int = band_top.mean(axis=(1, 2))
+    row_std = band_top.std(axis=1).mean(axis=1)
+    row_sat_bg = (band_top.max(axis=2).astype(np.float32) - band_top.min(axis=2).astype(np.float32)).mean(axis=1)
+    top_walls = np.where(
+        (row_std < 8.0) & (row_mean_int > 60.0) & (row_sat_bg < 15.0) & (np.arange(h) < h // 3)
+    )[0]
+    play_y_min = int(top_walls.max() + 1) if len(top_walls) else 32
+
+    # 3. Discover horizontal agent bar via action-displacement correlation in lower half.
+    diff_any = np.any(np.abs(arr.astype(np.int16) - bg.astype(np.int16)) > 15, axis=3)
+    row_activity = diff_any[:, :, play_x_min:play_x_max].mean(axis=(0, 2))
+    cand_rows = np.where((np.arange(h) > int(0.70 * h)) & (row_activity > 0.008))[0]
+    # Group contiguous active rows into horizontal candidate bands.
+    bands: List[Tuple[int, int]] = []
+    if len(cand_rows):
+        s = e = int(cand_rows[0])
+        for r in cand_rows[1:]:
+            if int(r) <= e + 2:
+                e = int(r)
+            else:
+                if e - s >= 1:
+                    bands.append((s, e))
+                s = e = int(r)
+        if e - s >= 1:
+            bands.append((s, e))
+
+    def horiz_corr(band: Tuple[int, int]) -> float:
+        score = 0.0
+        n = 0
+        prev_x = None
+        for t, scr in enumerate(screens):
+            patch = scr[band[0] : band[1] + 1, play_x_min:play_x_max]
+            mask = patch.mean(axis=2) > 35.0
+            xs = np.where(mask.any(axis=0))[0]
+            x_now = float(xs.mean()) if len(xs) >= 4 else None
+            if prev_x is not None and x_now is not None and t > 0:
+                dx = x_now - prev_x
+                a = actions[t - 1]
+                if a == right_action and abs(dx) > 0.2:
+                    score += dx
+                    n += 1
+                elif a == left_action and abs(dx) > 0.2:
+                    score -= dx
+                    n += 1
+            prev_x = x_now
+        return score / max(1, n)
+
+    if bands:
+        agent_y_band = max(bands, key=horiz_corr)
+    else:
+        agent_y_band = (189, 192)
+    play_y_max = min(h, agent_y_band[1] + 8)
+
+    # 4. Discover destructible brick grid: colored static bands between play_y_min and 0.6*h.
+    first_rgb = screens[0][play_y_min : int(0.60 * h), play_x_min:play_x_max]
+    row_sat = (first_rgb.max(axis=2).astype(np.float32) - first_rgb.min(axis=2).astype(np.float32)).mean(axis=1)
+    brick_rows = np.where(row_sat > 20.0)[0] + play_y_min
+    if len(brick_rows) >= 6:
+        grid_y_min = int(brick_rows.min())
+        grid_y_max = int(brick_rows.max() + 1)
+    else:
+        grid_y_min, grid_y_max = 57, 93
+
+    return GridPixelLayout(
+        background=bg,
+        play_x_min=play_x_min,
+        play_x_max=play_x_max,
+        play_y_min=play_y_min,
+        play_y_max=play_y_max,
+        agent_y_band=agent_y_band,
+        grid_y_min=grid_y_min,
+        grid_y_max=grid_y_max,
+        grid_rows=grid_rows,
+        grid_cols=grid_cols,
+    )
+
+
+def extract_grid_entities(
+    screen: np.ndarray,
+    layout: GridPixelLayout,
+) -> Tuple[float, float, float, float, np.ndarray]:
+    """Extract ``(ball_x, ball_y, paddle_x, paddle_w, bricks[rows, cols])`` in
+    screen coordinates from one raw RGB frame (zero RAM reads)."""
+    x0, x1 = layout.play_x_min, layout.play_x_max
+    y0, y1 = layout.play_y_min, layout.play_y_max
+    ay0, ay1 = layout.agent_y_band
+
+    # 1. Agent horizontal paddle from discovered y-band.
+    p_patch = screen[ay0 : ay1 + 1, x0:x1]
+    p_cols = np.where((p_patch.mean(axis=2) > 35.0).any(axis=0))[0]
+    if len(p_cols) >= 4:
+        paddle_x = float(0.5 * (p_cols.min() + p_cols.max()) + x0)
+        paddle_w = float(p_cols.max() - p_cols.min() + 1)
+    else:
+        paddle_x = 0.5 * (x0 + x1)
+        paddle_w = 16.0
+
+    # 2. Destructible brick grid occupancy [grid_rows, grid_cols].
+    bricks = np.zeros((layout.grid_rows, layout.grid_cols), dtype=np.uint8)
+    gy0, gy1 = layout.grid_y_min, layout.grid_y_max
+    gh = max(1, gy1 - gy0)
+    gw = max(1, x1 - x0)
+    g_patch = screen[gy0:gy1, x0:x1].mean(axis=2)
+    for r in range(layout.grid_rows):
+        ry0 = int(r * gh / layout.grid_rows)
+        ry1 = max(ry0 + 1, int((r + 1) * gh / layout.grid_rows))
+        for c in range(layout.grid_cols):
+            cx0 = int(c * gw / layout.grid_cols)
+            cx1 = max(cx0 + 1, int((c + 1) * gw / layout.grid_cols))
+            if float(g_patch[ry0:ry1, cx0:cx1].mean()) > 35.0:
+                bricks[r, c] = 1
+
+    # 3. Moving ball: small bright blob inside playfield outside the brick & paddle bands
+    #    (or bright diff inside brick band where a brick was already cleared).
+    play_lum = screen[y0:y1, x0:x1].mean(axis=2)
+    mask = play_lum > 40.0
+    # Exclude the paddle rows and still-intact brick cells.
+    mask[max(0, ay0 - y0) : min(y1 - y0, ay1 - y0 + 2), :] = False
+    for r in range(layout.grid_rows):
+        ry0 = max(0, gy0 - y0 + int(r * gh / layout.grid_rows))
+        ry1 = min(y1 - y0, gy0 - y0 + int((r + 1) * gh / layout.grid_rows))
+        for c in range(layout.grid_cols):
+            if bricks[r, c]:
+                cx0 = int(c * gw / layout.grid_cols)
+                cx1 = int((c + 1) * gw / layout.grid_cols)
+                mask[ry0:ry1, cx0:cx1] = False
+
+    bys, bxs = np.where(mask)
+    if 1 <= len(bys) <= layout.mover_area_max and int(bxs.max() - bxs.min()) <= 6 and int(bys.max() - bys.min()) <= 8:
+        ball_x = float(bxs.mean() + x0)
+        ball_y = float(bys.mean() + y0)
+    else:
+        ball_x, ball_y = 0.0, 0.0
+    return ball_x, ball_y, paddle_x, paddle_w, bricks
+
+

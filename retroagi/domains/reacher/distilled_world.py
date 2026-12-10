@@ -21,6 +21,7 @@ from typing import List, Tuple
 import numpy as np
 
 from retroagi.framework.interfaces import Step
+from retroagi.framework.online_id import MultiChannelRLS
 
 PRACTICES = ("level", "hold")
 SOLVE_DIST = 0.025
@@ -280,14 +281,19 @@ class DistilledReacherModel:
 
 class OnlineReacherDynamics:
     """Passive per-joint 2x2 Recursive Least Squares online dynamics ID
-    refining ``(damping_scale, torque_gain_scale)`` for both robot joints live
-    from step-to-step velocity residuals (zero policy updates, zero PyTorch)."""
+    backed by ``framework/online_id.MultiChannelRLS`` (zero policy updates,
+    zero PyTorch)."""
 
     def __init__(self, prior: DistilledReacherModel, lam: float = 0.96):
         self.prior = prior
         self.lam = lam
-        self.theta = [np.array([1.0, 1.0], dtype=np.float64) for _ in range(2)]  # [damp_s, gain_s]
-        self.P = [np.eye(2, dtype=np.float64) * 0.25 for _ in range(2)]
+        self.rls = MultiChannelRLS.create(
+            priors=([1.0, 1.0], [1.0, 1.0]),
+            init_cov=0.25,
+            lam=lam,
+            bounds=([0.35, 0.35], [2.5, 2.5]),
+            min_excitation=1e-4,
+        )
         self.prev_state: ReacherState | None = None
         self.prev_action: np.ndarray | None = None
         self.updates = 0
@@ -301,22 +307,14 @@ class OnlineReacherDynamics:
             damp_pred = phi[0] * W[0] + phi[1] * W[1] + phi[4] * W[4] + phi[5] * W[5]
             ctrl_pred = (phi @ W) - damp_pred
             obs_ddq = (state.dq1 - ps.dq1, state.dq2 - ps.dq2)
-            for j in range(2):
-                x = np.array([float(damp_pred[j]), float(ctrl_pred[j])], dtype=np.float64)
-                if float(x @ x) < 1e-4:
-                    continue
-                y = float(obs_ddq[j])
-                Px = self.P[j] @ x
-                denom = self.lam + float(x @ Px)
-                k = Px / max(denom, 1e-9)
-                err = y - float(x @ self.theta[j])
-                self.theta[j] = np.clip(self.theta[j] + k * err, [0.35, 0.35], [2.5, 2.5])
-                self.P[j] = (self.P[j] - np.outer(k, Px)) / self.lam
-            self.updates += 1
-        state.d1_scale = float(self.theta[0][0])
-        state.b1_scale = float(self.theta[0][1])
-        state.d2_scale = float(self.theta[1][0])
-        state.b2_scale = float(self.theta[1][1])
+            phis = [(float(damp_pred[j]), float(ctrl_pred[j])) for j in range(2)]
+            self.rls.update_all(phis, obs_ddq)
+            self.updates = self.rls.updates
+        th = self.rls.params()
+        state.d1_scale = float(th[0, 0])
+        state.b1_scale = float(th[0, 1])
+        state.d2_scale = float(th[1, 0])
+        state.b2_scale = float(th[1, 1])
 
     def record_action(self, state: ReacherState, action) -> None:
         self.prev_state = state.copy()

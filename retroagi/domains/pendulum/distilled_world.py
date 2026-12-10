@@ -16,6 +16,7 @@ from typing import ClassVar
 import numpy as np
 
 from retroagi.framework.interfaces import Step
+from retroagi.framework.online_id import RecursiveLeastSquares
 
 BUDGET = 200
 PRACTICES = ("level", "balance")
@@ -143,9 +144,13 @@ class OnlinePendulumDynamics:
     def __init__(self, base: DistilledPendulumModel, forgetting: float = 0.95, p0: float = 2.0):
         self.model = DistilledPendulumModel.from_dict(base.to_dict())
         self.forgetting = forgetting
-        self._p00 = float(p0)
-        self._p01 = 0.0
-        self._p11 = float(p0)
+        self.rls = RecursiveLeastSquares.create(
+            [self.model.a_grav, self.model.b_ctrl],
+            init_cov=p0,
+            lam=forgetting,
+            bounds=([0.1, 0.03], [2.5, 0.8]),
+            min_excitation=1e-9,
+        )
         self._last = None  # (theta, omega, u)
         self.updates = 0
 
@@ -153,22 +158,10 @@ class OnlinePendulumDynamics:
         if self._last is not None:
             pt, pw, pu = self._last
             if abs(state.omega) < 0.95 * self.model.w_max and abs(pw) < 0.95 * self.model.w_max:
-                _, pred_w, _ = self.model.step_values(pt, pw, pu)
-                err = state.omega - pred_w
-                phi0 = math.sin(pt)
-                phi1 = pu
-                q0 = self._p00 * phi0 + self._p01 * phi1
-                q1 = self._p01 * phi0 + self._p11 * phi1
-                denom = self.forgetting + phi0 * q0 + phi1 * q1
-                k0 = q0 / denom
-                k1 = q1 / denom
-                self.model.a_grav = max(0.1, min(2.5, self.model.a_grav + k0 * err))
-                self.model.b_ctrl = max(0.03, min(0.8, self.model.b_ctrl + k1 * err))
-                inv_l = 1.0 / self.forgetting
-                self._p00 = (self._p00 - k0 * q0) * inv_l
-                self._p01 = (self._p01 - k0 * q1) * inv_l
-                self._p11 = (self._p11 - k1 * q1) * inv_l
-                self.updates += 1
+                self.rls.update((math.sin(pt), pu), state.omega - pw)
+                self.model.a_grav = float(self.rls.theta[0])
+                self.model.b_ctrl = float(self.rls.theta[1])
+                self.updates = self.rls.updates
 
     def record_action(self, state: PendulumState, action) -> None:
         u = float(np.asarray(action, dtype=np.float64).reshape(-1)[0])
