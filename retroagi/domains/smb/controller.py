@@ -33,7 +33,7 @@ import numpy as np
 
 from retroagi.framework.fast_skill import CompiledSkillPolicy
 
-from .physics import NESPlayerMotion
+from .physics import SPRING_THROW, NESPlayerMotion
 from .planner import (
     BLOCK_KINDS,
     BUTTON,
@@ -41,6 +41,8 @@ from .planner import (
     HORIZON,
     RULES,
     SAFE_AFTER,
+    SCREEN_BOTTOM,
+    SPRING_HORIZON,
     WALL_DEPTH,
     Enemy,
     Goal,
@@ -51,8 +53,6 @@ from .planner import (
     rollout,
     standing_spring,
 )
-from .planner import SCREEN_BOTTOM, SPRING_HORIZON
-from .physics import SPRING_THROW
 
 # Frames of a planned jump after which the chooser decides again even if
 # Mario has not landed (a plan gone wrong).
@@ -640,10 +640,11 @@ class Controller:
                         ex = 0.5 * (thing.box[0] + thing.box[2]) + float(thing.vx) * 6.0
                         tx = ex + (26.0 * g.side if g.kind == "pass" else 0.0)
                 if not state.grounded:
-                    # 1. Pit-clearance guard: if no solid lies below Mario, keep pushing forward across the gap!
+                    # 1. Pit-clearance guard: if no solid lies below Mario, keep pushing forward
+                    #    (and keep holding jump while still rising!) across the gap!
                     has_floor = any(s.x0 - 4 <= mx <= s.x1 + 4 and s.top >= my - 4 for s in state.solids)
                     if not has_floor:
-                        return BUTTON[direction, False]
+                        return BUTTON[direction, state.motion.y_speed < 0]
                     # 2. Descending enemy-avoidance guard (unless goal is stomping that enemy):
                     if state.motion.y_speed > 0 and (g is None or g.kind != "stomp"):
                         vx_est = float(state.motion.x_speed) / 16.0
