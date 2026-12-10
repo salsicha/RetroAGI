@@ -2,16 +2,19 @@
 SINDy sparse ODE distiller in ``retroagi/framework/world_distill.py`` — zero
 hand-coded pendulum constants."""
 
-from pathlib import Path
 import time
 from typing import Tuple
 
 import numpy as np
 
 from retroagi.framework.fast_skill import CompiledSkillPolicy, distill_fast_skill
-from retroagi.framework.world_distill import distill_sparse_ode
+from retroagi.framework.world_distill import (
+    discover_visual_kinematics,
+    distill_sparse_ode,
+    extract_visual_kinematics,
+)
 
-from .controller import Choice, Controller, KINDS, skill_features
+from .controller import KINDS, Choice, Controller, skill_features
 from .distilled_world import DistilledPendulumModel, PendulumState, _wrap_angle
 
 
@@ -92,6 +95,69 @@ def distill_pendulum_world(episodes: int = 12, seed: int = 42) -> Tuple[Distille
         u_max=u_max,
     )
     return model, ode.active_equations()
+
+
+def distill_pendulum_world_from_pixels(
+    episodes: int = 8,
+    steps_per_ep: int = 60,
+    seed: int = 42,
+    dt: float = 0.05,
+) -> Tuple[DistilledPendulumModel, dict]:
+    """Full camera-only Stage 1 ODE distillation for ``Pendulum-v1``:
+    discovers the red rod from raw RGB frames via ``discover_visual_kinematics``
+    and identifies ``domega = a_grav * sin(theta) + b_ctrl * u`` via
+    ``distill_sparse_ode`` with ZERO reads of the simulator state vector."""
+    import gymnasium as gym
+
+    rng = np.random.default_rng(seed)
+    env = gym.make("Pendulum-v1", render_mode="rgb_array")
+    u_max = float(env.action_space.high[0])
+
+    cal_frames = []
+    env.reset(seed=seed)
+    for t in range(28):
+        cal_frames.append(env.render())
+        env.step(np.array([1.8 if t < 14 else -1.8], dtype=np.float32))
+    spec = discover_visual_kinematics(cal_frames, kind="rotary_1link")
+
+    X_list, U_list, dW_list = [], [], []
+    for ep in range(episodes):
+        env.reset(seed=int(seed + 100 + ep))
+        thetas, actions = [], []
+        for _ in range(steps_per_ep):
+            kin = extract_visual_kinematics(env.render(), spec)
+            thetas.append(kin["theta"])
+            u = float(rng.uniform(-u_max, u_max))
+            actions.append(u)
+            env.step(np.array([u], dtype=np.float32))
+        for t in range(1, len(thetas) - 1):
+            om_t = _wrap_angle(thetas[t] - thetas[t - 1]) / dt
+            om_next = _wrap_angle(thetas[t + 1] - thetas[t]) / dt
+            if abs(om_next) < 7.4 and abs(om_t) < 7.4:
+                X_list.append([thetas[t], om_t])
+                U_list.append([actions[t]])
+                dW_list.append([om_next - om_t])
+    env.close()
+
+    X_arr = np.asarray(X_list, dtype=np.float64)
+    U_arr = np.asarray(U_list, dtype=np.float64)
+    dW_arr = np.asarray(dW_list, dtype=np.float64)
+    ode = distill_sparse_ode(X_arr, U_arr, dW_arr, trig_dims=(0,), search_freq=False, threshold=1e-2)
+    a_grav, b_ctrl = 0.0, 0.0
+    for term, row in zip(ode.terms, ode.coef):
+        if term == "sin(1*x0)":
+            a_grav = float(row[0])
+        elif term == "u0":
+            b_ctrl = float(row[0])
+    preds = np.stack([ode.predict_delta(X_arr[i], U_arr[i]) for i in range(len(X_arr))], axis=0)
+    mae = float(np.mean(np.abs(preds - dW_arr)))
+    model = DistilledPendulumModel(a_grav=a_grav, b_ctrl=b_ctrl, dt=dt, u_max=u_max, w_max=8.0)
+    return model, {
+        "equations": ode.active_equations(),
+        "a_grav": round(a_grav, 5),
+        "b_ctrl": round(b_ctrl, 5),
+        "mae": round(mae, 5),
+    }
 
 
 def verify_against_real_pendulum(model: DistilledPendulumModel, episodes: int = 10, seed: int = 999) -> dict:

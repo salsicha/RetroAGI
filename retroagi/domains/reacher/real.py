@@ -7,8 +7,26 @@ import random
 import numpy as np
 
 from retroagi.framework.interfaces import Step
+from retroagi.framework.world_distill import (
+    VisualKinematicsSpec,
+    discover_visual_kinematics,
+    extract_visual_kinematics,
+)
 
-from .distilled_world import MAX_STEPS, SOLVE_DIST, SOLVE_HOLD_STEPS, DistilledReacherModel, ReacherState
+from .distilled_world import (
+    MAX_STEPS,
+    SOLVE_DIST,
+    SOLVE_HOLD_STEPS,
+    DistilledReacherModel,
+    ReacherState,
+)
+
+OVERHEAD_CAMERA_CONFIG = {
+    "elevation": -90.0,
+    "azimuth": 90.0,
+    "distance": 0.72,
+    "lookat": np.array([0.0, 0.0, 0.0]),
+}
 
 
 class RealReacherWorld:
@@ -19,7 +37,14 @@ class RealReacherWorld:
         import gymnasium as gym
 
         self.level = level
-        self.env = gym.make("Reacher-v5")
+        try:
+            self.env = gym.make(
+                "Reacher-v5",
+                render_mode="rgb_array",
+                default_camera_config=OVERHEAD_CAMERA_CONFIG,
+            )
+        except Exception:
+            self.env = gym.make("Reacher-v5")
         if level == "Perturbed":
             # +50% link masses & +40% joint damping -> tests online per-joint 2x2 RLS ID!
             self.env.unwrapped.model.body_mass[1:4] *= 1.50
@@ -83,6 +108,9 @@ class RealReacherWorld:
     def close(self) -> None:
         self.env.close()
 
+    def render_rgb(self) -> np.ndarray:
+        return np.asarray(self.env.render(), dtype=np.uint8)
+
 
 class SensorSource:
     def __init__(self, model: DistilledReacherModel, noisy: bool = False):
@@ -113,6 +141,95 @@ class SensorSource:
             dq2=dq2,
             tx=tx,
             ty=ty,
+            step_count=world.steps,
+            hold_steps=world.hold_steps,
+            l1=self.model.l1,
+            l2=self.model.l2,
+            dt=self.model.dt,
+            u_max=self.model.u_max,
+        )
+
+    def acted(self, action) -> None:
+        pass
+
+
+class PixelSource:
+    """Camera-only overhead RGB-to-platonic source for MuJoCo Reacher-v5
+    (zero reads of ``world.obs`` — extracts ``(q1, q2, dq1, dq2, tx, ty)``
+    strictly from rendered overhead camera frames via ``discover_visual_kinematics``
+    and ``extract_visual_kinematics``)."""
+
+    _spec_cache: VisualKinematicsSpec | None = None
+
+    def __init__(self, model: DistilledReacherModel):
+        self.model = model
+        self._prev_q1: float | None = None
+        self._prev_q2: float | None = None
+        self._dq1: float = 0.0
+        self._dq2: float = 0.0
+        self._tx: float = 0.0
+        self._ty: float = 0.0
+        self._spec = self._get_spec(model)
+
+    @classmethod
+    def _get_spec(cls, model: DistilledReacherModel) -> VisualKinematicsSpec:
+        if cls._spec_cache is None:
+            import gymnasium as gym
+
+            env = gym.make(
+                "Reacher-v5",
+                render_mode="rgb_array",
+                default_camera_config=OVERHEAD_CAMERA_CONFIG,
+            )
+            frames = []
+            for ep in range(4):
+                env.reset(seed=ep * 11 + 3)
+                for t in range(20):
+                    frames.append(env.render())
+                    env.step(np.array([1.0 if ep % 2 == 0 else -1.0, 0.4 * math.sin(t * 0.3)], dtype=np.float32))
+            env.close()
+            cls._spec_cache = discover_visual_kinematics(
+                frames,
+                kind="arm_2link",
+                link_lengths=(model.l1, model.l2),
+            )
+        return cls._spec_cache
+
+    def reset(self) -> None:
+        self._prev_q1 = None
+        self._prev_q2 = None
+        self._dq1 = 0.0
+        self._dq2 = 0.0
+        self._tx = 0.0
+        self._ty = 0.0
+
+    def read(self, world: RealReacherWorld) -> ReacherState:
+        frame = world.render_rgb()
+        kin = extract_visual_kinematics(frame, self._spec)
+        q1, q2 = kin["theta1"], kin["theta2"]
+        # Target sphere stays fixed within an episode: hold last valid detection when arm occludes it!
+        if kin["tgt_valid"] > 0.5 and (self._prev_q1 is None or (abs(self._tx) < 1e-6 and abs(self._ty) < 1e-6)):
+            self._tx, self._ty = kin["target_x"], kin["target_y"]
+        elif kin["tgt_valid"] > 0.5 and math.hypot(kin["target_x"] - self._tx, kin["target_y"] - self._ty) < 0.03:
+            self._tx = 0.7 * self._tx + 0.3 * kin["target_x"]
+            self._ty = 0.7 * self._ty + 0.3 * kin["target_y"]
+
+        if self._prev_q1 is not None:
+            dq1_raw = math.atan2(math.sin(q1 - self._prev_q1), math.cos(q1 - self._prev_q1)) / self.model.dt
+            dq2_raw = math.atan2(math.sin(q2 - self._prev_q2), math.cos(q2 - self._prev_q2)) / self.model.dt
+            self._dq1 = float(np.clip(0.5 * self._dq1 + 0.5 * dq1_raw, -12.0, 12.0))
+            self._dq2 = float(np.clip(0.5 * self._dq2 + 0.5 * dq2_raw, -12.0, 12.0))
+        else:
+            self._dq1, self._dq2 = 0.0, 0.0
+        self._prev_q1, self._prev_q2 = q1, q2
+
+        return ReacherState(
+            q1=q1,
+            q2=q2,
+            dq1=self._dq1,
+            dq2=self._dq2,
+            tx=self._tx,
+            ty=self._ty,
             step_count=world.steps,
             hold_steps=world.hold_steps,
             l1=self.model.l1,

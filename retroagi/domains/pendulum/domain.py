@@ -40,7 +40,7 @@ class Pendulum:
     longest = 60
     pace = 1.5
     space = SPACE
-    sources = ("memory", "noisy")
+    sources = ("memory", "noisy", "pixels")
     parts = {
         "sim": {"clean": lambda: False, "noisy": lambda: True},
         "online": {"on": lambda: True, "off": lambda: False},
@@ -130,10 +130,12 @@ class Pendulum:
         return RealPendulumWorld(level, start_state)
 
     def source(self, kind: str = "memory", level: str = "Standard", vision: str = None):
-        from .real import SensorSource
+        from .real import PixelSource, SensorSource
 
         if kind not in self.sources:
             raise ValueError(f"no state source {kind!r}: one of {self.sources}")
+        if kind == "pixels":
+            return PixelSource(self._model())
         return SensorSource(self._model(), noisy=(kind == "noisy"))
 
 
