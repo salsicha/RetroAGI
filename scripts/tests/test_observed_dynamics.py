@@ -146,12 +146,12 @@ def test_a_thing_in_the_air_that_does_not_fall_flies_through_everything():
 def test_super_mario_bros_takes_either_dynamics_model_by_name():
     rules = registry.load("smb")
     assert rules.controller().dynamics is RULES and rules.chosen == {
-        "dynamics": "rules", "menu": "usual", "sim": "clean", "motion": "rules", "world": "hand",
+        "controller": "search", "dynamics": "rules", "menu": "usual", "sim": "clean", "motion": "rules", "world": "hand",
     }
     observed = registry.load("smb", ("dynamics=observed",))
     assert isinstance(observed.controller().dynamics, ObservedDynamics)
     assert observed.controller().dynamics is not observed.controller().dynamics  # (a new one each play)
-    assert registry.used(observed) == ("dynamics=observed", "menu=usual", "motion=rules", "sim=clean", "world=hand")
+    assert registry.used(observed) == ("controller=search", "dynamics=observed", "menu=usual", "motion=rules", "sim=clean", "world=hand")
     learned = registry.load("smb", ("dynamics=learned",))
     assert isinstance(learned.controller().dynamics, ObservedDynamics)
     assert learned.controller().dynamics.uncertainty_pad is True

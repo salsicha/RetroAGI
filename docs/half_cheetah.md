@@ -12,44 +12,49 @@ identification** (`MultiChannelRLS`).
 `retroagi/domains/half_cheetah/distill.py` composes two domain-agnostic
 framework distillers with zero hand-coded gait tables:
 
-1. **`framework/skill_distill.distill_mbpo_skill` (`50.2s`, 43,000 bounded
-   transitions):** trains a 5-model dynamics ensemble on GPU, runs short-horizon
-   (`H = 1..5`) branched rollouts inside the distilled ensemble to learn a
-   64-unit 6-DOF running skill, and exports it bit-for-bit to pure-NumPy
-   `artifacts/half_cheetah/sprint_skill.json` (**`0.0043 ms/step`** = 232,000
-   steps/s, zero PyTorch at runtime, reaching **`+410.5`** reward in 250 steps).
+1. **`framework/skill_distill.distill_mbpo_skill` (Probabilistic Gaussian
+   Ensemble + Soft Actor-Critic):** trains a **7-model probabilistic Gaussian
+   dynamics ensemble** (selecting the **top-5 elites** by held-out validation
+   MSE) on GPU, runs short-horizon (`H = 1..5`) branched rollouts inside the
+   elite ensemble to train an entropy-regularized **SAC** 6-DOF running skill,
+   and exports the deterministic mean actor bit-for-bit to pure-NumPy
+   `artifacts/half_cheetah/sprint_skill.json` (**`0.0058 ms/step`** = 172,000
+   steps/s, zero PyTorch at runtime, reaching **mean `+636.4` / max `+697.4`**
+   reward and `+36.25 m` in 250 steps — up **+55%** from `+410.5` under the
+   earlier deterministic TD3 distiller).
 2. **`framework/world_distill.distill_hybrid_ode` (`0.24s`):** compiles a
    2-regime hybrid (upright vs pitched/airborne) 17-D Block HalfCheetah model
    (`artifacts/half_cheetah/distilled_world.json`, zero `mujoco` or PyTorch
-   imports) running at **`58,710 fps` (`2,935×` real-time at 20 Hz)**.
+   imports) running at **`64,027 fps` (`3,201×` real-time at 20 Hz)**.
 3. **Unified 6-DOF Compiled Fast Skill (`artifacts/half_cheetah/fast_skill.json`):**
    compiles all 4 macro-gaits (`sprint`, `cruise`, `recover`, `brake`) + 6-D
-   online RLS scales from on-policy running trajectories in `5.3s` (`MAE 0.040`).
+   online RLS scales from on-policy running trajectories (`0.0223 ms/step`).
 
 ## Stage 2: unified pipeline, 6-channel RLS online ID & zero-shot real MuJoCo transfer
 
 Running `retroagi/framework/pipeline.py` inside randomized Distilled Block
-HalfCheetah (`--use sim=noisy`) samples 21,310 gait choices in 13 seconds
-(`5.76M choices/hr`) and trains an `OutcomeNetwork` to **`death_auc = 0.979`**,
-**`infeasible_right = 1.000`**, **`50/50` (`100%`)** practice runs finished,
-and **`50/50` (`100%`)** recovery scenes passed.
+HalfCheetah (`--use sim=noisy`) samples `18,365` gait choices in `11s`
+(`6.05M choices/hr`) and trains an `OutcomeNetwork` (`cheetah_3`, `46.9s` total)
+to **`death_auc = 0.99998`**, **`infeasible_right = 1.000`**, **`50/50`
+(`100%`)** practice runs finished, and **`47/50` (`94%`)** recovery scenes
+passed.
 
 Evaluated zero-shot across 10 real MuJoCo `HalfCheetah-v5` episodes (250 steps
 each) with passive 6-channel `MultiChannelRLS` online adaptation:
 
 | Real MuJoCo `HalfCheetah-v5` condition | Analytic + `sprint_skill` (`--use controller=analytic`) | Unified 6-DOF fast skill (`--use controller=distilled`) |
 |---|---|---|
-| Direct MBPO `sprint_skill.json` (`0.0043 ms/step`) | mean **`+410.5`** (250 steps) | — |
-| Standard (`--source memory`) | mean **`+112.6`** · max **`+320.7`** · `9.97 m` | mean `+66.9` · max **`+220.4`** · `8.94 m` |
-| Standard (`--source noisy`) | mean **`+106.6`** · max **`+226.4`** · `10.25 m` | mean **`+122.2`** · max **`+226.2`** · `10.85 m` |
-| Perturbed (`+25%` mass, `+35%` damping + 6-ch RLS) | mean **`+77.5`** (`+55%` over `online=off` `+50.1`) | mean `+68.9` · max **`+242.7`** · `8.15 m` |
+| Direct SAC-MBPO `sprint_skill.json` (`0.0058 ms/step`) | mean **`+636.4`** · max **`+697.4`** · `36.25 m` | — |
+| Standard (`--source memory`) | mean **`+437.0`** · max **`+594.8`** · `28.63 m` | mean **`+475.0`** · max **`+561.0`** · `30.52 m` |
+| Standard (`--source noisy`) | mean **`+484.0`** · max **`+557.3`** · `30.95 m` | mean **`+495.8`** · max **`+571.0`** · `31.62 m` |
+| Perturbed (`+25%` mass, `+35%` damping + 6-ch RLS) | mean **`+398.0`** · max **`+477.7`** · `27.07 m` | mean **`+356.3`** · max **`+408.3`** · `24.62 m` |
 
 ## Commands
 
 ```bash
-# Stage 1: distill 6-DOF MBPO sprint skill, hybrid block world, and unified fast skill
+# Stage 1: distill 6-DOF SAC-MBPO sprint skill, hybrid block world, and unified fast skill
 python -m retroagi.domains.half_cheetah.distill --rounds 40
 
 # End-to-end unified pipeline (Stage 1 + Stage 2 sampling, training, exam, and zero-shot real MuJoCo play)
-python -m retroagi.framework.pipeline --domain half_cheetah --use sim=noisy --name cheetah_2 --rounds 1 --levels 200 --scenes 200 --steps 3500 --real-level Standard --real-runs 4 --real-frames 250
+python -m retroagi.framework.pipeline --domain half_cheetah --use sim=noisy --name cheetah_3 --rounds 1 --levels 200 --scenes 200 --steps 3500 --real-level Standard --real-runs 4 --real-frames 250
 ```

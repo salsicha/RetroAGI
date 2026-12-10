@@ -59,7 +59,7 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "level": "Standard",
         "source": "memory",
         "frames": 250,
-        "model": "artifacts/block_half_cheetah/outcome_cheetah_2_1/outcome.pt",
+        "model": "artifacts/block_half_cheetah/outcome_cheetah_3_1/outcome.pt",
         "fast_skill": "artifacts/half_cheetah/fast_skill.json",
     },
     "breakout": {
@@ -85,6 +85,14 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "frames": 2000,
         "model": "artifacts/block_space_invaders/outcome_si_2_1/outcome.pt",
         "fast_skill": "artifacts/space_invaders/fast_skill.json",
+    },
+    "ms_pacman": {
+        "hz": 15.0,
+        "level": "Start",
+        "source": "pixels",
+        "frames": 1500,
+        "model": "artifacts/block_ms_pacman/outcome_pac_1_1/outcome.pt",
+        "fast_skill": "artifacts/ms_pacman/fast_skill.json",
     },
     "pong": {
         "hz": 60.0,
@@ -235,18 +243,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--domains",
         nargs="+",
-        default=[
-            "mountain_car",
-            "pendulum",
-            "reacher",
-            "hopper",
-            "half_cheetah",
-            "breakout",
-            "freeway",
-            "space_invaders",
-            "pong",
-            "smb",
-        ],
+        default=list(DOMAIN_DEFAULTS.keys()),
     )
     parser.add_argument("--runs", type=int, default=4)
     parser.add_argument("--block-steps", type=int, default=10_000)

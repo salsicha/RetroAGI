@@ -72,6 +72,24 @@ def _render_platonic(domain_name: str, state, h: int, w: int) -> np.ndarray:
             _draw_rect(canvas, int(bx) - 1, int(by) - 4, int(bx) + 2, int(by) + 4, (255, 255, 255))
         px = int(state.player_x)
         _draw_rect(canvas, px - 6, 186, px + 6, 193, (70, 220, 100))
+    elif domain_name == "ms_pacman":
+        # Draw surviving pellets (grid), 4 ghosts, and Ms. Pac-Man.
+        gh, gw = state.pellets.shape
+        cw = max(1, w // gw)
+        ch = max(1, 172 // gh)
+        _draw_rect(canvas, 0, 0, w, 172, (28, 22, 65))
+        for r in range(gh):
+            for c in range(gw):
+                if state.pellets[r, c]:
+                    cx = int((c + 0.5) * w / gw)
+                    cy = int((r + 0.5) * 172 / gh)
+                    _draw_rect(canvas, cx - 1, cy - 1, cx + 1, cy + 1, (235, 150, 140))
+        ghost_cols = [(220, 60, 60), (230, 110, 210), (80, 200, 180), (235, 150, 60)]
+        for idx, (gx, gy) in enumerate(state.ghosts):
+            col = ghost_cols[idx % len(ghost_cols)]
+            _draw_rect(canvas, int(gx) - 3, int(gy) - 4, int(gx) + 4, int(gy) + 4, col)
+        ax, ay = int(state.agent_x), int(state.agent_y)
+        _draw_rect(canvas, ax - 4, ay - 4, ax + 4, ay + 4, (245, 210, 60))
     else:
         # Generic 1-D bar chart of numeric state vector for continuous control / robotics domains.
         vec = getattr(state, "obs", None)
