@@ -51,9 +51,14 @@ and pairs it with passive 3-channel Recursive Least Squares online
 identification (`OnlineHopperDynamics` backed by shared
 `framework/online_id.MultiChannelRLS`, gated to smooth steady-stance frames):
 
-- **Analytic (`--use controller=analytic`, default):** distilled stance-LQR
-  gait feedback adapted live by passive 3-channel RLS torque-gain scales in
-  plain NumPy.
+- **Analytic + Ballistic Leap (`--use controller=analytic`, default):** distilled
+  stance-LQR gait feedback adapted live by passive 3-channel RLS torque-gain
+  scales in plain NumPy, paired with a pure-NumPy MBPO-distilled ballistic
+  `leap_skill` (`artifacts/hopper/leap_skill.json`, 64-unit `tanh`
+  `CompiledSkillPolicy`, `0.008 ms/step`, zero PyTorch) powering the `"hop"`
+  macro-skill for genuine flight↔stance leaps (alternating ballistic leaps with
+  distilled stance-LQR landing catches reaches **`112.1` ballistic flight steps,
+  `+1.23 m`, mean reward `341.2`, max `519.1`** on real MuJoCo `Hopper-v5`).
 - **Distilled 3-DOF Fast Skill (`--use controller=distilled`):** a tiny 64×64
   pure-NumPy `CompiledSkillPolicy` (`artifacts/hopper/fast_skill.json`,
   distilled on on-policy Block Hopper trajectories in **`2.96s`**, MAE `0.0170`,

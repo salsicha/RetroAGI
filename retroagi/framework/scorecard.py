@@ -1,0 +1,240 @@
+"""Unified domain-agnostic benchmark scorecard (zero domain imports).
+
+Dynamically loads any registered domains through ``retroagi.framework.registry``,
+measures Stage 1 compiled block-world throughput (FPS & real-time factor),
+compiled pure-NumPy fast-skill latency (ms/step), and optional Stage 2 zero-shot
+real-environment transfer across both default and distilled fast-skill
+controllers, and writes a reproducible JSON + Markdown summary."""
+
+import argparse
+import json
+from pathlib import Path
+import time
+from typing import Dict, List, Optional
+
+import numpy as np
+
+from . import registry
+from .agent import Agent, play
+from .chooser import network_choosers
+
+# Default real-time simulation rates (Hz), evaluation levels, sources, frame budgets,
+# and known local outcome-network checkpoints (all optional; missing checkpoints or
+# optional simulators are skipped cleanly with zero domain imports).
+DOMAIN_DEFAULTS: Dict[str, dict] = {
+    "mountain_car": {
+        "hz": 60.0,
+        "level": "Standard",
+        "source": "memory",
+        "frames": 200,
+        "model": "artifacts/block_mountain_car/outcome_mc_2/outcome.pt",
+        "fast_skill": "artifacts/mountain_car/fast_skill.json",
+    },
+    "pendulum": {
+        "hz": 20.0,
+        "level": "Standard",
+        "source": "memory",
+        "frames": 210,
+        "model": "artifacts/block_pendulum/outcome_pend_1_1/outcome.pt",
+        "fast_skill": "artifacts/pendulum/fast_skill.json",
+    },
+    "reacher": {
+        "hz": 50.0,
+        "level": "Standard",
+        "source": "memory",
+        "frames": 60,
+        "model": "artifacts/block_reacher/outcome_reach_1_1/outcome.pt",
+        "fast_skill": "artifacts/reacher/fast_skill.json",
+    },
+    "hopper": {
+        "hz": 125.0,
+        "level": "Standard",
+        "source": "memory",
+        "frames": 300,
+        "model": "artifacts/block_hopper/outcome_hop_1_1/outcome.pt",
+        "fast_skill": "artifacts/hopper/fast_skill.json",
+    },
+    "breakout": {
+        "hz": 30.0,
+        "level": "Start",
+        "source": "pixels",
+        "frames": 4000,
+        "model": "artifacts/block_breakout/outcome_brk_1_1/outcome.pt",
+        "fast_skill": "artifacts/breakout/fast_skill.json",
+    },
+    "freeway": {
+        "hz": 30.0,
+        "level": "Start",
+        "source": "pixels",
+        "frames": 4096,
+        "model": "artifacts/block_freeway/outcome_frw_1_1/outcome.pt",
+        "fast_skill": "artifacts/freeway/fast_skill.json",
+    },
+    "pong": {
+        "hz": 60.0,
+        "level": "Start",
+        "source": "pixels",
+        "frames": 9500,
+        "model": "data/outcome/outcome_pong1.pt",
+        "fast_skill": "artifacts/pong/fast_skill.json",
+        "use": ["world=distilled"],
+    },
+    "smb": {
+        "hz": 60.0,
+        "level": "Level1-1",
+        "source": "memory",
+        "frames": 4000,
+        "model": "data/outcome/outcome_sided_20261117.pt",
+        "fast_skill": "artifacts/smb/fast_skill.json",
+    },
+}
+
+
+def benchmark_block_world(domain, n_steps: int = 10_000) -> float:
+    """Measure compiled practice-world throughput in frames/second on 1 CPU core."""
+    w = domain.practice(0, domain.practices[0])
+    w.reset()
+    t0 = time.perf_counter()
+    for _ in range(n_steps):
+        if w.step(domain.idle).over:
+            w.reset()
+    dt = max(time.perf_counter() - t0, 1e-9)
+    w.close()
+    return float(n_steps / dt)
+
+
+def benchmark_fast_skill(path: str, n_calls: int = 10_000) -> Optional[float]:
+    """Measure pure-NumPy CompiledSkillPolicy single-step latency in ms/step."""
+    from .fast_skill import CompiledSkillPolicy
+
+    p = Path(path)
+    if not p.exists():
+        return None
+    pol = CompiledSkillPolicy.load(p)
+    x = np.zeros_like(pol.x_mean, dtype=np.float32)
+    t0 = time.perf_counter()
+    for _ in range(n_calls):
+        pol.act(x)
+    return float((time.perf_counter() - t0) * 1000.0 / n_calls)
+
+
+def eval_real(domain, model_path: str, level: str, source_kind: str, mode: str, runs: int, frames: int) -> dict:
+    """Run ``runs`` zero-shot real-environment episodes and return summary stats."""
+    mc = network_choosers(domain, model_path)
+    src = domain.source(source_kind, level)
+    finished, scores, progresses, lens = 0, [], [], []
+    for r in range(runs):
+        w = domain.real_world(level)
+        ag = Agent(src, mc, domain.controller, domain.idle)
+        ag.reset(r, mode)
+        res = play(w, ag, frames, 0)
+        finished += int(res["end"] == "finished")
+        scores.append(float(w.score))
+        progresses.append(float(w.progress))
+        lens.append(int(res["frames"]))
+        w.close()
+    return {
+        "runs": runs,
+        "finished": finished,
+        "mean_score": float(np.mean(scores)),
+        "mean_progress": float(np.mean(progresses)),
+        "mean_frames": float(np.mean(lens)),
+    }
+
+
+def run_scorecard(
+    domains: List[str],
+    *,
+    runs: int = 4,
+    block_steps: int = 10_000,
+    eval_real_envs: bool = True,
+) -> List[dict]:
+    rows = []
+    for name in domains:
+        cfg = DOMAIN_DEFAULTS.get(name, {})
+        base_use = list(cfg.get("use", []))
+        domain = registry.load(name, base_use or None)
+        hz = float(cfg.get("hz", 60.0))
+        fps = benchmark_block_world(domain, n_steps=block_steps)
+        skill_ms = benchmark_fast_skill(cfg["fast_skill"]) if "fast_skill" in cfg else None
+
+        row = {
+            "domain": name,
+            "block_fps": round(fps, 1),
+            "realtime_x": round(fps / hz, 1),
+            "fast_skill_ms": round(skill_ms, 4) if skill_ms is not None else None,
+            "real_default": None,
+            "real_distilled_skill": None,
+        }
+
+        model_path = cfg.get("model")
+        mode = cfg.get("mode") or domain.modes[0]
+        if eval_real_envs and model_path and Path(model_path).exists():
+            try:
+                row["real_default"] = eval_real(
+                    domain,
+                    model_path,
+                    cfg["level"],
+                    cfg["source"],
+                    mode,
+                    runs,
+                    int(cfg["frames"]),
+                )
+                if "controller" in domain.parts and "distilled" in domain.parts["controller"]:
+                    dom_d = domain.using(controller="distilled")
+                    row["real_distilled_skill"] = eval_real(
+                        dom_d,
+                        model_path,
+                        cfg["level"],
+                        cfg["source"],
+                        mode,
+                        runs,
+                        int(cfg["frames"]),
+                    )
+            except Exception as exc:
+                row["real_error"] = str(exc)
+        rows.append(row)
+    return rows
+
+
+def format_markdown(rows: List[dict]) -> str:
+    lines = [
+        "| Domain | Block World FPS | Real-Time Factor | Fast Skill (ms/step) | Real Zero-Shot (Default) | Real Zero-Shot (Compiled Fast Skill) |",
+        "|---|---:|---:|---:|---|---|",
+    ]
+    for r in rows:
+        ms = f"`{r['fast_skill_ms']:.4f}`" if r["fast_skill_ms"] is not None else "—"
+        def _fmt(d):
+            if not d:
+                return "—"
+            return f"fin `{d['finished']}/{d['runs']}` · score `{d['mean_score']:.1f}` · `{d['mean_frames']:.0f}f`"
+        lines.append(
+            f"| `{r['domain']}` | `{r['block_fps']:,.0f}` | `{r['realtime_x']:,.0f}×` | {ms} | {_fmt(r['real_default'])} | {_fmt(r['real_distilled_skill'])} |"
+        )
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Run unified multi-domain RetroAGI benchmark scorecard")
+    parser.add_argument(
+        "--domains",
+        nargs="+",
+        default=["mountain_car", "pendulum", "reacher", "hopper", "breakout", "freeway", "pong", "smb"],
+    )
+    parser.add_argument("--runs", type=int, default=4)
+    parser.add_argument("--block-steps", type=int, default=10_000)
+    parser.add_argument("--skip-real", action="store_true")
+    parser.add_argument("--out", default=None, help="Optional path to write JSON results")
+    args = parser.parse_args(argv)
+
+    rows = run_scorecard(args.domains, runs=args.runs, block_steps=args.block_steps, eval_real_envs=not args.skip_real)
+    print(format_markdown(rows))
+    if args.out:
+        p = Path(args.out)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(rows, indent=2) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
