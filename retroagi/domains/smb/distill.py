@@ -415,16 +415,18 @@ def verify_distilled_smb(model: DistilledSMBModel, level: str = "Level2-1") -> d
 
 
 def distill_smb_fast_skill(
-    n_levels: int = 180,
+    n_levels: int = 160,
+    dagger_levels: int = 100,
     hidden: int = 128,
-    steps: int = 4500,
+    steps: int = 5500,
     seed: int = 7,
 ) -> tuple:
     """Distill SMB's search-based jump planner (``planner.py``) purely inside
-    Block SMB into a tiny compiled pure-NumPy ``CompiledSkillPolicy`` that
-    predicts ``[feasible, pre_run, hold, direction]`` in a single O(1) pass
-    from a 46-D local tile/pit/wall/enemy clearance strip (<0.025 ms/jump,
-    zero search rollouts, zero PyTorch)."""
+    Block SMB (with an on-policy DAgger round on states visited by the compiled
+    skill itself) into a tiny pure-NumPy ``CompiledSkillPolicy`` predicting
+    ``[feasible, pre_run, hold, direction]`` in a single O(1) pass from a 46-D
+    local tile/pit/wall/enemy clearance strip (<0.03 ms/jump, zero search
+    rollouts, zero PyTorch)."""
     from retroagi.framework.fast_skill import distill_fast_skill
 
     from .controller import Controller, smb_skill_features
@@ -448,63 +450,75 @@ def distill_smb_fast_skill(
             1.0 if plan.direction >= 0 else -1.0,
         ]
 
-    for ep in range(n_levels):
-        world = dom.practice(ep * 17 + seed, "level")
-        world.reset()
-        src = dom.truth_source()
-        chooser = dom.behaviour("speed_run")
-        if hasattr(chooser, "reset"):
-            chooser.reset(ep + seed)
-        ctrl = Controller()
-        state = src.read(world)
-        for _ in range(42):
-            if state is None:
-                break
-            cands = dom.space.candidates(state)
-            jump_cands = [c.choice for c in cands if c.choice.verb == "jump"]
-            # Query the search planner on up to 6 candidate jumps at EVERY decision state
-            # (covers both feasible AND infeasible jumps across the entire menu!).
-            if jump_cands:
-                sample_idx = rng.choice(len(jump_cands), size=min(6, len(jump_cands)), replace=False)
-                for j_i in sample_idx:
-                    jc = jump_cands[int(j_i)]
-                    probe = Controller()
-                    probe.start(jc, state)
-                    X_rows.append(smb_skill_features(state, jc, 0))
-                    Y_rows.append(_encode_plan(probe.plan))
-
-            choice = chooser.decide(state, ctrl.event, ctrl.choice)
-            if choice is None:
-                break
-            ctrl.start(choice, state)
-            if ctrl.event is not None:
-                continue
-            for _ in range(60):
-                action = ctrl.press(state)
-                if ctrl.event is not None:
+    def _collect(num_levels: int, seed_offset: int, roll_policy=None) -> None:
+        for ep in range(num_levels):
+            world = dom.practice((ep + seed_offset) * 17 + seed, "level")
+            world.reset()
+            src = dom.truth_source()
+            chooser = dom.behaviour("speed_run" if ep % 2 == 0 else "max_points")
+            if hasattr(chooser, "reset"):
+                chooser.reset(ep + seed + seed_offset)
+            ctrl = Controller(fast_skill=roll_policy)
+            state = src.read(world)
+            for _ in range(48):
+                if state is None:
                     break
-                step = world.step(action)
-                state = src.read(world)
+                cands = dom.space.candidates(state)
+                jump_cands = [c.choice for c in cands if c.choice.verb == "jump"]
+                if jump_cands:
+                    sample_idx = rng.choice(len(jump_cands), size=min(8, len(jump_cands)), replace=False)
+                    for j_i in sample_idx:
+                        jc = jump_cands[int(j_i)]
+                        probe = Controller()
+                        probe.start(jc, state)
+                        X_rows.append(smb_skill_features(state, jc, 0))
+                        Y_rows.append(_encode_plan(probe.plan))
+
+                choice = chooser.decide(state, ctrl.event, ctrl.choice)
+                if choice is None:
+                    break
+                ctrl.start(choice, state)
+                if ctrl.event is not None:
+                    continue
+                for _ in range(60):
+                    action = ctrl.press(state)
+                    if ctrl.event is not None:
+                        break
+                    step = world.step(action)
+                    state = src.read(world)
+                    if step.over:
+                        break
                 if step.over:
                     break
-            if step.over:
-                break
 
+    # Round 1: expert search rollouts across speed_run + max_points.
+    _collect(n_levels, seed_offset=0, roll_policy=None)
+
+    def _fit(n_steps: int):
+        X = np.asarray(X_rows, dtype=np.float32)
+        Y = np.asarray(Y_rows, dtype=np.float32)
+        return distill_fast_skill(
+            X,
+            Y,
+            mode="continuous",
+            hidden=hidden,
+            steps=n_steps,
+            batch_size=256,
+            lr=3e-3,
+            out_scale=1.0,
+            seed=seed,
+        )
+
+    t0 = time.perf_counter()
+    policy = _fit(max(2000, steps // 2))
+    # Round 2 (DAgger): execute the compiled fast skill on fresh Block SMB levels,
+    # query the exact search planner on every visited state, and refit!
+    if dagger_levels > 0:
+        _collect(dagger_levels, seed_offset=n_levels + 50, roll_policy=policy)
+        policy = _fit(steps)
+    train_s = time.perf_counter() - t0
     X = np.asarray(X_rows, dtype=np.float32)
     Y = np.asarray(Y_rows, dtype=np.float32)
-    t0 = time.perf_counter()
-    policy = distill_fast_skill(
-        X,
-        Y,
-        mode="continuous",
-        hidden=hidden,
-        steps=steps,
-        batch_size=256,
-        lr=3e-3,
-        out_scale=1.0,
-        seed=seed,
-    )
-    train_s = time.perf_counter() - t0
     pred = policy.forward(X)
     feas_acc = float(np.mean((pred[:, 0] >= -0.10) == (Y[:, 0] >= 0.0)))
     feas_mask = Y[:, 0] > 0.0
