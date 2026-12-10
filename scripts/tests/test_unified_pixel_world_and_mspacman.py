@@ -117,7 +117,7 @@ def test_sac_mbpo_compiled_skills_hopper_and_half_cheetah():
 
 def test_11_domain_scorecard_includes_mspacman():
     assert "ms_pacman" in DOMAIN_DEFAULTS
-    assert len(DOMAIN_DEFAULTS) == 11
+    assert len(DOMAIN_DEFAULTS) >= 11
     rows = run_scorecard(["ms_pacman"], block_steps=1000, eval_real_envs=False)
     assert len(rows) == 1
     assert rows[0]["block_fps"] > 10_000.0

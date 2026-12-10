@@ -62,11 +62,20 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "model": "artifacts/block_half_cheetah/outcome_cheetah_3_1/outcome.pt",
         "fast_skill": "artifacts/half_cheetah/fast_skill.json",
     },
+    "walker2d": {
+        "hz": 125.0,
+        "level": "Standard",
+        "source": "memory",
+        "frames": 300,
+        "model": "artifacts/block_walker2d/outcome_walk_1_1/outcome.pt",
+        "fast_skill": "artifacts/walker2d/fast_skill.json",
+    },
     "breakout": {
         "hz": 30.0,
         "level": "Start",
         "source": "pixels",
         "frames": 4000,
+        "wait_step": 3,
         "model": "artifacts/block_breakout/outcome_brk_1_1/outcome.pt",
         "fast_skill": "artifacts/breakout/fast_skill.json",
     },
@@ -75,6 +84,7 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "level": "Start",
         "source": "pixels",
         "frames": 4096,
+        "wait_step": 3,
         "model": "artifacts/block_freeway/outcome_frw_1_1/outcome.pt",
         "fast_skill": "artifacts/freeway/fast_skill.json",
     },
@@ -83,6 +93,7 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "level": "Start",
         "source": "pixels",
         "frames": 2000,
+        "wait_step": 5,
         "model": "artifacts/block_space_invaders/outcome_si_2_1/outcome.pt",
         "fast_skill": "artifacts/space_invaders/fast_skill.json",
     },
@@ -91,8 +102,19 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "level": "Start",
         "source": "pixels",
         "frames": 1500,
+        "wait_base": 68,
+        "wait_step": 5,
         "model": "artifacts/block_ms_pacman/outcome_pac_1_1/outcome.pt",
         "fast_skill": "artifacts/ms_pacman/fast_skill.json",
+    },
+    "asterix": {
+        "hz": 15.0,
+        "level": "Start",
+        "source": "pixels",
+        "frames": 1500,
+        "wait_step": 7,
+        "model": "artifacts/block_asterix/outcome_ast_1_1/outcome.pt",
+        "fast_skill": "artifacts/asterix/fast_skill.json",
     },
     "pong": {
         "hz": 60.0,
@@ -142,8 +164,19 @@ def benchmark_fast_skill(path: str, n_calls: int = 10_000) -> Optional[float]:
     return float((time.perf_counter() - t0) * 1000.0 / n_calls)
 
 
-def eval_real(domain, model_path: str, level: str, source_kind: str, mode: str, runs: int, frames: int) -> dict:
-    """Run ``runs`` zero-shot real-environment episodes and return summary stats."""
+def eval_real(
+    domain,
+    model_path: str,
+    level: str,
+    source_kind: str,
+    mode: str,
+    runs: int,
+    frames: int,
+    wait_base: int = 0,
+    wait_step: int = 0,
+) -> dict:
+    """Run ``runs`` zero-shot real-environment episodes (with optional
+    non-aliased per-run start waits) and return mean ± std summary stats."""
     mc = network_choosers(domain, model_path)
     src = domain.source(source_kind, level)
     finished, scores, progresses, lens = 0, [], [], []
@@ -151,7 +184,8 @@ def eval_real(domain, model_path: str, level: str, source_kind: str, mode: str, 
         w = domain.real_world(level)
         ag = Agent(src, mc, domain.controller, domain.idle)
         ag.reset(r, mode)
-        res = play(w, ag, frames, 0)
+        wait = int(wait_base + r * wait_step)
+        res = play(w, ag, frames, wait)
         finished += int(res["end"] == "finished")
         scores.append(float(w.score))
         progresses.append(float(w.progress))
@@ -161,6 +195,8 @@ def eval_real(domain, model_path: str, level: str, source_kind: str, mode: str, 
         "runs": runs,
         "finished": finished,
         "mean_score": float(np.mean(scores)),
+        "std_score": float(np.std(scores)),
+        "max_score": float(np.max(scores)),
         "mean_progress": float(np.mean(progresses)),
         "mean_frames": float(np.mean(lens)),
     }
@@ -193,6 +229,8 @@ def run_scorecard(
 
         model_path = cfg.get("model")
         mode = cfg.get("mode") or domain.modes[0]
+        w_base = int(cfg.get("wait_base", 0))
+        w_step = int(cfg.get("wait_step", 0))
         if eval_real_envs and model_path and Path(model_path).exists():
             try:
                 row["real_default"] = eval_real(
@@ -203,17 +241,23 @@ def run_scorecard(
                     mode,
                     runs,
                     int(cfg["frames"]),
+                    wait_base=w_base,
+                    wait_step=w_step,
                 )
                 if "controller" in domain.parts and "distilled" in domain.parts["controller"]:
                     dom_d = domain.using(controller="distilled")
+                    d_model = cfg.get("distilled_model")
+                    d_path = d_model if (d_model and Path(d_model).exists()) else model_path
                     row["real_distilled_skill"] = eval_real(
                         dom_d,
-                        model_path,
+                        d_path,
                         cfg["level"],
                         cfg["source"],
                         mode,
                         runs,
                         int(cfg["frames"]),
+                        wait_base=w_base,
+                        wait_step=w_step,
                     )
             except Exception as exc:
                 row["real_error"] = str(exc)
@@ -231,7 +275,9 @@ def format_markdown(rows: List[dict]) -> str:
         def _fmt(d):
             if not d:
                 return "—"
-            return f"fin `{d['finished']}/{d['runs']}` · score `{d['mean_score']:.1f}` · `{d['mean_frames']:.0f}f`"
+            std = d.get("std_score")
+            sc = f"{d['mean_score']:.1f}±{std:.1f}" if (std is not None and d["runs"] > 1) else f"{d['mean_score']:.1f}"
+            return f"fin `{d['finished']}/{d['runs']}` · score `{sc}` · `{d['mean_frames']:.0f}f`"
         lines.append(
             f"| `{r['domain']}` | `{r['block_fps']:,.0f}` | `{r['realtime_x']:,.0f}×` | {ms} | {_fmt(r['real_default'])} | {_fmt(r['real_distilled_skill'])} |"
         )

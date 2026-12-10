@@ -90,6 +90,18 @@ def _render_platonic(domain_name: str, state, h: int, w: int) -> np.ndarray:
             _draw_rect(canvas, int(gx) - 3, int(gy) - 4, int(gx) + 4, int(gy) + 4, col)
         ax, ay = int(state.agent_x), int(state.agent_y)
         _draw_rect(canvas, ax - 4, ay - 4, ax + 4, ay + 4, (245, 210, 60))
+    elif domain_name == "asterix":
+        # Draw 8 horizontal lanes, red hazards, silver/gold collectibles, and Asterix.
+        n_lanes = len(state.lane_objs)
+        for li, objs in enumerate(state.lane_objs):
+            ly = 29 + li * 16
+            _draw_rect(canvas, 0, ly + 8, w, ly + 9, (45, 45, 65))
+            for ox, okind in objs:
+                col = (230, 80, 80) if okind < 0 else (210, 220, 235)
+                _draw_rect(canvas, int(ox) - 4, ly, int(ox) + 4, ly + 7, col)
+        ay = 29 + state.agent_lane * 16
+        ax = int(state.agent_x)
+        _draw_rect(canvas, ax - 4, ay, ax + 4, ay + 7, (245, 215, 60))
     else:
         # Generic 1-D bar chart of numeric state vector for continuous control / robotics domains.
         vec = getattr(state, "obs", None)
