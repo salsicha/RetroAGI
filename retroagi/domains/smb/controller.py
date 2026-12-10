@@ -392,20 +392,23 @@ def stopping_distance(motion: NESPlayerMotion, direction: int) -> float:
 
 
 def smb_skill_features(state: State, choice: Choice, frame: int = 0) -> np.ndarray:
-    """Compact 20-D pure-NumPy feature vector for SMB's compiled fast-skill
-    jump executor (zero search rollouts, zero deep-learning imports)."""
+    """Compact 46-D pure-NumPy local-geometry + motion + enemy feature vector
+    for SMB's compiled fast-skill jump executor (zero search rollouts, zero
+    deep-learning imports)."""
     mx = 0.5 * (state.body[0] + state.body[2])
-    my = state.body[3]
+    my = float(state.body[3])
+    mtop = float(state.body[1])
     goal = choice.goal
     gx0, gx1, gy = mx + 48.0, mx + 64.0, my
     g_kind = goal.kind if goal is not None else "land"
+    prefer = goal.prefer if goal is not None else "middle"
     if goal is not None:
         if g_kind in ("land", "bump"):
             gx0, gx1 = float(goal.x0), float(goal.x1)
-            gy = float(goal.top) if goal.top is not None else float(my)
-            if goal.prefer == "near":
+            gy = float(goal.top) if goal.top is not None else my
+            if prefer == "near":
                 tx = gx0 + 8.0
-            elif goal.prefer == "far":
+            elif prefer == "far":
                 tx = gx1 - 8.0
             else:
                 tx = 0.5 * (gx0 + gx1)
@@ -420,56 +423,79 @@ def smb_skill_features(state: State, choice: Choice, frame: int = 0) -> np.ndarr
     else:
         tx = float(choice.x)
 
-    # Nearest enemy ahead/around Mario.
-    near_e = min(
+    dir_sign = 1.0 if tx >= mx else -1.0
+
+    # Top-2 nearest enemies around Mario (10 features).
+    sorted_e = sorted(
         state.enemies,
         key=lambda e: abs(0.5 * (e.box[0] + e.box[2]) - mx) + abs(e.box[1] - my),
-        default=None,
     )
-    if near_e is not None:
-        edx = (0.5 * (near_e.box[0] + near_e.box[2]) - mx) / 80.0
-        edy = (near_e.box[1] - my) / 80.0
-        evx, evy = float(near_e.vx) / 3.0, float(near_e.vy) / 5.0
-        estomp = 1.0 if near_e.stompable else 0.0
-    else:
-        edx, edy, evx, evy, estomp = 2.0, 0.0, 0.0, 0.0, 0.0
+    e_feats = []
+    for k in range(2):
+        if k < len(sorted_e):
+            ek = sorted_e[k]
+            e_feats.extend(
+                [
+                    float(np.clip((0.5 * (ek.box[0] + ek.box[2]) - mx) * dir_sign / 80.0, -2.5, 2.5)),
+                    float(np.clip((ek.box[1] - my) / 80.0, -2.5, 2.5)),
+                    float(ek.vx) * dir_sign / 3.0,
+                    float(ek.vy) / 5.0,
+                    1.0 if ek.stompable else 0.0,
+                ]
+            )
+        else:
+            e_feats.extend([2.5, 0.0, 0.0, 0.0, 0.0])
 
-    # Local geometry ahead: distance to nearest pit edge and height of any wall/pipe ahead.
-    dir_sign = 1 if tx >= mx else -1
-    pit_dist = 80.0
-    wall_h = 0.0
-    for dx_probe in (8.0, 16.0, 24.0, 36.0, 48.0, 64.0):
+    # 8-column relative floor-height strip & 8-column wall/ceiling clearance strip (16 features)
+    # oriented along the jump direction so left/right jumps share identical geometry semantics!
+    floor_strip = []
+    wall_strip = []
+    solids = [s for s in state.solids if s.kind != "lava" and s.kind != "edge"]
+    for dx_probe in (-16.0, 0.0, 16.0, 32.0, 48.0, 64.0, 80.0, 96.0):
         px = mx + dir_sign * dx_probe
-        has_floor = any(s.x0 <= px <= s.x1 and s.top >= my - 4.0 and s.kind != "lava" for s in state.solids)
-        if not has_floor and pit_dist == 80.0:
-            pit_dist = dx_probe
-        for s in state.solids:
-            if s.x0 - 4.0 <= px <= s.x1 + 4.0 and s.top < my - 4.0 and s.bottom > my - 24.0:
-                wall_h = max(wall_h, my - s.top)
+        best_floor = None
+        best_wall = 0.0
+        for s in solids:
+            if s.x0 - 2.0 <= px <= s.x1 + 2.0:
+                if s.top >= my - 6.0:
+                    if best_floor is None or s.top < best_floor:
+                        best_floor = float(s.top)
+                elif s.bottom > mtop - 24.0:
+                    # Wall or overhead block blocking/above Mario.
+                    best_wall = max(best_wall, float(my - s.top))
+        floor_strip.append(2.0 if best_floor is None else float(np.clip((best_floor - my) / 64.0, -1.5, 2.0)))
+        wall_strip.append(float(np.clip(best_wall / 64.0, 0.0, 2.5)))
+
+    m = state.motion
+    vy = float(m.y_speed + m.y_force / 256.0)
+    # In NES SMB, m.force < m.force_down indicates jump-hold low gravity is still active!
+    hold_gravity = 1.0 if (not state.grounded and m.force < m.force_down) else 0.0
 
     return np.array(
         [
-            float(np.clip((tx - mx) / 80.0, -2.5, 2.5)),
-            float(np.clip((gx0 - mx) / 80.0, -2.5, 2.5)),
-            float(np.clip((gx1 - mx) / 80.0, -2.5, 2.5)),
+            float(np.clip((tx - mx) * dir_sign / 80.0, -2.5, 2.5)),
+            float(np.clip((gx0 - mx) * dir_sign / 80.0, -2.5, 2.5)),
+            float(np.clip((gx1 - mx) * dir_sign / 80.0, -2.5, 2.5)),
             float(np.clip((gy - my) / 80.0, -2.5, 2.5)),
-            float(state.motion.x_speed) / 40.0,
-            float(state.motion.y_speed + state.motion.y_force / 256.0) / 5.0,
+            dir_sign,
+            float(m.x_speed) * dir_sign / 40.0,
+            vy / 5.0,
             1.0 if state.grounded else 0.0,
-            1.0 if (state.body[3] - state.body[1] > 18.0) else 0.0,
+            1.0 if (vy < 0.0 and not state.grounded) else 0.0,
+            hold_gravity,
+            1.0 if (my - mtop > 18.0) else 0.0,
             1.0 if g_kind == "land" else 0.0,
             1.0 if g_kind == "stomp" else 0.0,
             1.0 if g_kind == "pass" else 0.0,
             1.0 if g_kind == "bump" else 0.0,
+            1.0 if prefer == "near" else 0.0,
+            1.0 if prefer == "far" else 0.0,
             float(choice.care.berth) / 6.0,
             float(frame) / 50.0,
-            float(np.clip(edx, -2.5, 2.5)),
-            float(np.clip(edy, -2.5, 2.5)),
-            evx,
-            evy,
-            estomp,
-            pit_dist / 80.0,
-            float(np.clip(wall_h / 64.0, 0.0, 2.0)),
+            1.0 if (state.grounded and pit_ahead(state, int(dir_sign))) else 0.0,
+            *e_feats,
+            *floor_strip,
+            *wall_strip,
         ],
         dtype=np.float32,
     )
@@ -504,14 +530,34 @@ class Controller:
         self.stood = 0  # frames in a row Mario has stood
         self.flown = False  # Mario seen in the air since the jump took off
         self.touched = False  # and seen on something since
+        self._fast_params = None  # (pre_run, hold, direction, target_x)
         if choice.verb == "jump":
             if self.fast_skill is None:
                 self._plan(state)
-            elif choice.goal is not None and choice.goal.kind in ("land", "bump"):
-                # Coarse O(1) reachability guard without calling plan_jump search.
+            else:
+                # Single O(1) pure-NumPy forward pass (~0.01 ms, zero search rollouts!)
+                # predicts [feasible, pre_run, hold, direction] from 46-D local geometry.
                 mx = 0.5 * (state.body[0] + state.body[2])
-                if choice.goal.x1 < mx - 140 or choice.goal.x0 > mx + 180:
-                    self.event = "infeasible"
+                if choice.goal is not None and choice.goal.kind in ("land", "bump"):
+                    if choice.goal.x1 < mx - 140 or choice.goal.x0 > mx + 180:
+                        self.event = "infeasible"
+                        return
+                out = np.asarray(
+                    self.fast_skill.act(smb_skill_features(state, choice, 0)),
+                    dtype=np.float64,
+                ).reshape(-1)
+                if len(out) >= 4:
+                    if out[0] < -0.10:
+                        self.event = "infeasible"
+                        return
+                    pre_run = int(round(np.clip((out[1] + 1.0) * 14.0, 0.0, 28.0)))
+                    hold = int(round(np.clip((out[2] + 1.0) * 11.0, 1.0, 22.0)))
+                    direction = 1 if out[3] >= 0.0 else -1
+                    tx = mx + direction * 48.0
+                    g = choice.goal
+                    if g is not None and g.kind in ("land", "bump"):
+                        tx = (g.x0 + 8.0) if g.prefer == "near" else ((g.x1 - 8.0) if g.prefer == "far" else 0.5 * (g.x0 + g.x1))
+                    self._fast_params = (pre_run, hold, direction, tx)
         elif choice.verb == "wait" and state.grounded and not _thrown_clear(state, choice.care, choice.frames, self.dynamics):
             self.event = "infeasible"
         elif choice.verb == "run" and state.grounded and _stops_on_spring(state, choice):
@@ -559,6 +605,22 @@ class Controller:
             if self.frame >= 75:
                 self.event = "landed"
                 return 0
+            if self._fast_params is not None:
+                pre_run, hold, direction, tx = self._fast_params
+                step = self.frame - 1
+                # Guard: never run off a pit ledge during pre_run — take off immediately!
+                if step < pre_run and state.grounded and pit_ahead(state, direction):
+                    self._fast_params = (step, hold, direction, tx)
+                    pre_run = step
+                if step < pre_run:
+                    return BUTTON[direction, False]
+                if step < pre_run + hold:
+                    return BUTTON[direction, True]
+                # Post-hold airborne steering toward target x (plain arithmetic).
+                mx = 0.5 * (state.body[0] + state.body[2])
+                if (mx - tx) * direction > 8.0:
+                    return 0
+                return BUTTON[direction, False]
             return int(self.fast_skill.act(smb_skill_features(state, self.choice, self.frame)))
         plan = self.plan
         step = self.frame - 1 - self.plan_frame

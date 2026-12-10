@@ -415,14 +415,16 @@ def verify_distilled_smb(model: DistilledSMBModel, level: str = "Level2-1") -> d
 
 
 def distill_smb_fast_skill(
-    n_levels: int = 80,
-    hidden: int = 64,
-    steps: int = 2400,
+    n_levels: int = 120,
+    hidden: int = 96,
+    steps: int = 3600,
     seed: int = 7,
 ) -> tuple:
     """Distill SMB's search-based jump planner (``planner.py``) purely inside
-    Block SMB into a tiny compiled pure-NumPy ``CompiledSkillPolicy``
-    (<0.02 ms/step, zero search rollouts, zero PyTorch)."""
+    Block SMB into a tiny compiled pure-NumPy ``CompiledSkillPolicy`` that
+    predicts ``[feasible, pre_run, hold, direction]`` in a single O(1) pass
+    from a 46-D local tile/pit/wall/enemy clearance strip (<0.02 ms/jump,
+    zero search rollouts, zero PyTorch)."""
     from retroagi.framework.fast_skill import distill_fast_skill
 
     from .controller import Controller, smb_skill_features
@@ -433,6 +435,19 @@ def distill_smb_fast_skill(
     X_rows = []
     Y_rows = []
 
+    def _encode_plan(plan) -> list:
+        if plan is None:
+            return [-1.0, -1.0, -1.0, 1.0]
+        pre_run = float(plan.pre_run)
+        rest = plan.buttons[plan.pre_run :]
+        hold = float(next((k for k, b in enumerate(rest) if b not in (2, 4, 5)), len(rest)))
+        return [
+            1.0,
+            float(np.clip(pre_run / 14.0 - 1.0, -1.0, 1.0)),
+            float(np.clip(hold / 11.0 - 1.0, -1.0, 1.0)),
+            1.0 if plan.direction >= 0 else -1.0,
+        ]
+
     for ep in range(n_levels):
         world = dom.practice(ep * 17 + seed, "level")
         world.reset()
@@ -442,14 +457,23 @@ def distill_smb_fast_skill(
             chooser.reset(ep + seed)
         ctrl = Controller()
         state = src.read(world)
-        for _ in range(30):
+        for _ in range(42):
             if state is None:
                 break
             cands = dom.space.candidates(state)
             jump_cands = [c.choice for c in cands if c.choice.verb == "jump"]
+            # Query the search planner on up to 6 candidate jumps at EVERY decision state
+            # (covers both feasible AND infeasible jumps across the entire menu!).
+            if jump_cands:
+                sample_idx = rng.choice(len(jump_cands), size=min(6, len(jump_cands)), replace=False)
+                for j_i in sample_idx:
+                    jc = jump_cands[int(j_i)]
+                    probe = Controller()
+                    probe.start(jc, state)
+                    X_rows.append(smb_skill_features(state, jc, 0))
+                    Y_rows.append(_encode_plan(probe.plan))
+
             choice = chooser.decide(state, ctrl.event, ctrl.choice)
-            if choice is None or (choice.verb != "jump" and jump_cands and rng.random() < 0.65):
-                choice = jump_cands[int(rng.integers(len(jump_cands)))] if jump_cands else choice
             if choice is None:
                 break
             ctrl.start(choice, state)
@@ -459,9 +483,6 @@ def distill_smb_fast_skill(
                 action = ctrl.press(state)
                 if ctrl.event is not None:
                     break
-                if choice.verb == "jump":
-                    X_rows.append(smb_skill_features(state, choice, ctrl.frame))
-                    Y_rows.append(int(action))
                 step = world.step(action)
                 state = src.read(world)
                 if step.over:
@@ -470,76 +491,39 @@ def distill_smb_fast_skill(
                 break
 
     X = np.asarray(X_rows, dtype=np.float32)
-    Y = np.asarray(Y_rows, dtype=np.int64)
+    Y = np.asarray(Y_rows, dtype=np.float32)
     t0 = time.perf_counter()
     policy = distill_fast_skill(
         X,
         Y,
-        mode="discrete",
-        hidden=hidden,
-        steps=steps // 2,
-        batch_size=256,
-        lr=5e-3,
-        seed=seed,
-    )
-    # Round 2 DAgger: roll out the student fast skill on fresh Block SMB levels
-    # and label visited states with the search teacher to cure covariate shift.
-    for ep in range(n_levels // 2):
-        world = dom.practice((n_levels + ep) * 19 + seed, "level")
-        world.reset()
-        src = dom.truth_source()
-        chooser = dom.behaviour("speed_run")
-        student = Controller(fast_skill=policy)
-        teacher = Controller()
-        state = src.read(world)
-        for _ in range(24):
-            if state is None:
-                break
-            choice = chooser.decide(state, student.event, student.choice)
-            if choice is None:
-                break
-            student.start(choice, state)
-            teacher.start(choice, state)
-            if student.event is not None or teacher.event is not None:
-                continue
-            for _ in range(55):
-                s_act = student.press(state)
-                t_act = teacher.press(state)
-                if student.event is not None:
-                    break
-                if choice.verb == "jump" and teacher.event is None:
-                    X_rows.append(smb_skill_features(state, choice, student.frame))
-                    Y_rows.append(int(t_act))
-                # Mix student execution with teacher action so we stay on recoverable paths.
-                act = s_act if (student.frame % 3 != 0) else t_act
-                step = world.step(act)
-                state = src.read(world)
-                if step.over:
-                    break
-            if step.over:
-                break
-
-    X = np.asarray(X_rows, dtype=np.float32)
-    Y = np.asarray(Y_rows, dtype=np.int64)
-    policy = distill_fast_skill(
-        X,
-        Y,
-        mode="discrete",
+        mode="continuous",
         hidden=hidden,
         steps=steps,
         batch_size=256,
-        lr=4e-3,
-        seed=seed + 1,
+        lr=3e-3,
+        out_scale=1.0,
+        seed=seed,
     )
     train_s = time.perf_counter() - t0
-    acc = float(np.mean(np.argmax(policy.forward(X), axis=1) == Y))
+    pred = policy.forward(X)
+    feas_acc = float(np.mean((pred[:, 0] >= -0.10) == (Y[:, 0] >= 0.0)))
+    feas_mask = Y[:, 0] > 0.0
+    pre_mae = float(np.mean(np.abs((pred[feas_mask, 1] - Y[feas_mask, 1]) * 14.0))) if feas_mask.any() else 0.0
+    hold_mae = float(np.mean(np.abs((pred[feas_mask, 2] - Y[feas_mask, 2]) * 11.0))) if feas_mask.any() else 0.0
     sample = X[0]
     t1 = time.perf_counter()
     n_bench = 20_000
     for _ in range(n_bench):
         policy.act(sample)
     ms_per_step = (time.perf_counter() - t1) * 1000.0 / n_bench
-    return policy, {"train_s": train_s, "samples": len(X), "acc": acc, "ms_per_step": ms_per_step}
+    return policy, {
+        "train_s": train_s,
+        "samples": len(X),
+        "feas_acc": feas_acc,
+        "pre_run_mae_frames": pre_mae,
+        "hold_mae_frames": hold_mae,
+        "ms_per_step": ms_per_step,
+    }
 
 
 def main(argv=None) -> int:
