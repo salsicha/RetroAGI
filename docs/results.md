@@ -19,6 +19,13 @@ reads and zero trained vision CNNs**:
 
 ![Raw RGB environments vs unsupervised discovered platonic block worlds](assets/platonic_showcase.png)
 
+Camera-only pixel-to-platonic continuous kinematics (top: rendered RGB camera
+frames for `Pendulum-v1`, overhead MuJoCo `Reacher-v5`, and `CartPole-v1`;
+bottom: discovered platonic link/joint kinematics extracted strictly from raw
+camera pixels — **zero CNNs, zero simulator `obs` reads**):
+
+![Raw RGB camera frames vs discovered platonic continuous kinematics](assets/camera_physics_showcase.png)
+
 ## Key Empirical Findings
 
 ### 1. Stage 1 Block-World Compilation Speedup (`200×` to `63,000×` real-time)
@@ -92,6 +99,8 @@ zero-shot to completely unseen environments:
 | `ALE/DemonAttack-v5` | **Raw RGB pixels** (zero RAM/CNN) | `552,779 fps` | `19.3s` | **`5/5` fin (600f)** · mean **`102.0 ± 36.6`** · max **`150.0`** |
 | `ALE/Phoenix-v5` | **Raw RGB pixels** (zero RAM/CNN) | `412,786 fps` | `27.3s` | **`5/5` fin (600f)** · mean **`606.0 ± 334.6`** · max **`1,270.0`** |
 | `ALE/Galaxian-v5` | **Raw RGB pixels** (zero RAM/CNN) | `532,984 fps` | `17.2s` | **`4/5` fin (586f)** · mean **`792.0 ± 166.1`** · max **`1,080.0`** |
+| `CartPole-v1` (`--camera --train`) | **Camera RGB → ODE** (zero `obs`/CNN) | `370,013 fps` | `7.7s` | **`5/5` fin (500f)** · **`500.0 ± 0.0`** (LQR synthesized from camera ODE) |
+| `Pendulum-v1` (`--camera --train`) | **Camera RGB → ODE** (zero `obs`/CNN) | `154,865 fps` | `7.1s` | **`5/5` fin (76.6f)** · **`-215.0 ± 93.7`** (`dy0 = +0.153*u0 + 0.754*sin(x0)`) |
 
 *(Validated on the scrolling path too: zero-code `AutoPixelDomain` on
 `ALE/Riverraid-v5` scores **`1,330.0 ± 480.8`**, max **`1,670.0`**, `88,754 fps`
@@ -127,6 +136,19 @@ When an environment undergoes a severe unmodeled regime shift,
 |---|---|---|---|---|
 | `Pendulum-v1` **actuator polarity reversal (`u -> -0.85*u`) + `1.4×` gravity** | **`0/10`** fin · score `-1,524.1` | Step `40` (`err 0.782` vs `0.005`) | `0.012s`: **`dy0 = -0.1275*u0 + 1.05*sin(1*x0)`** (**`8.18M×`** error cut) | **`10/10` (`100%`)** analytic & distilled (`-139.5`) in **`0.70s`** total |
 | MuJoCo `HalfCheetah-v5` **mechanical damage (`+80%` m, `+120%` damp, `-40%` rear leg)** | 17-D held-out MAE `0.937` | Step `160` (`err 1.056` vs `0.543`) | `3.2 ms` (`refine_hybrid_ode`) | Held-out 17-D MAE **`0.148`** (**`6.33×`** error cut) |
+| **Raw-RGB 8-lane visual rule polarity flip + novel cyan hazard** | Mean score `15.0` · `7.5f` survival | Contact `3` (`VisualSurpriseMonitor`) | **`0.047 ms`** (`refine_interaction_world`: 2 flips + 1 novel) | Mean score **`2,795.0`** (**`186×`**) · **`101.9f`** (**`13.6×`**) with zero weight updates |
+
+### 8. Cross-Domain Multi-World `OutcomeNetwork` Pretraining & Few-Shot Transfer (`framework/pretrain.py`)
+
+Pretraining one shared Transformer trunk (`encoder` + `shared`) across
+multiple compiled block worlds (`6.6s–9.3s` on GPU) and loading it cleanly into
+held-out unseen domains with different `ChoiceSpec` token dimensions (3 seeds):
+
+| Pretrain source worlds | Held-out unseen target | Few-shot budget | From scratch (`death_bce` / `chances_bce` / `death_auc`) | Pretrained shared trunk |
+|---|---|---|---|---|
+| 4 robots (`hopper`, `half_cheetah`, `walker2d`, `ant`, `87k` choices) | 17-DOF `humanoid` | `5%` (`336` choices, `100` steps) | `0.4035` / `0.2658` / `0.8972` | **`0.3795`** (`-0.024`) / **`0.2475`** (`-0.018`) / `0.8952` |
+| 4 robots (`hopper`, `half_cheetah`, `walker2d`, `ant`) | 17-DOF `humanoid` | `15%` (`1,008` choices, `300` steps) | `0.3229` / `0.1962` / `0.9143` | **`0.3196`** / **`0.1957`** / **`0.9172`** |
+| 5 Atari (`breakout`, `freeway`, `space_invaders`, `ms_pacman`, `asterix`, `132k` choices) | scrolling `riverraid` | `5%` (`822` choices, `100` steps) | `0.6603` / `0.3999` / `0.6405` (`prog 30.33`) | `0.6603` / **`0.3972`** / `0.6367` (**`prog 29.34`**) |
 
 See [scorecard.md](scorecard.md) for the live 16-domain multi-seed (`mean ± std`)
 reproducible benchmark table.

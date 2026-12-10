@@ -106,3 +106,9 @@ jobs:
 
       - name: Run architecture and doc guards
         run: python -m pytest -q scripts/tests/test_architecture.py scripts/tests/test_docs.py
+
+      - name: Smoke-test framework CLIs
+        run: |
+          for mod in onboard pipeline scorecard pretrain play practice sampling training; do
+            python -m retroagi.framework.${mod} --help > /dev/null
+          done
