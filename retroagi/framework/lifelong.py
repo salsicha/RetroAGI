@@ -23,7 +23,7 @@ from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .world_distill import HybridODEModel, SparseODEModel, distill_sparse_ode
+from .world_distill import HybridODEModel, InteractionRuleSpec, SparseODEModel, distill_sparse_ode
 
 
 @dataclass
@@ -259,3 +259,152 @@ def run_lifelong_cycle(
         adapt_s=round(adapt_s, 2),
         after_metrics=after,
     )
+
+
+# ---------------------------------------------------------------------------
+# Lifelong Visual Rule Refinement (Pixel-World Surprise & Online Rule Update)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class VisualContactEvent:
+    """One real-world object-contact observation in a raw-RGB pixel world."""
+
+    rgb: Tuple[float, float, float]
+    predicted_kind: int  # -1=hazard, +1=collectible, 0=unknown
+    reward: float
+    died: bool
+
+
+class VisualSurpriseMonitor:
+    """Detects contact-rule contradictions in raw-RGB pixel worlds — e.g., an
+    unseen enemy color causing death, or a mid-game wave/power-up polarity flip
+    where hazards and collectibles swap roles."""
+
+    def __init__(self, *, min_contradictions: int = 3, max_events: int = 500):
+        self.min_contradictions = int(max(1, min_contradictions))
+        self.max_events = int(max(min_contradictions, max_events))
+        self.events: Deque[VisualContactEvent] = deque(maxlen=self.max_events)
+        self.contradictions: int = 0
+        self.total_contacts: int = 0
+        self.triggered_contact: Optional[int] = None
+
+    @staticmethod
+    def _is_contradiction(predicted_kind: int, reward: float, died: bool) -> bool:
+        if died and predicted_kind != -1:
+            return True
+        if (reward > 0.0 and not died) and predicted_kind != 1:
+            return True
+        return False
+
+    def observe_contact(
+        self,
+        rgb: Tuple[float, float, float],
+        predicted_kind: int,
+        *,
+        reward: float = 0.0,
+        died: bool = False,
+    ) -> bool:
+        """Record one contact outcome and return whether lifelong visual
+        rule refinement should trigger."""
+        self.total_contacts += 1
+        ev = VisualContactEvent(
+            rgb=(float(rgb[0]), float(rgb[1]), float(rgb[2])),
+            predicted_kind=int(predicted_kind),
+            reward=float(reward),
+            died=bool(died),
+        )
+        self.events.append(ev)
+        if self._is_contradiction(ev.predicted_kind, ev.reward, ev.died):
+            self.contradictions += 1
+            if self.contradictions >= self.min_contradictions and self.triggered_contact is None:
+                self.triggered_contact = self.total_contacts
+        return self.triggered_contact is not None
+
+
+def _rgb_dist(a: Tuple[float, float, float], b: Tuple[float, float, float]) -> float:
+    return float((abs(a[0] - b[0]) + abs(a[1] - b[1]) + abs(a[2] - b[2])) / 3.0)
+
+
+def refine_interaction_world(
+    base_spec: InteractionRuleSpec,
+    events: List[VisualContactEvent],
+    *,
+    rgb_tol: float = 36.0,
+) -> Tuple[InteractionRuleSpec, dict]:
+    """Incrementally refine an ``InteractionRuleSpec`` from buffered real-world
+    visual contact events: registers newly discovered hazard/collectible colors
+    and flips polarity for colors whose observed outcomes reversed (pure NumPy,
+    sub-millisecond)."""
+    t0 = time.perf_counter()
+    # Cluster observed contact RGBs greedily within rgb_tol.
+    clusters: List[dict] = []
+    for ev in events:
+        if not ev.died and ev.reward <= 0.0:
+            continue
+        matched = None
+        for cl in clusters:
+            if _rgb_dist(ev.rgb, cl["rgb"]) < rgb_tol:
+                matched = cl
+                break
+        if matched is None:
+            clusters.append({"rgbs": [ev.rgb], "rgb": ev.rgb, "deaths": int(ev.died), "rewards": int(ev.reward > 0 and not ev.died)})
+        else:
+            matched["rgbs"].append(ev.rgb)
+            arr = np.asarray(matched["rgbs"], dtype=np.float64)
+            matched["rgb"] = (float(arr[:, 0].mean()), float(arr[:, 1].mean()), float(arr[:, 2].mean()))
+            matched["deaths"] += int(ev.died)
+            matched["rewards"] += int(ev.reward > 0 and not ev.died)
+
+    hazards = list(base_spec.hazard_rgbs)
+    collectibles = list(base_spec.collectible_rgbs)
+    flipped_to_hazard = 0
+    flipped_to_collectible = 0
+    added_novel = 0
+
+    for cl in clusters:
+        rgb = cl["rgb"]
+        is_haz = cl["deaths"] >= cl["rewards"]
+        in_haz = [i for i, h in enumerate(hazards) if _rgb_dist(h, rgb) < rgb_tol]
+        in_col = [i for i, c in enumerate(collectibles) if _rgb_dist(c, rgb) < rgb_tol]
+        if is_haz:
+            if in_col:
+                collectibles = [c for i, c in enumerate(collectibles) if i not in in_col]
+                flipped_to_hazard += 1
+            if not in_haz:
+                hazards.append(rgb)
+                if not in_col:
+                    added_novel += 1
+        else:
+            if in_haz:
+                hazards = [h for i, h in enumerate(hazards) if i not in in_haz]
+                flipped_to_collectible += 1
+            if not in_col:
+                collectibles.append(rgb)
+                if not in_haz:
+                    added_novel += 1
+
+    refined = InteractionRuleSpec(
+        background=base_spec.background.copy(),
+        lane_bands=list(base_spec.lane_bands),
+        lane_speeds=list(base_spec.lane_speeds),
+        play_x_min=base_spec.play_x_min,
+        play_x_max=base_spec.play_x_max,
+        agent_rgb=base_spec.agent_rgb,
+        agent_speed_x=base_spec.agent_speed_x,
+        hazard_rgbs=hazards,
+        collectible_rgbs=collectibles,
+        reward_value=base_spec.reward_value,
+        object_width=base_spec.object_width,
+    )
+    return refined, {
+        "events_processed": len(events),
+        "clusters": len(clusters),
+        "flipped_to_hazard": flipped_to_hazard,
+        "flipped_to_collectible": flipped_to_collectible,
+        "added_novel": added_novel,
+        "n_hazards": len(hazards),
+        "n_collectibles": len(collectibles),
+        "refine_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+    }
+

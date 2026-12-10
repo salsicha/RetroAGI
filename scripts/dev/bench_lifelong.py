@@ -15,6 +15,7 @@ import math
 import gymnasium as gym
 import numpy as np
 
+from retroagi.domains.asterix.controller import Controller as AsterixController
 from retroagi.domains.half_cheetah.distilled_world import DistilledCheetahModel
 from retroagi.domains.pendulum.controller import Controller as PendController
 from retroagi.domains.pendulum.distill import distill_pendulum_fast_skill
@@ -28,11 +29,19 @@ from retroagi.framework.chooser import network_choosers
 from retroagi.framework.interfaces import Step
 from retroagi.framework.lifelong import (
     SurpriseMonitor,
+    VisualSurpriseMonitor,
     refine_hybrid_ode,
+    refine_interaction_world,
     refine_sparse_ode,
     run_lifelong_cycle,
 )
-from retroagi.framework.world_distill import HybridODEModel, SparseODEModel
+from retroagi.framework.world_distill import (
+    CompiledInteractionWorld,
+    HybridODEModel,
+    InteractionRuleSpec,
+    SparseODEModel,
+    extract_interaction_entities,
+)
 
 
 class _ReversedHeavyPendulumWorld:
@@ -295,6 +304,117 @@ def bench_half_cheetah_damage() -> dict:
     return rep.__dict__
 
 
+def bench_visual_rule_flip() -> dict:
+    """Benchmark 3: Raw-RGB multi-lane pixel world undergoing a mid-game
+    hazard/collectible color polarity flip PLUS a brand-new unseen hazard RGB."""
+    base_spec = InteractionRuleSpec(
+        background=np.zeros((210, 160, 3), dtype=np.uint8),
+        lane_bands=[(24 + i * 20, 40 + i * 20) for i in range(8)],
+        lane_speeds=[2.0 if i % 2 == 0 else -2.0 for i in range(8)],
+        play_x_min=10,
+        play_x_max=150,
+        agent_rgb=(182.0, 182.0, 42.0),
+        agent_speed_x=4.0,
+        hazard_rgbs=[(210.0, 60.0, 60.0)],  # originally RED = hazard
+        collectible_rgbs=[(60.0, 200.0, 60.0)],  # originally GREEN = collectible
+        reward_value=50.0,
+        object_width=10.0,
+    )
+    # Shifted real RGB world: RED becomes collectible, GREEN becomes lethal hazard, + novel CYAN hazard!
+    shifted_spec = InteractionRuleSpec(
+        background=base_spec.background.copy(),
+        lane_bands=base_spec.lane_bands,
+        lane_speeds=base_spec.lane_speeds,
+        play_x_min=base_spec.play_x_min,
+        play_x_max=base_spec.play_x_max,
+        agent_rgb=base_spec.agent_rgb,
+        agent_speed_x=base_spec.agent_speed_x,
+        hazard_rgbs=[(60.0, 200.0, 60.0), (40.0, 210.0, 220.0)],
+        collectible_rgbs=[(210.0, 60.0, 60.0)],
+        reward_value=50.0,
+        object_width=10.0,
+    )
+
+    def render_rgb(st, spec: InteractionRuleSpec) -> np.ndarray:
+        img = np.zeros((210, 160, 3), dtype=np.uint8)
+        y0, y1 = spec.lane_bands[st.agent_lane]
+        ax = int(np.clip(round(st.agent_x), 8, 151))
+        img[y0 + 2 : y1 - 2, max(0, ax - 4) : min(160, ax + 5)] = np.array(spec.agent_rgb, dtype=np.uint8)
+        for li, objs in enumerate(st.lane_objs):
+            ly0, ly1 = spec.lane_bands[li]
+            for ox, ok in objs:
+                cx = int(np.clip(round(ox), 6, 153))
+                if ok < 0:
+                    rgb = spec.hazard_rgbs[li % len(spec.hazard_rgbs)]
+                else:
+                    rgb = spec.collectible_rgbs[0]
+                img[ly0 + 3 : ly1 - 3, max(0, cx - 4) : min(160, cx + 5)] = np.array(rgb, dtype=np.uint8)
+        return img
+
+    def rollout_on_shifted(perceived_spec: InteractionRuleSpec, mon: VisualSurpriseMonitor | None, n_eps: int = 10) -> dict:
+        real_eng = CompiledInteractionWorld(shifted_spec)
+        ctrl = AsterixController(perceived_spec, fast_skill=None)
+        from retroagi.domains.asterix.controller import Choice
+
+        scores, lens = [], []
+        for ep in range(n_eps):
+            st = real_eng.random_situation(ep * 13 + 5, "level")
+            ctrl.start(Choice("seek", 5), st)
+            for t in range(200):
+                frame = render_rgb(st, shifted_spec)
+                agent_pos, perc_objs = extract_interaction_entities(frame, perceived_spec)
+                # Build perceived state strictly from raw RGB frame using perceived_spec!
+                perc_st = st.copy()
+                if agent_pos is not None:
+                    perc_st.agent_x, perc_st.agent_lane = agent_pos
+                perc_st.lane_objs = tuple(tuple(row) for row in perc_objs)
+                if ctrl.event is not None:
+                    ctrl.start(Choice("seek", 5), perc_st)
+                act = ctrl.press(perc_st)
+                # Identify any real contact RGB for VisualSurpriseMonitor if contact happens on this step.
+                near_rgb, near_pred = None, 0
+                for ox, ok in st.lane_objs[st.agent_lane]:
+                    if abs(ox - st.agent_x) <= 13.0:
+                        near_rgb = (
+                            shifted_spec.hazard_rgbs[st.agent_lane % len(shifted_spec.hazard_rgbs)]
+                            if ok < 0
+                            else shifted_spec.collectible_rgbs[0]
+                        )
+                        # What did perceived_spec predict for this RGB?
+                        near_pred = 0
+                        for h_rgb in perceived_spec.hazard_rgbs:
+                            if np.abs(np.array(near_rgb) - np.array(h_rgb)).mean() < 36.0:
+                                near_pred = -1
+                        for c_rgb in perceived_spec.collectible_rgbs:
+                            if np.abs(np.array(near_rgb) - np.array(c_rgb)).mean() < 36.0:
+                                near_pred = 1
+                        break
+                died, gained = real_eng.step(st, act)
+                if mon is not None and near_rgb is not None and (died or gained > 0.0):
+                    mon.observe_contact(near_rgb, near_pred, reward=gained, died=died)
+                if died:
+                    break
+            scores.append(float(st.score))
+            lens.append(int(st.step_count))
+        return {
+            "mean_score": round(float(np.mean(scores)), 1),
+            "mean_frames": round(float(np.mean(lens)), 1),
+        }
+
+    mon = VisualSurpriseMonitor(min_contradictions=3)
+    before = rollout_on_shifted(base_spec, mon, n_eps=10)
+    refined_spec, rstats = refine_interaction_world(base_spec, list(mon.events))
+    after = rollout_on_shifted(refined_spec, None, n_eps=10)
+    return {
+        "triggered": mon.triggered_contact is not None,
+        "triggered_contact": mon.triggered_contact,
+        "contradictions": mon.contradictions,
+        "before_metrics": before,
+        "refine_metrics": rstats,
+        "after_metrics": after,
+    }
+
+
 if __name__ == "__main__":
     p_res = bench_pendulum_polarity_reversal()
     print("=== Lifelong Benchmark 1: Pendulum-v1 Actuator Reversal + 1.4x Gravity ===")
@@ -302,3 +422,6 @@ if __name__ == "__main__":
     hc_res = bench_half_cheetah_damage()
     print("=== Lifelong Benchmark 2: MuJoCo HalfCheetah-v5 Mechanical Damage ===")
     print(json.dumps(hc_res, indent=2))
+    vis_res = bench_visual_rule_flip()
+    print("=== Lifelong Benchmark 3: Raw-RGB Visual Rule Polarity Flip + Novel Hazard ===")
+    print(json.dumps(vis_res, indent=2))
