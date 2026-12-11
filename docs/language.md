@@ -54,8 +54,8 @@ so the 50–1000 Hz plain-arithmetic Layer 3 controller never blocks on an LLM.
 
 | Domain & test | Natural-language command / mission | Zero-PyTorch Edge Result |
 |---|---|---|
-| **`Franka Panda v3` (`PickPlace`, 10 eps)** | *"pick up the blue puck and lift it over the barrier onto the green pad"* | **`10/10` (`100%`)** · **`mean_peak_z = 19.0 cm`** *(clears `8.4 cm` red barrier)* · **`mean_min_d = 3.9 cm`** · `online_env_queries = 0` |
-| **`Franka Panda v3` (`MultiObject`, 5 eps)** | *"First pick up the blue puck and place it on the green pad, then pick up the amber block and place it on the purple pad"* | **`5/5` BOTH (`100%`)** · `puck 5/5`, `block 5/5` · `fin=True` (`156–186` steps) |
+| **`Franka Panda v3` (`PickPlace`, 10 eps, `--source memory` / `--source pixels`)** | *"pick up the blue puck and lift it over the barrier onto the green pad"* | **`10/10` (`100%`)** memory (`19.0 cm` / `3.9 cm`) · **`10/10` (`100%`) vision-only** (`18.9 cm` peak, `5.1 cm`, 0 GT obj/pad reads!) |
+| **`Franka Panda v3` (`MultiObject`, 5 eps, `--source memory` / `--source pixels`)** | *"First pick up the blue puck and place it on the green pad, then pick up the amber block and place it on the purple pad"* | **`5/5` BOTH (`100%`)** memory · **`5/5` BOTH (`100%`) vision-only** (`133–227` steps, visual grasp verification & auto re-grasp!) |
 | **Option 4 Motor Style (`Unitree Go2 HardwareReal`, 5 eps)** | *"trot forward fast"* vs *"trot gently and softly"* (`distilled` `fast_skill.json`) | **`5/5` vs `5/5` survived** · `mean_x = +0.27 m` vs `+0.10 m` · **`mean ||u|| = 1.057 → 0.650` (`-38.5%` torque)** |
 | **Option 4 Motor Style (`Franka HardwareReal`, 5 eps)** | *"push straight fast"* vs *"push gently and softly"* | `mean ||u_arm|| = 0.372 → 0.248` (`-33.3%` torque, `4/5` both `analytic`) · `0.226 → 0.149` (`-34.1%`, `distilled`) |
 | `Unitree Go2` (`HardwareReal`, 5 eps) | *"sidestep left to the left lane"* vs *"sidestep right to the right lane"* | **`5/5` survived** · **`mean_y = +0.33 m` vs `-0.38 m`** *(`0.71 m` split)* |
@@ -77,6 +77,9 @@ MUJOCO_GL=egl python scripts/dev/run_language_mission.py \
 
 # Regenerate annotated PNG + animated GIF visual showcase
 MUJOCO_GL=egl python scripts/dev/run_language_mission.py --record-showcase
+
+# Launch zero-dependency live operator web console (dual-cam / depth stream, risk oracle, fault injector, E-STOP)
+MUJOCO_GL=egl python scripts/dev/mission_console.py --port 8765
 
 # Live zero-PyTorch TCP robot bridge with natural-language instruction
 python scripts/dev/robot_bridge_ros2.py \

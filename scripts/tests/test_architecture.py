@@ -109,6 +109,8 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
         "retroagi/framework/fast_skill.py",
         "retroagi/framework/online_id.py",
         "retroagi/framework/robot_bridge.py",
+        "retroagi/framework/hardware_adapters.py",
+        "retroagi/framework/lifelong.py",
         "retroagi/framework/edge_runtime.py",
         "retroagi/framework/spec.py",
         "retroagi/framework/language.py",

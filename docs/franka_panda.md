@@ -82,7 +82,9 @@ condition with `SafetyShield` active (`0` E-stops across every run):
 | **`HeavyPayload`** (`+50%` puck / `+20%` arm mass, `+45%` damp, `40 ms` delay) | `9/10` · `-13.9` · `6.4 cm` | **`9/10` (`90%`)** · **`-14.5`** · **`6.7 cm`** | `4/10` · `-30.7` · `10.0 cm` |
 | **`ObstacleAvoid`** (`20 ms` delay + `9.6 cm` solid tabletop barrier wall) | **`1/10`** · `-97.3` · `15.9 cm` | **`4/10` (`4×` higher!)** · **`-96.9`** · **`14.2 cm`** | `0/10` · `-97.7` · `18.5 cm` |
 | **`PickPlace` v3** (`8.4 cm` solid red barrier, 2-finger 3D grasp-and-lift, `online_q=0`) | `1/10` (push) / `9/10` (standalone `pick_skill`) | **`10/10` (`100%`)** · **`19.0 cm` peak height** · **`3.9 cm`** | **`10/10` (`100%`)** · **`19.0 cm` peak** · **`3.9 cm`** *(0-PyTorch Edge Mission)* |
+| **`PickPlace` v3 — Vision-Only (`--source pixels`, dual RGB + FK)** | — | — | **`10/10` (`100%`)** · **`18.9 cm` peak** · **`5.1 cm`** *(0 ground-truth obj/pad/barrier reads, 0-PyTorch!)* |
 | **`MultiObject` v3** (2-step language mission: blue puck → green pad, amber block → purple pad, 5 eps) | — | **`5/5` BOTH (`100%`)** · `156–186` steps | **`5/5` BOTH (`100%`)** · `puck 5/5`, `block 5/5` *(0-PyTorch Edge Mission)* |
+| **`MultiObject` v3 — Vision-Only (`--source pixels`, dual RGB + FK)** | — | — | **`5/5` BOTH (`100%`)** · `puck 5/5`, `block 5/5`, `fin=True` (`133–227f`, automatic visual re-grasp!) |
 | **Live TCP `robot_bridge_ros2.py --edge` (`HardwareReal`, 50 Hz, 0-PyTorch)** | — | **`fin=True` (22f)** · **`+4.55`** · **`0.73 ms` mean / `1.62 ms` max** · **`0` deadline misses** | **`fin=True`** · `+2.47` · **`0.72 ms` mean / `1.61 ms` max** · **`0` misses** |
 
 ## Color-Free 3D Multi-View Keypoints vs Color Thresholds under `VisualShift`

@@ -348,7 +348,7 @@ retroagi/
     lifelong.py, pretrain.py     # surprise-triggered lifelong Stage 1 refinement & multi-world shared Transformer trunk pretraining
     skill_distill.py             # probabilistic Gaussian ensemble + SAC MBPO -> pure-NumPy CompiledSkillPolicy distiller
     offline_distill.py           # 100% offline return-weighted AWAC-MOPO distiller (online_env_queries = 0 from .npz logs)
-    robot_bridge.py              # pure-NumPy SafetyShield, LatencyActionBuffer, RealTimeWatchdog & TCP RobotBridgeServer/Client
+    robot_bridge.py, hardware_adapters.py  # pure-NumPy SafetyShield, Franka FCI / Unitree SDK2 adapters, HILFaultChannel & TCP bridge
     edge_runtime.py, export_edge.py  # zero-PyTorch pure-NumPy OutcomeNetwork edge inference & .npz exporter (<3e-5 parity)
     language.py, llm_adapter.py  # Options 1–4 zero-PyTorch language conditioning, motor style, mission oracle & Gemini/OpenAI/Ollama adapter
     onboard.py                   # zero-code Stage 1 (+ Stage 2 AutoContinuousDomain via --train) onboarding CLI
@@ -411,8 +411,10 @@ docs/
   ant.md                         # 3D MuJoCo Ant-v5 8-DOF 3D quadruped locomotion results
   humanoid.md                    # 3D MuJoCo Humanoid-v5 17-DOF 3D bipedal humanoid results
   pusher.md                      # 3D MuJoCo Pusher-v5 7-DOF 3D tabletop manipulation results
-  franka_panda.md                # 7-DOF Franka Emika Panda 100%-offline IQL-Chunk, SafetyShield & color-free 3D vision
-  unitree_go2.md                 # 12-DOF Unitree Go2 quadruped 100%-offline IQL-Chunk, 12-ch RLS & SlipperyPush recovery
+  franka_panda.md                # 8-DOF Franka Emika Panda 100%-offline IQL-Chunk, vision-only 3D PickPlace/MultiObject & SafetyShield
+  unitree_go2.md                 # 12-DOF Unitree Go2 quadruped 100%-offline IQL-Chunk, DepthCam, 12-ch RLS & SlipperyPush recovery
+  language.md                    # Options 1–4 zero-PyTorch language conditioning, motor style, LLM adapter & operator console
+  hardware_readiness.md          # Drop-in Franka FCI / Unitree SDK2 adapters, HIL stress suite & day-1 physical bring-up checklist
 ```
 
 ## Supported platforms
