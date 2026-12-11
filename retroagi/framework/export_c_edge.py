@@ -22,6 +22,7 @@ import numpy as np
 
 from .fast_skill import CompiledSkillPolicy
 from .robot_bridge import SafetyLimits
+from .vision_edge import NumPyVisionEdgeDetector
 
 HEADER_PATH = Path(__file__).resolve().parent / "c_edge" / "retroagi_edge.h"
 DEFAULT_LIB_PATH = Path(tempfile.gettempdir()) / "libretroagi_edge.so"
@@ -63,6 +64,42 @@ def pack_skill_binary(skill_or_path: Union[CompiledSkillPolicy, str, Path]) -> b
         parts.append(np.ascontiguousarray(sk.b2, dtype="<f4").tobytes())
     parts.append(np.ascontiguousarray(sk.w3, dtype="<f4").tobytes())
     parts.append(np.ascontiguousarray(sk.b3, dtype="<f4").tobytes())
+    return b"".join(parts)
+
+
+def pack_vision_binary(det_or_path: Union[NumPyVisionEdgeDetector, str, Path]) -> bytes:
+    """Pack a ``NumPyVisionEdgeDetector`` into the flat ``RAGIVIS1`` C99 binary format."""
+    det = (
+        det_or_path
+        if isinstance(det_or_path, NumPyVisionEdgeDetector)
+        else NumPyVisionEdgeDetector.load(det_or_path)
+    )
+    w = det.weights
+    c1_out, in_ch, _, _ = w["c1_w"].shape
+    c2_out = w["c2_w"].shape[0]
+    c3_out = w["c3_w"].shape[0]
+    parts = [
+        b"RAGIVIS1",
+        struct.pack(
+            "<iiiiii",
+            int(det.img_size),
+            int(in_ch),
+            int(det.n_targets),
+            int(c1_out),
+            int(c2_out),
+            int(c3_out),
+        ),
+        np.ascontiguousarray(w["c1_w"], dtype="<f4").tobytes(),
+        np.ascontiguousarray(w["c1_b"], dtype="<f4").tobytes(),
+        np.ascontiguousarray(w["c2_w"], dtype="<f4").tobytes(),
+        np.ascontiguousarray(w["c2_b"], dtype="<f4").tobytes(),
+        np.ascontiguousarray(w["c3_w"], dtype="<f4").tobytes(),
+        np.ascontiguousarray(w["c3_b"], dtype="<f4").tobytes(),
+        np.ascontiguousarray(w["hm_w"].reshape(det.n_targets, c3_out), dtype="<f4").tobytes(),
+        np.ascontiguousarray(w["hm_b"], dtype="<f4").tobytes(),
+        np.ascontiguousarray(w["pr_w"], dtype="<f4").tobytes(),
+        np.ascontiguousarray(w["pr_b"], dtype="<f4").tobytes(),
+    ]
     return b"".join(parts)
 
 
@@ -244,6 +281,39 @@ def _load_lib(lib_path: Optional[Union[str, Path]] = None) -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_double),
         ctypes.POINTER(ctypes.c_float),
     ]
+
+    lib.ragi_vision_create.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    lib.ragi_vision_create.restype = ctypes.c_void_p
+    lib.ragi_vision_destroy.argtypes = [ctypes.c_void_p]
+    lib.ragi_vision_eval.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint8),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_float),
+    ]
+    lib.ragi_vision_eval.restype = ctypes.c_int
+
+    lib.ragi_franka_fk.argtypes = [
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.ragi_triangulate_two_views.argtypes = [
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.ragi_triangulate_two_views.restype = ctypes.c_int
     return lib
 
 
@@ -424,10 +494,110 @@ class CSafetyShield:
         self.close()
 
 
+class CVisionRunner:
+    """Zero-PyTorch native C99 ``VisionEdge`` CNN runner (3-ch RGB or 4-ch RGB-D)."""
+
+    def __init__(self, det_or_path: Union[NumPyVisionEdgeDetector, str, Path], lib=None):
+        det = (
+            det_or_path
+            if isinstance(det_or_path, NumPyVisionEdgeDetector)
+            else NumPyVisionEdgeDetector.load(det_or_path)
+        )
+        self.img_size = int(det.img_size)
+        self.n_targets = int(det.n_targets)
+        self.in_channels = int(det.weights["c1_w"].shape[1])
+        self.target_names = tuple(det.target_names)
+        self._lib = lib or _load_lib()
+        blob = pack_vision_binary(det)
+        self._handle = self._lib.ragi_vision_create(blob, len(blob))
+        if not self._handle:
+            raise RuntimeError("Failed to initialize C99 ragi_vision_t")
+
+    def predict(
+        self, rgb: np.ndarray, depth: Optional[np.ndarray] = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        rgb_u8 = np.ascontiguousarray(rgb, dtype=np.uint8)
+        h, w = rgb_u8.shape[:2]
+        if depth is not None:
+            dep_f32 = np.ascontiguousarray(depth, dtype=np.float32)
+            dep_ptr = dep_f32.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+        else:
+            dep_ptr = None
+        uv = np.empty((self.n_targets, 2), dtype=np.float32)
+        pres = np.empty(self.n_targets, dtype=np.float32)
+        rc = self._lib.ragi_vision_eval(
+            self._handle,
+            rgb_u8.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)),
+            dep_ptr,
+            int(h),
+            int(w),
+            uv.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            pres.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        )
+        if rc != 0:
+            raise RuntimeError(f"ragi_vision_eval failed with rc={rc}")
+        return uv.astype(np.float64), pres.astype(np.float64)
+
+    def close(self) -> None:
+        if getattr(self, "_handle", None):
+            self._lib.ragi_vision_destroy(self._handle)
+            self._handle = None
+
+    def __del__(self) -> None:
+        self.close()
+
+
+def c_franka_fk(q: Sequence[float], lib=None) -> np.ndarray:
+    """Evaluate analytical 7-DOF Franka FK via compiled C99 ``ragi_franka_fk``."""
+    cl = lib or _load_lib()
+    qa = np.ascontiguousarray(q, dtype=np.float64).reshape(7)
+    out = np.empty(3, dtype=np.float64)
+    cl.ragi_franka_fk(
+        qa.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    return out
+
+
+def c_triangulate_two_views(
+    uv1: Sequence[float],
+    cam1: tuple[np.ndarray, np.ndarray, np.ndarray],
+    uv2: Sequence[float],
+    cam2: tuple[np.ndarray, np.ndarray, np.ndarray],
+    lib=None,
+) -> np.ndarray:
+    """Evaluate exact two-view 3D ray triangulation via compiled C99 ``ragi_triangulate_two_views``."""
+    cl = lib or _load_lib()
+    K1 = np.ascontiguousarray(cam1[0], dtype=np.float64).reshape(9)
+    p1 = np.ascontiguousarray(cam1[1], dtype=np.float64).reshape(3)
+    R1 = np.ascontiguousarray(cam1[2], dtype=np.float64).reshape(9)
+    K2 = np.ascontiguousarray(cam2[0], dtype=np.float64).reshape(9)
+    p2 = np.ascontiguousarray(cam2[1], dtype=np.float64).reshape(3)
+    R2 = np.ascontiguousarray(cam2[2], dtype=np.float64).reshape(9)
+    out = np.empty(3, dtype=np.float64)
+    rc = cl.ragi_triangulate_two_views(
+        float(uv1[0]),
+        float(uv1[1]),
+        K1.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        p1.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        R1.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        float(uv2[0]),
+        float(uv2[1]),
+        K2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        p2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        R2.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    if rc != 0:
+        raise RuntimeError(f"ragi_triangulate_two_views failed with rc={rc}")
+    return out
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Export RetroAGI models to C99 1 kHz binary blobs")
     parser.add_argument("--outcome-npz", type=Path, required=True)
     parser.add_argument("--skill-json", type=Path, required=True)
+    parser.add_argument("--vision-npz", type=Path, default=None)
     parser.add_argument("--out-dir", type=Path, required=True)
     args = parser.parse_args(argv)
 
@@ -436,11 +606,25 @@ def main(argv=None) -> int:
     sk_bin = args.out_dir / "skill_c99.bin"
     out_bin.write_bytes(pack_outcome_binary(args.outcome_npz))
     sk_bin.write_bytes(pack_skill_binary(args.skill_json))
+    vis_msg = ""
+    if args.vision_npz is not None:
+        from .vision_edge import DualViewVisionEdgeBundle
+
+        bundle = DualViewVisionEdgeBundle.load(args.vision_npz)
+        vf = args.out_dir / "vision_front_c99.bin"
+        vs = args.out_dir / "vision_side_c99.bin"
+        vf.write_bytes(pack_vision_binary(bundle.front))
+        vs.write_bytes(pack_vision_binary(bundle.side))
+        vis_msg = (
+            f" | vision_front={vf.stat().st_size/1024:.1f}KB"
+            f" | vision_side={vs.stat().st_size/1024:.1f}KB"
+        )
     t0 = time.perf_counter()
     so = compile_c_edge_library(args.out_dir / "libretroagi_edge.so", force=True)
     print(
         f"Exported C99 edge bundle -> {args.out_dir} ({time.perf_counter()-t0:.2f}s) | "
-        f"outcome={out_bin.stat().st_size/1024:.1f}KB | skill={sk_bin.stat().st_size/1024:.1f}KB | so={so.name}"
+        f"outcome={out_bin.stat().st_size/1024:.1f}KB | skill={sk_bin.stat().st_size/1024:.1f}KB"
+        f"{vis_msg} | so={so.name}"
     )
     return 0
 

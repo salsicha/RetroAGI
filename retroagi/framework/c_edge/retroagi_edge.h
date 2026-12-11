@@ -90,6 +90,43 @@ typedef struct {
     int32_t updates;
 } ragi_rls_t;
 
+/* ======================== Layer 1: Color-Free / RGB-D VisionEdge CNN ======================== */
+
+typedef struct {
+    int32_t img_size;
+    int32_t in_channels; /* 3 = [lum, gx, gy], 4 = [lum, gx, gy, depth] */
+    int32_t n_targets;
+    int32_t c1_out;
+    int32_t c2_out;
+    int32_t c3_out;
+    const float *c1_w; /* [c1_out, in_channels, 3, 3] */
+    const float *c1_b; /* [c1_out] */
+    const float *c2_w; /* [c2_out, c1_out, 3, 3] */
+    const float *c2_b; /* [c2_out] */
+    const float *c3_w; /* [c3_out, c2_out, 3, 3] */
+    const float *c3_b; /* [c3_out] */
+    const float *hm_w; /* [n_targets, c3_out] */
+    const float *hm_b; /* [n_targets] */
+    const float *pr_w; /* [n_targets, 2 * c3_out] */
+    const float *pr_b; /* [n_targets] */
+    uint8_t *owned_buf;
+    float *scratch; /* pre-allocated zero-malloc workspace */
+} ragi_vision_t;
+
+/* ======================== Layer 1: O(1) Surprise Monitor ======================== */
+
+#define RAGI_SURPRISE_MAX_WIN 64
+
+typedef struct {
+    int32_t window;
+    int32_t count;
+    int32_t head;
+    double threshold;
+    double sum;
+    double buf[RAGI_SURPRISE_MAX_WIN];
+    int32_t triggers;
+} ragi_surprise_t;
+
 /* ======================== Layer 2: OutcomeNetwork Transformer ======================== */
 
 typedef struct {
@@ -197,6 +234,39 @@ void ragi_rls_init(
     double min_excitation
 );
 void ragi_rls_update(ragi_rls_t *rls, const double *phi, const double *y);
+
+/* Layer 1: VisionEdge CNN, analytical Franka FK, two-view triangulation, surprise monitor */
+int ragi_vision_init_from_buf(ragi_vision_t *vis, const uint8_t *buf, size_t len);
+void ragi_vision_free(ragi_vision_t *vis);
+int ragi_vision_eval(
+    const ragi_vision_t *vis,
+    const uint8_t *rgb,
+    const float *depth_opt,
+    int32_t orig_h,
+    int32_t orig_w,
+    float *out_uv,   /* [n_targets * 2] in [0, orig_w) x [0, orig_h) */
+    float *out_pres  /* [n_targets] in [0, 1] */
+);
+void ragi_franka_fk(const double q[7], double ee_out[3]);
+int ragi_triangulate_two_views(
+    double u1,
+    double v1,
+    const double K1[9],
+    const double pos1[3],
+    const double R1[9],
+    double u2,
+    double v2,
+    const double K2[9],
+    const double pos2[3],
+    const double R2[9],
+    double out_xyz[3]
+);
+void ragi_surprise_init(ragi_surprise_t *sup, int32_t window, double threshold);
+void ragi_surprise_reset(ragi_surprise_t *sup);
+int32_t ragi_surprise_push(ragi_surprise_t *sup, double residual, double *mean_out);
+
+ragi_vision_t *ragi_vision_create(const uint8_t *buf, size_t len);
+void ragi_vision_destroy(ragi_vision_t *vis);
 
 int ragi_outcome_init_from_buf(ragi_outcome_t *net, const uint8_t *buf, size_t len);
 void ragi_outcome_free(ragi_outcome_t *net);
@@ -1038,6 +1108,517 @@ void ragi_shield_destroy(ragi_shield_t *sh) {
 
 int32_t ragi_shield_estop_status(const ragi_shield_t *sh) {
     return sh ? sh->estop_latched : 1;
+}
+
+/* ======================== Analytical Franka FK (7-DOF) ======================== */
+
+static inline void _ragi_mat3_mul(const double A[9], const double B[9], double C[9]) {
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            C[i * 3 + j] =
+                A[i * 3 + 0] * B[0 * 3 + j] +
+                A[i * 3 + 1] * B[1 * 3 + j] +
+                A[i * 3 + 2] * B[2 * 3 + j];
+        }
+    }
+}
+
+static inline void _ragi_mat3_vec(const double R[9], const double v[3], double out[3]) {
+    out[0] = R[0] * v[0] + R[1] * v[1] + R[2] * v[2];
+    out[1] = R[3] * v[0] + R[4] * v[1] + R[5] * v[2];
+    out[2] = R[6] * v[0] + R[7] * v[1] + R[8] * v[2];
+}
+
+static inline void _ragi_rz(double a, double R[9]) {
+    double c = cos(a), s = sin(a);
+    R[0] = c;  R[1] = -s; R[2] = 0.0;
+    R[3] = s;  R[4] = c;  R[5] = 0.0;
+    R[6] = 0.0; R[7] = 0.0; R[8] = 1.0;
+}
+
+static inline void _ragi_ry(double a, double R[9]) {
+    double c = cos(a), s = sin(a);
+    R[0] = c;  R[1] = 0.0; R[2] = s;
+    R[3] = 0.0; R[4] = 1.0; R[5] = 0.0;
+    R[6] = -s; R[7] = 0.0; R[8] = c;
+}
+
+void ragi_franka_fk(const double q[7], double ee_out[3]) {
+    double p[3] = {0.0, 0.0, 0.333};
+    double R[9], T1[9], T2[9], d[3];
+
+    _ragi_rz(q[0], T1);
+    _ragi_ry(q[1], T2);
+    _ragi_mat3_mul(T1, T2, R);
+    {
+        const double v[3] = {0.0, 0.0, 0.316};
+        _ragi_mat3_vec(R, v, d);
+        p[0] += d[0]; p[1] += d[1]; p[2] += d[2];
+    }
+
+    _ragi_rz(q[2], T1);
+    _ragi_mat3_mul(R, T1, T2);
+    memcpy(R, T2, sizeof(R));
+    {
+        const double v[3] = {0.0825, 0.0, 0.0};
+        _ragi_mat3_vec(R, v, d);
+        p[0] += d[0]; p[1] += d[1]; p[2] += d[2];
+    }
+
+    _ragi_ry(-q[3], T1);
+    _ragi_mat3_mul(R, T1, T2);
+    memcpy(R, T2, sizeof(R));
+    {
+        const double v[3] = {-0.0825, 0.0, 0.384};
+        _ragi_mat3_vec(R, v, d);
+        p[0] += d[0]; p[1] += d[1]; p[2] += d[2];
+    }
+
+    _ragi_rz(q[4], T1);
+    _ragi_mat3_mul(R, T1, T2);
+    _ragi_ry(q[5], T1);
+    _ragi_mat3_mul(T2, T1, R);
+    {
+        const double v[3] = {0.088, 0.0, 0.0};
+        _ragi_mat3_vec(R, v, d);
+        p[0] += d[0]; p[1] += d[1]; p[2] += d[2];
+    }
+
+    _ragi_rz(q[6], T1);
+    _ragi_mat3_mul(R, T1, T2);
+    {
+        const double v[3] = {0.0, 0.0, 0.107};
+        _ragi_mat3_vec(T2, v, d);
+        ee_out[0] = p[0] + d[0];
+        ee_out[1] = p[1] + d[1];
+        ee_out[2] = p[2] + d[2];
+    }
+}
+
+/* ======================== Two-View Linear Ray Triangulation ======================== */
+
+static inline void _ragi_cam_ray(
+    double u,
+    double v,
+    const double K[9],
+    const double R[9],
+    double d_w[3]
+) {
+    double d_c[3];
+    d_c[0] = (u - K[2]) / K[0];
+    d_c[1] = -(v - K[5]) / K[4];
+    d_c[2] = -1.0;
+    _ragi_mat3_vec(R, d_c, d_w);
+    double n = sqrt(d_w[0] * d_w[0] + d_w[1] * d_w[1] + d_w[2] * d_w[2]);
+    if (n < 1e-9) n = 1e-9;
+    d_w[0] /= n; d_w[1] /= n; d_w[2] /= n;
+}
+
+int ragi_triangulate_two_views(
+    double u1,
+    double v1,
+    const double K1[9],
+    const double pos1[3],
+    const double R1[9],
+    double u2,
+    double v2,
+    const double K2[9],
+    const double pos2[3],
+    const double R2[9],
+    double out_xyz[3]
+) {
+    double d1[3], d2[3];
+    _ragi_cam_ray(u1, v1, K1, R1, d1);
+    _ragi_cam_ray(u2, v2, K2, R2, d2);
+
+    double A[3][3];
+    double b[3] = {0.0, 0.0, 0.0};
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            double eye = (i == j) ? 1.0 : 0.0;
+            double m1 = eye - d1[i] * d1[j];
+            double m2 = eye - d2[i] * d2[j];
+            A[i][j] = m1 + m2 + (i == j ? 1e-6 : 0.0);
+            b[i] += m1 * pos1[j] + m2 * pos2[j];
+        }
+    }
+
+    /* 3x3 Cramer's rule (exact, zero heap allocation) */
+    double det =
+        A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) -
+        A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+        A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+    if (fabs(det) < 1e-12) return -1;
+    double inv_det = 1.0 / det;
+    double dx =
+        b[0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) -
+        A[0][1] * (b[1] * A[2][2] - A[1][2] * b[2]) +
+        A[0][2] * (b[1] * A[2][1] - A[1][1] * b[2]);
+    double dy =
+        A[0][0] * (b[1] * A[2][2] - A[1][2] * b[2]) -
+        b[0] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+        A[0][2] * (A[1][0] * b[2] - b[1] * A[2][0]);
+    double dz =
+        A[0][0] * (A[1][1] * b[2] - b[1] * A[2][1]) -
+        A[0][1] * (A[1][0] * b[2] - b[1] * A[2][0]) +
+        b[0] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+    out_xyz[0] = dx * inv_det;
+    out_xyz[1] = dy * inv_det;
+    out_xyz[2] = dz * inv_det;
+    return 0;
+}
+
+/* ======================== O(1) Surprise Monitor Impl ======================== */
+
+void ragi_surprise_init(ragi_surprise_t *sup, int32_t window, double threshold) {
+    memset(sup, 0, sizeof(*sup));
+    if (window < 1) window = 1;
+    if (window > RAGI_SURPRISE_MAX_WIN) window = RAGI_SURPRISE_MAX_WIN;
+    sup->window = window;
+    sup->threshold = threshold;
+}
+
+void ragi_surprise_reset(ragi_surprise_t *sup) {
+    sup->count = 0;
+    sup->head = 0;
+    sup->sum = 0.0;
+    sup->triggers = 0;
+    memset(sup->buf, 0, sizeof(sup->buf));
+}
+
+int32_t ragi_surprise_push(ragi_surprise_t *sup, double residual, double *mean_out) {
+    if (sup->count == sup->window) {
+        sup->sum -= sup->buf[sup->head];
+    } else {
+        sup->count += 1;
+    }
+    sup->buf[sup->head] = residual;
+    sup->sum += residual;
+    sup->head = (sup->head + 1) % sup->window;
+    double m = sup->sum / (double)(sup->count > 0 ? sup->count : 1);
+    if (mean_out) *mean_out = m;
+    if (sup->count >= sup->window && m > sup->threshold) {
+        sup->triggers += 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* ======================== Color-Free / RGB-D VisionEdge CNN Impl ======================== */
+
+static void _ragi_conv2d_3x3_relu(
+    const float *x,
+    int32_t c_in,
+    int32_t h_in,
+    int32_t w_in,
+    const float *w,
+    const float *b,
+    int32_t c_out,
+    int32_t stride,
+    float *col_buf,
+    float *y
+) {
+    const int32_t h_out = (h_in + 2 - 3) / stride + 1;
+    const int32_t w_out = (w_in + 2 - 3) / stride + 1;
+    const int32_t K = c_in * 9;
+    const size_t hw_in = (size_t)h_in * (size_t)w_in;
+    const size_t hw_out = (size_t)h_out * (size_t)w_out;
+
+    /* 1. Pack im2col [K, hw_out] so every GEMM inner loop is unit-stride AVX2/FMA */
+    for (int32_t ci = 0; ci < c_in; ++ci) {
+        const float *x_ci = x + (size_t)ci * hw_in;
+        for (int32_t kh = 0; kh < 3; ++kh) {
+            for (int32_t kw = 0; kw < 3; ++kw) {
+                float *dst = col_buf + (size_t)(ci * 9 + kh * 3 + kw) * hw_out;
+                for (int32_t oh = 0; oh < h_out; ++oh) {
+                    const int32_t ih = oh * stride - 1 + kh;
+                    float *drow = dst + (size_t)oh * (size_t)w_out;
+                    if (ih < 0 || ih >= h_in) {
+                        memset(drow, 0, (size_t)w_out * sizeof(float));
+                    } else {
+                        const float *xrow = x_ci + (size_t)ih * (size_t)w_in;
+                        for (int32_t ow = 0; ow < w_out; ++ow) {
+                            const int32_t iw = ow * stride - 1 + kw;
+                            drow[ow] = (iw >= 0 && iw < w_in) ? xrow[iw] : 0.0f;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* 2. Unit-stride GEMM: y[co, p] = b[co] + sum_k w[co, k] * col[k, p], then ReLU */
+    for (int32_t co = 0; co < c_out; ++co) {
+        float *y_co = y + (size_t)co * hw_out;
+        const float bias = b[co];
+        for (size_t p = 0; p < hw_out; ++p) y_co[p] = bias;
+        const float *w_co = w + (size_t)co * (size_t)K;
+        for (int32_t k = 0; k < K; ++k) {
+            const float wv = w_co[k];
+            const float *ck = col_buf + (size_t)k * hw_out;
+            for (size_t p = 0; p < hw_out; ++p) {
+                y_co[p] += wv * ck[p];
+            }
+        }
+        for (size_t p = 0; p < hw_out; ++p) {
+            if (y_co[p] < 0.0f) y_co[p] = 0.0f;
+        }
+    }
+}
+
+int ragi_vision_init_from_buf(ragi_vision_t *vis, const uint8_t *buf, size_t len) {
+    if (!vis || !buf || len < 32) return -1;
+    if (memcmp(buf, "RAGIVIS1", 8) != 0) return -2;
+    memset(vis, 0, sizeof(*vis));
+    vis->owned_buf = (uint8_t *)malloc(len);
+    if (!vis->owned_buf) return -3;
+    memcpy(vis->owned_buf, buf, len);
+
+    const uint8_t *p = vis->owned_buf + 8;
+    vis->img_size = _ragi_read_i32(&p);
+    vis->in_channels = _ragi_read_i32(&p);
+    vis->n_targets = _ragi_read_i32(&p);
+    vis->c1_out = _ragi_read_i32(&p);
+    vis->c2_out = _ragi_read_i32(&p);
+    vis->c3_out = _ragi_read_i32(&p);
+
+    if (vis->img_size <= 0 || vis->img_size > 256 || (vis->in_channels != 3 && vis->in_channels != 4)) {
+        free(vis->owned_buf);
+        vis->owned_buf = NULL;
+        return -4;
+    }
+
+    vis->c1_w = _ragi_read_f32_arr(&p, (size_t)vis->c1_out * (size_t)vis->in_channels * 9);
+    vis->c1_b = _ragi_read_f32_arr(&p, (size_t)vis->c1_out);
+    vis->c2_w = _ragi_read_f32_arr(&p, (size_t)vis->c2_out * (size_t)vis->c1_out * 9);
+    vis->c2_b = _ragi_read_f32_arr(&p, (size_t)vis->c2_out);
+    vis->c3_w = _ragi_read_f32_arr(&p, (size_t)vis->c3_out * (size_t)vis->c2_out * 9);
+    vis->c3_b = _ragi_read_f32_arr(&p, (size_t)vis->c3_out);
+    vis->hm_w = _ragi_read_f32_arr(&p, (size_t)vis->n_targets * (size_t)vis->c3_out);
+    vis->hm_b = _ragi_read_f32_arr(&p, (size_t)vis->n_targets);
+    vis->pr_w = _ragi_read_f32_arr(&p, (size_t)vis->n_targets * (size_t)(2 * vis->c3_out));
+    vis->pr_b = _ragi_read_f32_arr(&p, (size_t)vis->n_targets);
+
+    size_t s0 = (size_t)vis->img_size;
+    size_t s1 = s0 / 2;
+    size_t s2 = s0 / 4;
+    size_t col1 = (size_t)vis->in_channels * 9 * s1 * s1;
+    size_t col2 = (size_t)vis->c1_out * 9 * s2 * s2;
+    size_t col3 = (size_t)vis->c2_out * 9 * s2 * s2;
+    size_t max_col = col1 > col2 ? col1 : col2;
+    if (col3 > max_col) max_col = col3;
+    size_t total_f =
+        (size_t)vis->in_channels * s0 * s0 +
+        (size_t)vis->c1_out * s1 * s1 +
+        (size_t)vis->c2_out * s2 * s2 +
+        (size_t)vis->c3_out * s2 * s2 +
+        (size_t)vis->n_targets * s2 * s2 +
+        (size_t)(2 * vis->c3_out) + max_col + 64;
+    vis->scratch = (float *)malloc(total_f * sizeof(float));
+    if (!vis->scratch) {
+        free(vis->owned_buf);
+        vis->owned_buf = NULL;
+        return -5;
+    }
+    return 0;
+}
+
+void ragi_vision_free(ragi_vision_t *vis) {
+    if (!vis) return;
+    free(vis->owned_buf);
+    free(vis->scratch);
+    memset(vis, 0, sizeof(*vis));
+}
+
+int ragi_vision_eval(
+    const ragi_vision_t *vis,
+    const uint8_t *rgb,
+    const float *depth_opt,
+    int32_t orig_h,
+    int32_t orig_w,
+    float *out_uv,
+    float *out_pres
+) {
+    if (!vis || !rgb || !out_uv || !out_pres || orig_h <= 0 || orig_w <= 0) return -1;
+    const int32_t S = vis->img_size;
+    const int32_t S1 = S / 2;
+    const int32_t S2 = S / 4;
+    const size_t plane = (size_t)S * (size_t)S;
+
+    float *ptr = vis->scratch;
+    float *feat = ptr; ptr += (size_t)vis->in_channels * plane;
+    float *h1 = ptr;   ptr += (size_t)vis->c1_out * (size_t)S1 * (size_t)S1;
+    float *h2 = ptr;   ptr += (size_t)vis->c2_out * (size_t)S2 * (size_t)S2;
+    float *h3 = ptr;   ptr += (size_t)vis->c3_out * (size_t)S2 * (size_t)S2;
+    float *hm = ptr;   ptr += (size_t)vis->n_targets * (size_t)S2 * (size_t)S2;
+    float *gap_gmp = ptr; ptr += (size_t)(2 * vis->c3_out);
+    float *col_buf = ptr;
+
+    float *ch_lum = feat;
+    float *ch_gx = feat + plane;
+    float *ch_gy = feat + 2 * plane;
+
+    /* 1. Resample + Rec.601 luminance (matches np.linspace(0, h-1, S).astype(int64)) */
+    double lum_sum = 0.0;
+    for (int32_t y = 0; y < S; ++y) {
+        int32_t sy = (orig_h == S) ? y : (int32_t)(((double)y * (double)(orig_h - 1)) / (double)(S - 1));
+        for (int32_t x = 0; x < S; ++x) {
+            int32_t sx = (orig_w == S) ? x : (int32_t)(((double)x * (double)(orig_w - 1)) / (double)(S - 1));
+            const uint8_t *px = rgb + ((size_t)sy * (size_t)orig_w + (size_t)sx) * 3;
+            float l = (0.299f * (float)px[0] + 0.587f * (float)px[1] + 0.114f * (float)px[2]) * (1.0f / 255.0f);
+            ch_lum[(size_t)y * (size_t)S + (size_t)x] = l;
+            lum_sum += (double)l;
+        }
+    }
+    double lum_mean = lum_sum / (double)plane;
+    double lum_var = 0.0;
+    for (size_t i = 0; i < plane; ++i) {
+        double d = (double)ch_lum[i] - lum_mean;
+        lum_var += d * d;
+    }
+    float lum_std = sqrtf((float)(lum_var / (double)plane));
+    if (lum_std < 1e-4f) lum_std = 1e-4f;
+    float inv_lstd = 1.0f / lum_std;
+    float lm = (float)lum_mean;
+    for (size_t i = 0; i < plane; ++i) {
+        ch_lum[i] = (ch_lum[i] - lm) * inv_lstd;
+    }
+
+    /* 2. 3x3 Sobel gradients with edge-replicate padding */
+    for (int32_t y = 0; y < S; ++y) {
+        int32_t ym = y > 0 ? y - 1 : 0;
+        int32_t yp = y + 1 < S ? y + 1 : S - 1;
+        for (int32_t x = 0; x < S; ++x) {
+            int32_t xm = x > 0 ? x - 1 : 0;
+            int32_t xp = x + 1 < S ? x + 1 : S - 1;
+            float p00 = ch_lum[(size_t)ym * (size_t)S + (size_t)xm];
+            float p01 = ch_lum[(size_t)ym * (size_t)S + (size_t)x];
+            float p02 = ch_lum[(size_t)ym * (size_t)S + (size_t)xp];
+            float p10 = ch_lum[(size_t)y  * (size_t)S + (size_t)xm];
+            float p12 = ch_lum[(size_t)y  * (size_t)S + (size_t)xp];
+            float p20 = ch_lum[(size_t)yp * (size_t)S + (size_t)xm];
+            float p21 = ch_lum[(size_t)yp * (size_t)S + (size_t)x];
+            float p22 = ch_lum[(size_t)yp * (size_t)S + (size_t)xp];
+            ch_gx[(size_t)y * (size_t)S + (size_t)x] = ((p02 + 2.0f * p12 + p22) - (p00 + 2.0f * p10 + p20)) * 0.25f;
+            ch_gy[(size_t)y * (size_t)S + (size_t)x] = ((p20 + 2.0f * p21 + p22) - (p00 + 2.0f * p01 + p02)) * 0.25f;
+        }
+    }
+
+    /* 3. Optional 4th channel: clipped & z-normalized depth [0.20, 1.80] m */
+    if (vis->in_channels == 4) {
+        float *ch_d = feat + 3 * plane;
+        if (depth_opt != NULL) {
+            double d_sum = 0.0;
+            for (int32_t y = 0; y < S; ++y) {
+                int32_t sy = (orig_h == S) ? y : (int32_t)(((double)y * (double)(orig_h - 1)) / (double)(S - 1));
+                for (int32_t x = 0; x < S; ++x) {
+                    int32_t sx = (orig_w == S) ? x : (int32_t)(((double)x * (double)(orig_w - 1)) / (double)(S - 1));
+                    float dv = depth_opt[(size_t)sy * (size_t)orig_w + (size_t)sx];
+                    if (!isfinite(dv) || dv < 0.20f) dv = 0.20f;
+                    if (dv > 1.80f) dv = 1.80f;
+                    ch_d[(size_t)y * (size_t)S + (size_t)x] = dv;
+                    d_sum += (double)dv;
+                }
+            }
+            double d_mean = d_sum / (double)plane;
+            double d_var = 0.0;
+            for (size_t i = 0; i < plane; ++i) {
+                double diff = (double)ch_d[i] - d_mean;
+                d_var += diff * diff;
+            }
+            float d_std = sqrtf((float)(d_var / (double)plane));
+            if (d_std < 1e-4f) d_std = 1e-4f;
+            float inv_dstd = 1.0f / d_std;
+            float dm = (float)d_mean;
+            for (size_t i = 0; i < plane; ++i) {
+                ch_d[i] = (ch_d[i] - dm) * inv_dstd;
+            }
+        } else {
+            memset(ch_d, 0, plane * sizeof(float));
+        }
+    }
+
+    /* 4. 3-layer Conv2D backbone */
+    _ragi_conv2d_3x3_relu(feat, vis->in_channels, S, S, vis->c1_w, vis->c1_b, vis->c1_out, 2, col_buf, h1);
+    _ragi_conv2d_3x3_relu(h1, vis->c1_out, S1, S1, vis->c2_w, vis->c2_b, vis->c2_out, 2, col_buf, h2);
+    _ragi_conv2d_3x3_relu(h2, vis->c2_out, S2, S2, vis->c3_w, vis->c3_b, vis->c3_out, 1, col_buf, h3);
+
+    /* 5. 1x1 Heatmap Conv + 2D Spatial Softmax */
+    const int32_t hw = S2 * S2;
+    const float inv_s2 = 1.0f / (float)S2;
+    for (int32_t k = 0; k < vis->n_targets; ++k) {
+        const float *wk = vis->hm_w + (size_t)k * (size_t)vis->c3_out;
+        float bk = vis->hm_b[k];
+        float *hmk = hm + (size_t)k * (size_t)hw;
+        float hmax = -1e30f;
+        for (int32_t p = 0; p < hw; ++p) {
+            float acc = bk;
+            for (int32_t c = 0; c < vis->c3_out; ++c) {
+                acc += wk[c] * h3[(size_t)c * (size_t)hw + (size_t)p];
+            }
+            hmk[p] = acc;
+            if (acc > hmax) hmax = acc;
+        }
+        double esum = 0.0;
+        for (int32_t p = 0; p < hw; ++p) {
+            float e = expf(hmk[p] - hmax);
+            hmk[p] = e;
+            esum += (double)e;
+        }
+        double inv_e = 1.0 / (esum > 1e-12 ? esum : 1e-12);
+        double u_acc = 0.0, v_acc = 0.0;
+        for (int32_t gy = 0; gy < S2; ++gy) {
+            double cy = ((double)gy + 0.5) * (double)inv_s2;
+            for (int32_t gx = 0; gx < S2; ++gx) {
+                double cx = ((double)gx + 0.5) * (double)inv_s2;
+                double pr = (double)hmk[gy * S2 + gx] * inv_e;
+                u_acc += pr * cx;
+                v_acc += pr * cy;
+            }
+        }
+        out_uv[k * 2 + 0] = (float)(u_acc * (double)orig_w);
+        out_uv[k * 2 + 1] = (float)(v_acc * (double)orig_h);
+    }
+
+    /* 6. Global Average + Max Pooling -> Presence Sigmoid Head */
+    for (int32_t c = 0; c < vis->c3_out; ++c) {
+        const float *hc = h3 + (size_t)c * (size_t)hw;
+        double s = 0.0;
+        float mx = hc[0];
+        for (int32_t p = 0; p < hw; ++p) {
+            s += (double)hc[p];
+            if (hc[p] > mx) mx = hc[p];
+        }
+        gap_gmp[c] = (float)(s / (double)hw);
+        gap_gmp[vis->c3_out + c] = mx;
+    }
+    const int32_t feat_dim = 2 * vis->c3_out;
+    for (int32_t k = 0; k < vis->n_targets; ++k) {
+        const float *pw = vis->pr_w + (size_t)k * (size_t)feat_dim;
+        float acc = vis->pr_b[k];
+        for (int32_t i = 0; i < feat_dim; ++i) acc += pw[i] * gap_gmp[i];
+        if (acc < -30.0f) acc = -30.0f;
+        if (acc > 30.0f) acc = 30.0f;
+        out_pres[k] = 1.0f / (1.0f + expf(-acc));
+    }
+    return 0;
+}
+
+ragi_vision_t *ragi_vision_create(const uint8_t *buf, size_t len) {
+    ragi_vision_t *vis = (ragi_vision_t *)calloc(1, sizeof(ragi_vision_t));
+    if (!vis) return NULL;
+    if (ragi_vision_init_from_buf(vis, buf, len) != 0) {
+        ragi_vision_free(vis);
+        free(vis);
+        return NULL;
+    }
+    return vis;
+}
+
+void ragi_vision_destroy(ragi_vision_t *vis) {
+    if (!vis) return;
+    ragi_vision_free(vis);
+    free(vis);
 }
 
 #endif /* RETROAGI_EDGE_IMPLEMENTATION */
