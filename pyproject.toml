@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "retroagi"
-version = "1.0.0"
+version = "1.1.0"
 description = "Domain-agnostic two-stage distillation and three-layer error rejection funnel for zero-shot sim-to-real autonomy"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"

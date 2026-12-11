@@ -139,6 +139,8 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
         "retroagi/domains/pusher/controller.py",
         "retroagi/domains/franka_panda/distilled_world.py",
         "retroagi/domains/franka_panda/controller.py",
+        "retroagi/domains/unitree_go2/distilled_world.py",
+        "retroagi/domains/unitree_go2/controller.py",
     )
     assert not [
         m
@@ -167,6 +169,7 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
                 "retroagi.domains.humanoid.real",
                 "retroagi.domains.pusher.real",
                 "retroagi.domains.franka_panda.real",
+                "retroagi.domains.unitree_go2.real",
             )
         )
     ]

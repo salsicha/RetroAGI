@@ -102,6 +102,14 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "model": "artifacts/block_franka_panda/outcome_franka_1_1/outcome.pt",
         "fast_skill": "artifacts/franka_panda/fast_skill.json",
     },
+    "unitree_go2": {
+        "hz": 50.0,
+        "level": "Standard",
+        "source": "memory",
+        "frames": 250,
+        "model": "artifacts/block_unitree_go2/outcome_go2_1_1/outcome.pt",
+        "fast_skill": "artifacts/unitree_go2/fast_skill.json",
+    },
     "breakout": {
         "hz": 30.0,
         "level": "Start",

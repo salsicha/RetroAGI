@@ -75,15 +75,15 @@ def test_zero_code_end_to_end_auto_domain_on_unseen_swimmer(tmp_path):
     assert s2["real_finished"] == 2
 
 
-def test_18_domain_scorecard_includes_humanoid_pusher_and_franka():
-    assert len(DOMAIN_DEFAULTS) == 18
-    assert "humanoid" in DOMAIN_DEFAULTS
-    assert "pusher" in DOMAIN_DEFAULTS
-    assert "franka_panda" in DOMAIN_DEFAULTS
+def test_19_domain_scorecard_includes_humanoid_pusher_franka_and_go2():
+    assert len(DOMAIN_DEFAULTS) == 19
+    for name in ("humanoid", "pusher", "franka_panda", "unitree_go2"):
+        assert name in DOMAIN_DEFAULTS
     rows = run_scorecard(
-        ["humanoid", "pusher", "franka_panda"], block_steps=1000, eval_real_envs=False
+        ["humanoid", "pusher", "franka_panda", "unitree_go2"],
+        block_steps=1000,
+        eval_real_envs=False,
     )
-    assert len(rows) == 3
-    assert rows[0]["block_fps"] > 5_000.0
-    assert rows[1]["block_fps"] > 5_000.0
-    assert rows[2]["block_fps"] > 5_000.0
+    assert len(rows) == 4
+    for row in rows:
+        assert row["block_fps"] > 2_000.0

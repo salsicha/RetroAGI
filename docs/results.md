@@ -1,8 +1,8 @@
 # Cross-Domain Empirical Synthesis & Ablations
 
 RetroAGI validates a single **two-stage distillation and three-layer error
-rejection funnel** across **18 registered domains** plus **7 unseen zero-code
-auto-onboarded environments** (25 total — 2 continuous MuJoCo: `InvertedDoublePendulum-v5`,
+rejection funnel** across **19 registered domains** plus **7 unseen zero-code
+auto-onboarded environments** (26 total — 2 continuous MuJoCo: `InvertedDoublePendulum-v5`,
 `Swimmer-v5`; 3 raw-RGB Atari: `ALE/DemonAttack-v5`, `ALE/Phoenix-v5`,
 `ALE/Galaxian-v5`; 2 camera-only physics: `CartPole-v1 --camera`, `Pendulum-v1 --camera`
 — trained end-to-end with zero files under `retroagi/domains/`, see [paper.md](paper.md))
@@ -171,11 +171,12 @@ RGB frame transport (`5–9s` on GPU) and feeds directly into `distill_hybrid_od
 | `HalfCheetah-v5` (10 keypoints) | `6.5s` | `torso_z R² = 0.818` | **`412k–426k fps`** | — |
 | **Franka Emika Panda (2-view 3D, 10 kp/view)** | `14.1s` | **`mean R² = 0.8533`** (`ee_x=7.1 mm / R²=0.922`, **`ee_y=3.9 mm / R²=0.996`**, **`ee_z=4.1 mm / R²=0.936`**) | **`488,839 fps`** (`0.00118` MAE) | Dual-camera `--source pixels` zero-shot: `-36.2` (`12.3 cm`), `0` E-stops |
 
-### 10. 100% Offline Robotics Distillation & Hardware-Ready Deployment (`offline_distill.py`, `robot_bridge.py`, `franka_panda`)
+### 10. 100% Offline Robotics Distillation & Hardware-Ready Deployment (`offline_distill.py`, `robot_bridge.py`, `franka_panda`, `unitree_go2`)
 
-On the realistic 7-DOF **Franka Emika Panda** manipulator ([franka_panda.md](franka_panda.md)), Stage 1 distills both the pure-NumPy `24,550 fps` (`491×`) contact-switched `BlockFrankaWorld` and the conservative return-weighted AWAC-MOPO motor skill strictly from a fixed offline dataset (`26,357` logged transitions, **`online_env_queries = 0`**). Deployed zero-shot with `SafetyShield` (`0` E-stops across 80 runs), 7-ch RLS, `40 ms` actuator transport delay, and live TCP `RobotBridgeServer`:
-- **Unified pure-NumPy 7-DOF fast skill (`0.0145 ms/step`):** `Standard` **`-35.2 ± 15.3`** (`3/10` fin, `11.7 cm` vs `-62.0` random), `HardwareReal` (`40 ms` delay, `+50%` friction, `-10%` droop) **`-37.6`** (`-30.2` standalone), `HeavyPayload` (`+50%` mass, `+45%` damping, `40 ms` delay) **`-31.8 ± 11.5`** (**+30%** over standalone `-45.7`), and dual-camera **`--source pixels`** **`-36.2 ± 16.2`** (`12.3 cm`, zero ground-truth object/TCP reads).
-- **Live TCP `RobotBridge` (`HardwareReal` + `SafetyShield`, 50 Hz = 20 ms budget):** **`0.50 ms` mean**, **`2.01 ms` p99**, **`0` deadline misses**, `0` E-stops.
+![Hardware-grade 3-Layer Error Rejection Funnel: Franka Panda dual cameras + Unitree Go2 SlipperyPush + RLS & SafetyShield telemetry](assets/robotics_funnel_showcase.png)
 
-See [scorecard.md](scorecard.md) for the live 18-domain multi-seed (`mean ± std`)
+- **7-DOF Franka Emika Panda ([franka_panda.md](franka_panda.md)):** `online_env_queries = 0` from `64,862` offline transitions (`24,318 fps` Block Franka). Spawn-invariant `EpAdv` **IQL + Action Chunking (`K=4`)** lifts zero-shot manipulation to **`7/10`** (`-24.6`, `9.1 cm`) `Standard`, **`7/10`** (`-23.9`, `9.2 cm`) `HardwareReal` (`40 ms` delay), **`5/10`** (`-27.8`) `HeavyPayload`, Stage 2 funnel **`6/10`** (`-27.7`) Std/`HardwareReal`, live TCP/ROS 2 bridge **`fin=True` (`+5.0` / `-12.8`, `1.21 ms` mean, `0` E-stops)**, and closed-loop color-free 3D keypoints hold **`-36.5`** under `VisualShift` where color thresholds collapse to `0/10` (`-46.0`).
+- **12-DOF Unitree Go2 Quadruped ([unitree_go2.md](unitree_go2.md)):** `online_env_queries = 0` from `15,753` noisy offline transitions (`16.9%` log finish rate) → `33,496 fps` (`670×`) Block Go2 (`death_auc = 0.995`). Zero-shot real Go2 achieves **`10/10`** (`316.7`, `+1.32 m`) `Standard`, **`9/10`** (`234.8`) `HardwareReal` noisy IMU (`20 ms` delay), **`7/10` (`+162.0`)** under `SlipperyPush` (`0.45` friction + `+25%` payload + `22 N` lateral kicks — **lifting `0/10` standalone to `7/10`**!), and live TCP/ROS 2 bridge **`fin=True` (`250/250f`, `+225.7`–`+240.9`, `1.20 ms` mean, `0` E-stops)**.
+
+See [scorecard.md](scorecard.md) for the live 19-domain multi-seed (`mean ± std`)
 reproducible benchmark table and [paper.md](paper.md) for the full technical report.

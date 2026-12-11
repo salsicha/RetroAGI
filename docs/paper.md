@@ -1,6 +1,6 @@
 # RetroAGI: Two-Stage Distillation and a Three-Layer Error Rejection Funnel for Zero-Shot Sim-to-Real Autonomy
 
-**Status:** Technical Report (`v1.0`, 2026-12-10)
+**Status:** Technical Report (`v1.1`, 2026-12-10)
 **Repository:** `retroagi` ([README.md](../README.md), [requirements.md](requirements.md), [scorecard.md](scorecard.md), [results.md](results.md))
 
 ---
@@ -9,7 +9,7 @@
 
 Real-world autonomous agents face a structural dilemma: learning policies directly in the target environment is too slow, fragile, or unsafe, while training inside monolithic neural pixel world models remains computationally heavy and opaque to clean domain randomization. **RetroAGI** resolves this dilemma through a **two-stage distillation and three-layer error rejection funnel** that places AI inside the *distillation step itself*. In **Stage 1**, bounded exploratory interaction with a real environment is distilled into a low-resolution, plain-arithmetic **platonic block world** running **`320×` to `63,389×` faster than real time** (`38k–1.27M fps` on a single CPU core, zero simulator or deep-learning imports). In **Stage 2**, massive snapshot-and-branch experience collected inside randomized block worlds—wrapped with synthetic sensor and physics noise—is distilled into a two-rate deployed agent comprising (1) a visual/belief perception layer, (2) a `~2–5 Hz` Transformer outcome predictor with a continuous risk-sensitive chooser (`mean + k * std` tail risk), and (3) a `60–1000 Hz` pure-NumPy low-level controller (`< 0.035 ms/step`, zero PyTorch at runtime) paired with passive recursive-least-squares (RLS) online identification and surprise-triggered lifelong Stage 1 refinement.
 
-Implemented behind a single domain-agnostic core (`retroagi/framework/`, zero domain imports), RetroAGI is validated empirically across **25 distinct environments**: **18 registered domains** spanning a 2D scrolling platformer (`Super Mario Bros`), 7 raw-RGB Atari 2600 games (zero RAM, zero vision CNN), 2 nonlinear Gymnasium ODEs, and 8 MuJoCo continuous-torque robots up to 17-DOF 3D `Humanoid-v5`, 7-DOF 3D `Pusher-v5`, and a **hardware-grade 7-DOF Franka Emika Panda manipulator** (`franka_panda`, distilled **100% offline** with `online_env_queries = 0`, `SafetyShield`, `40 ms` latency, dual-camera 3D vision, and TCP `RobotBridge`), plus **7 completely unseen zero-code auto-onboarded environments** (`Swimmer-v5`, `InvertedDoublePendulum-v5`, `ALE/DemonAttack-v5`, `ALE/Phoenix-v5`, `ALE/Galaxian-v5`, camera-only `CartPole-v1`, and camera-only `Pendulum-v1`).
+Implemented behind a single domain-agnostic core (`retroagi/framework/`, zero domain imports), RetroAGI is validated empirically across **26 distinct environments**: **19 registered domains** spanning a 2D scrolling platformer (`Super Mario Bros`), 7 raw-RGB Atari 2600 games (zero RAM, zero vision CNN), 2 nonlinear Gymnasium ODEs, and 9 MuJoCo continuous-torque robots up to 17-DOF 3D `Humanoid-v5`, 7-DOF 3D `Pusher-v5`, **hardware-grade 7-DOF Franka Emika Panda** (`franka_panda`), and **hardware-grade 12-DOF Unitree Go2 quadruped** (`unitree_go2` — both distilled **100% offline** with `online_env_queries = 0` via IQL + Action Chunking, `SafetyShield`, `20–40 ms` latency, dual-camera color-free 3D keypoints, and live TCP / ROS 2 `RobotBridge`), plus **7 completely unseen zero-code auto-onboarded environments** (`Swimmer-v5`, `InvertedDoublePendulum-v5`, `ALE/DemonAttack-v5`, `ALE/Phoenix-v5`, `ALE/Galaxian-v5`, camera-only `CartPole-v1`, and camera-only `Pendulum-v1`).
 
 ---
 
@@ -77,7 +77,7 @@ RetroAGI's Stage 1 library spans six domain-agnostic distillers across symbolic,
 | `world_distill.discover_pixel_world()` | Static-camera raw-RGB arcade games | Unsupervised topology (`paddle_ball`, `brick_grid`, `traffic_lanes`, `combat_formation`, `maze_2d`) | `0.4–1.0s` |
 | `world_distill.discover_pixel_interactions()` & `discover_scrolling_world()` | Zero-code-physics raw-RGB hazard/collectible & scrolling games | Generic `CompiledInteractionWorld` / `CompiledScrollingWorld` | `1.4–5.9s` |
 | `world_distill.discover_visual_kinematics()` & `visual_keypoints.distill_keypoint_world()` | Camera-only continuous control (zero `obs`, zero state labels) | Geometric link trackers or Transporter-style self-supervised spatial-softmax keypoints + `HybridODEModel` | `0.5–9.3s` |
-| `skill_distill.distill_mbpo_skill()` & `offline_distill.distill_offline_mopo_skill()` | High-DOF unstable locomotion & manipulation (3–17 DOF; online MBPO or **100% offline AWAC-MOPO** with `online_env_queries=0`) | 7-model probabilistic Gaussian ensemble (top-5 elites) + SAC/AWAC-MOPO exported bit-for-bit to pure-NumPy `CompiledSkillPolicy` | `20–260s` |
+| `skill_distill.distill_mbpo_skill()` & `offline_distill.distill_offline_iql_chunked_skill()` / `distill_offline_mopo_skill()` | High-DOF unstable locomotion & manipulation (3–17 DOF; online MBPO or **100% offline IQL + Action Chunking / AWAC-MOPO** with `online_env_queries=0`) | 7-model probabilistic Gaussian ensemble or Twin-Q/Expectile IQL exported bit-for-bit to pure-NumPy `CompiledSkillPolicy` + `ActionChunkExecutor` | `10–260s` |
 
 Crucially, `skill_distill.py` trains inside a GPU/CPU PyTorch MBPO loop with alive-state rollout filtering (`s = ns[alive]`) and short model horizons ($H \le 3$ for 17-DOF dynamics), then exports only the deterministic mean actor weights to a plain JSON file executed in pure NumPy (`0.0056–0.0357 ms/step`).
 
@@ -100,11 +100,13 @@ During zero-shot deployment under unmodeled physical perturbations (mass, dampin
 
 ---
 
-## 3. Empirical Results Across 25 Environments
+## 3. Empirical Results Across 26 Environments
 
-All 18 registered domains share one reproducible multi-seed harness ([scorecard.py](../retroagi/framework/scorecard.py), snapshot in [scorecard.md](scorecard.md)). Seven additional environments were onboarded completely zero-code via `framework/onboard.py --train [--camera]`.
+All 19 registered domains share one reproducible multi-seed harness ([scorecard.py](../retroagi/framework/scorecard.py), snapshot in [scorecard.md](scorecard.md)). Seven additional environments were onboarded completely zero-code via `framework/onboard.py --train [--camera]`.
 
-### 3.1 Registered Domains (18 Environments)
+![Hardware-grade 3-Layer Error Rejection Funnel: Franka Panda dual cameras + Unitree Go2 SlipperyPush + RLS & SafetyShield telemetry](assets/robotics_funnel_showcase.png)
+
+### 3.1 Registered Domains (19 Environments)
 
 | # | Domain | Modality & DOF | Stage 1 speed | Real-time factor | Pure-NumPy fast skill latency | Headline zero-shot real-world result |
 |---|---|---|---:|---:|---:|---|
@@ -125,7 +127,8 @@ All 18 registered domains share one reproducible multi-seed harness ([scorecard.
 | 15 | **3D MuJoCo Ant-v5** ([ant.md](ant.md)) | 3D 8-DOF quadruped (27-D, 8-ch RLS) | `57,288 fps` | `2,864×` | `0.0224 ms` | SAC-MBPO `486.8`; unified 8-DOF fast skill finishes **`26/30` (`87%`)** full 500f runs (`+349.8` Std / `+377.1` Noisy / `+367.7` Pert) |
 | 16 | **3D MuJoCo Humanoid-v5** ([humanoid.md](humanoid.md)) | 3D 17-DOF biped (45-D, 17-ch RLS) | `53,358 fps` | `800×` | `0.0235 ms` | Short-horizon `H=3` SAC-MBPO **`503.1`** (`510.4` 10-ep); Stage 2 beats standalone: **`519.0 ± 51.3`** Std (`414.0`, max **`622.2`** dist), **`473.4`** Noisy, **`478.9`** Pert |
 | 17 | **3D MuJoCo Pusher-v5** ([pusher.md](pusher.md)) | 3D **7-DOF non-prehensile manipulation** (23-D, 7-ch RLS) | `64,618 fps` | `3,231×` | `0.0311 ms` | Contact-switched Block Pusher lifts **+17%** over standalone SAC-MBPO (`-40.5`): **`-33.8 ± 4.2`** Std (`-38.4` dist), **`-38.6`** Noisy (`-40.2` dist), **`-37.0`** Pert (`-40.9` dist) |
-| 18 | **Franka Emika Panda** ([franka_panda.md](franka_panda.md)) | **100% offline** 7-DOF industrial arm (`40 ms` delay, `SafetyShield`, **dual-camera 3D RGB**, TCP bridge) | `24,550 fps` | `491×` | `0.0145 ms` | **Zero online RL (`online_env_queries=0`)**: distilled **`-35.2`** (`3/10`, `11.7 cm`) Std, **`-37.6`** `HardwareReal`, **`-31.8`** `HeavyPayload` (+30% over standalone), **`-36.2`** (`12.3 cm`) dual-camera `--source pixels`, `0` E-stops, `0.50 ms` TCP bridge |
+| 18 | **Franka Emika Panda** ([franka_panda.md](franka_panda.md)) | **100% offline** 7-DOF industrial arm (`40 ms` delay, `SafetyShield`, **color-free 3D keypoints**, TCP/ROS 2 bridge) | `24,318 fps` | `486×` | `0.0232 ms` | **Zero online RL (`online_queries=0`)**: IQL-Chunk(`K=4`) **`7/10` (`-24.6`, `9.1 cm`)** Std & **`7/10` (`-23.9`, `9.2 cm`)** `HardwareReal`, **`5/10`** `HeavyPayload`; Stage 2 **`6/10`** Std/HardwareReal; `VisualShift` color-free keypoints **`-36.5`** vs `-46.0` (`0/10`) RGB thresholds; TCP bridge **`fin=True` (`+5.0` / `-12.8`)** |
+| 19 | **Unitree Go2** ([unitree_go2.md](unitree_go2.md)) | **100% offline** 12-DOF quadruped (`20 ms` delay, `SafetyShield`, **12-ch RLS**, `22 N` lateral pushes, TCP/ROS 2 bridge) | `33,496 fps` | `670×` | `0.0258 ms` | **Zero online RL (`online_queries=0`)** from `16.9%`-finishing logs: **`10/10`** (`316.7`, `+1.32 m`) Std, **`9/10`** (`234.8`) `HardwareReal` noisy IMU, **`7/10` (`+162.0`)** `SlipperyPush` (`0.45` friction + `+25%` payload + `22 N` kicks — vs `0/10` standalone!), TCP bridge **`fin=True` (`+240.9`, `1.20 ms`)** |
 
 ### 3.2 Zero-Code Auto-Onboarded Environments (7 Unseen Envs, Zero Domain Files)
 

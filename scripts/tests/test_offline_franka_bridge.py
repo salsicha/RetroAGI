@@ -9,8 +9,10 @@ from pathlib import Path
 import numpy as np
 
 from retroagi.framework import registry
+from retroagi.framework.fast_skill import ActionChunkExecutor
 from retroagi.framework.interfaces import Step
 from retroagi.framework.offline_distill import (
+    distill_offline_iql_chunked_skill,
     distill_offline_mopo_skill,
     load_offline_dataset,
     save_offline_dataset,
@@ -235,3 +237,60 @@ def test_multiview_3d_visual_keypoints_on_synthetic_dual_camera():
     assert (
         probe["mean_r2"] > 0.50
     ), f"Expected 2-view unsupervised keypoints to track 3D pose, got {probe}"
+
+
+def test_offline_iql_chunked_skill_and_action_chunk_executor():
+    rng = np.random.default_rng(11)
+    n = 360
+    S = rng.uniform(-1.0, 1.0, size=(n, 4)).astype(np.float32)
+    A = np.clip(-0.5 * S[:, :2], -1.0, 1.0).astype(np.float32)
+    NS = (S + 0.05 * np.hstack([A, np.zeros((n, 2), dtype=np.float32)])).astype(np.float32)
+    R = -np.linalg.norm(NS[:, :2], axis=1).astype(np.float32)
+    D = np.zeros(n, dtype=np.float32)
+
+    pol, st = distill_offline_iql_chunked_skill(
+        S,
+        A,
+        R,
+        NS,
+        D,
+        chunk_len=4,
+        actor_hidden=32,
+        critic_hidden=32,
+        iql_steps=60,
+        actor_steps=120,
+        seed=0,
+        verbose=False,
+    )
+    assert st["online_env_queries"] == 0
+    assert st["chunk_len"] == 4
+    assert pol.chunk_len == 4
+
+    exe = ActionChunkExecutor(pol, decay=0.5)
+    exe.reset()
+    for i in range(6):
+        u = exe.act(S[i])
+        assert u.shape == (2,)
+        assert np.all(np.abs(u) <= 1.0 + 1e-5)
+
+
+def test_unitree_go2_domain_pure_numpy_world_and_controllers():
+    dom = registry.load("unitree_go2")
+    assert dom.name == "unitree_go2"
+    assert dom.modes == ("trot",)
+    assert "distilled" in dom.parts["controller"]
+
+    w = dom.practice(0, "level")
+    w.reset()
+    src = dom.truth_source()
+    st = src.read(w)
+    assert st.obs.shape == (37,)
+
+    for ctrl_name in ("analytic", "distilled"):
+        d2 = dom.using(controller=ctrl_name)
+        ctrl = d2.controller()
+        cands = d2.space.candidates(st)
+        ctrl.start(cands[0].choice, st)
+        u = ctrl.press(st)
+        assert u.shape == (12,)
+        assert np.all(np.abs(u) <= 1.0 + 1e-5)

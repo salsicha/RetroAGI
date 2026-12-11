@@ -12,10 +12,10 @@ declared interfaces ([the framework](docs/framework.md)). Any environment plugs
 in as a domain module (`--domain NAME`, with swappable components via
 `--use PART=NAME`) or auto-onboarded with zero domain code via
 `framework/onboard.py --train [--camera]`. It is currently proven end-to-end across
-**eighteen registered domains** ([technical report](docs/paper.md),
+**nineteen registered domains** ([technical report](docs/paper.md),
 [unified scorecard](docs/scorecard.md),
 [empirical synthesis](docs/results.md)) plus **seven unseen zero-code
-auto-onboarded environments** (25 total — `Swimmer-v5`, `InvertedDoublePendulum-v5`,
+auto-onboarded environments** (26 total — `Swimmer-v5`, `InvertedDoublePendulum-v5`,
 `ALE/DemonAttack-v5`, `ALE/Phoenix-v5`, `ALE/Galaxian-v5`, camera-only
 `CartPole-v1`, camera-only `Pendulum-v1` — zero files under
 `retroagi/domains/`), **camera-only continuous control** (`--source pixels` on
@@ -42,9 +42,11 @@ quadruped (`half_cheetah`, [docs/half_cheetah.md](docs/half_cheetah.md)),
 quadruped (`ant`, [docs/ant.md](docs/ant.md)), **3D MuJoCo Humanoid-v5**
 17-DOF 3D biped (`humanoid`, [docs/humanoid.md](docs/humanoid.md)), and
 **3D MuJoCo Pusher-v5** 7-DOF 3D tabletop manipulation (`pusher`,
-[docs/pusher.md](docs/pusher.md)), and **7-DOF Franka Emika Panda** 100%-offline
-hardware-grade manipulator with `SafetyShield`, `40 ms` latency, dual-camera 3D
-vision & TCP `RobotBridge` (`franka_panda`, [docs/franka_panda.md](docs/franka_panda.md)).
+[docs/pusher.md](docs/pusher.md)), **7-DOF Franka Emika Panda** 100%-offline
+industrial arm with `SafetyShield`, `40 ms` latency, color-free 3D keypoints &
+TCP/ROS 2 bridge (`franka_panda`, [docs/franka_panda.md](docs/franka_panda.md)),
+and **12-DOF Unitree Go2** 100%-offline quadruped with 12-ch RLS, `20 ms`
+latency & `22 N` push recovery (`unitree_go2`, [docs/unitree_go2.md](docs/unitree_go2.md)).
 
 **What the project must be** is in
 [docs/requirements.md](docs/requirements.md), in the project owner's words.
@@ -212,9 +214,9 @@ flowchart TD
 ## Domains and results (2026-12-10)
 
 The exact same framework (`retroagi/framework/`, zero domain imports) is proven
-end-to-end across **eighteen registered domains** plus **seven unseen zero-code
-auto-onboarded environments** (25 total — see the technical whitepaper
-[docs/paper.md](docs/paper.md), reproducible 18-domain multi-seed
+end-to-end across **nineteen registered domains** plus **seven unseen zero-code
+auto-onboarded environments** (26 total — see the technical whitepaper
+[docs/paper.md](docs/paper.md), reproducible 19-domain multi-seed
 benchmark snapshot in [docs/scorecard.md](docs/scorecard.md), empirical
 synthesis in [docs/results.md](docs/results.md), and enforced architecture
 boundaries in [scripts/tests/test_architecture.py](scripts/tests/test_architecture.py)):
@@ -224,6 +226,9 @@ boundaries in [scripts/tests/test_architecture.py](scripts/tests/test_architectu
 
 ![Raw RGB camera frames vs discovered platonic continuous kinematics](docs/assets/camera_physics_showcase.png)
 *Camera-only pixel-to-platonic continuous control (`Pendulum-v1`, overhead MuJoCo `Reacher-v5`, `CartPole-v1`): zero CNNs, zero ground-truth `obs` vector reads.*
+
+![Hardware-grade 3-Layer Error Rejection Funnel: Franka Panda dual cameras + Unitree Go2 SlipperyPush + RLS & SafetyShield telemetry](docs/assets/robotics_funnel_showcase.png)
+*100%-offline hardware-grade robotics (`online_env_queries = 0`): 7-DOF Franka Panda (`HardwareReal`, dual RGB cameras) + 12-DOF Unitree Go2 (`SlipperyPush`, `22 N` kicks) + live `SafetyShield` & 7/12-ch RLS telemetry.*
 
 | Domain | Type | Stage 1: Distilled Block World | Compiled speed | Stage 2: Policy & zero-shot real transfer |
 |---|---|---|---|---|
@@ -244,7 +249,8 @@ boundaries in [scripts/tests/test_architecture.py](scripts/tests/test_architectu
 | **3D MuJoCo Ant-v5** ([docs/ant.md](docs/ant.md)) | **3D 8-DOF quadruped** (`u ∈ [-1, +1]^8`, 27-D 3D kinematics + quaternion) | Distilled via upgraded SAC-MBPO `framework/skill_distill.py` (`0.0158 ms/step` pure-NumPy `stride_skill`, **`best_eval=486.8`**, **+95%**) + 3D `distill_hybrid_ode` + 8-ch `MultiChannelRLS` | **46,846–57,288 fps** (`2,342×–2,864×`) | Unified `framework/pipeline.py` (`100/100` practice runs, `100/100` recovery scenes): unified pure-NumPy 8-DOF fast skill (`0.0224 ms/step`) finishes **`26/30` (`87%`)** full 500-step real runs — Standard (**`+349.8` / `8/10`**, analytic max `+563.8`), Noisy (**`+377.1` / `9/10`**), and Perturbed (**`+367.7` / `9/10`** distilled, **`10/10`** analytic). |
 | **3D MuJoCo Humanoid-v5** ([docs/humanoid.md](docs/humanoid.md)) | **3D 17-DOF biped** (`u ∈ [-0.4, +0.4]^17`, 45-D 3D kinematics + quaternion) | Distilled via short-horizon `H=3` SAC-MBPO `framework/skill_distill.py` (`0.0230 ms/step` pure-NumPy `stride_skill`, **`best_eval=503.1`**, **+68%**) + 3D `distill_hybrid_ode` + 17-ch `MultiChannelRLS` | **53,358 fps** (`800×`) | Unified `framework/pipeline.py` (`death_auc=0.947`, `61/100` recovery scenes): zero-shot real MuJoCo **beats standalone SAC-MBPO** (`510.4` → **`519.0 ± 51.3`**, max **`604.5`**) analytic and **`414.0`** (max **`622.2`**) distilled (`0.0235 ms/step`) Standard, **`473.4` / `391.3`** Noisy, and **`478.9` / `405.4`** under `+20%` mass / `+30%` damping + 17-ch RLS. |
 | **3D MuJoCo Pusher-v5** ([docs/pusher.md](docs/pusher.md)) | **3D 7-DOF tabletop manipulation** (`u ∈ [-2, +2]^7`, 23-D arm + puck + goal) | Distilled via SAC-MBPO (`push_skill`, `best_eval=-40.5`) + contact-switched `distill_hybrid_ode` (`1.09s`, `0.15 m` contact radius) + 7-ch `MultiChannelRLS` | **64,618 fps** (`3,231×`) | Unified `framework/pipeline.py` (`death_auc=1.000`, `infeasible_right=1.000`): lifts **+17% above standalone SAC-MBPO** — Standard **`-33.8 ± 4.2`** (`-38.4` dist), Noisy **`-38.6`** (`-40.2` dist), Perturbed `+35%` m / `+40%` damp **`-37.0`** (`-40.9` dist, `0.0311 ms/step`). |
-| **7-DOF Franka Emika Panda** ([docs/franka_panda.md](docs/franka_panda.md)) | **100%-offline hardware-grade 7-DOF arm** (`40 ms` delay, `SafetyShield`, **dual-camera 3D RGB**, TCP bridge) | Distilled **100% offline (`online_queries=0`)** from fixed `26k`-transition `.npz` via `offline_distill.py` (AWAC-MOPO) + 2-regime contact ODE + 7-ch `MultiChannelRLS` | **24,550 fps** (`491×`) | Zero-shot real Franka (`0` E-stops across 80 runs, `0.0145 ms/step`): Standard **`-35.2`** (`3/10`, `11.7 cm`), `HardwareReal` (`40 ms` delay + friction) **`-37.6`** (`-30.2` standalone), `HeavyPayload` (`+50%` mass, `+45%` damp) **`-31.8`** (**+30%**), dual-camera **`--source pixels`** **`-36.2`** (`12.3 cm`), 2-view label-free 3D keypoints **`R²=0.853 / 3.9–7.1 mm` TCP**, TCP bridge **`0.50 ms` mean / `0` deadline misses**. |
+| **7-DOF Franka Emika Panda** ([docs/franka_panda.md](docs/franka_panda.md)) | **100%-offline hardware-grade 7-DOF arm** (`40 ms` delay, `SafetyShield`, **color-free 3D keypoints**, TCP/ROS 2 bridge) | Distilled **100% offline (`online_queries=0`)** from `64.8k` `.npz` via `IQL-Chunk(K=4)` (`12.8s`) + 2-regime contact ODE + 7-ch `MultiChannelRLS` | **24,318 fps** (`486×`) | Zero-shot real Franka (`0` E-stops): IQL-Chunk **`7/10`** (`-24.6`, `9.1 cm`) Std & **`7/10`** (`-23.9`) `HardwareReal`, **`5/10`** `HeavyPayload`; Stage 2 **`6/10`** Std/`HardwareReal`; color-free 3D keypoints hold **`-36.5`** under `VisualShift` (vs `0/10` RGB thresholds); TCP/ROS 2 bridge **`fin=True` (`+5.0` / `-12.8`)**. |
+| **12-DOF Unitree Go2** ([docs/unitree_go2.md](docs/unitree_go2.md)) | **100%-offline hardware-grade 12-DOF quadruped** (`20 ms` delay, `SafetyShield`, **12-ch RLS**, `22 N` lateral kicks) | Distilled **100% offline (`online_queries=0`)** from `15.7k` noisy `.npz` (`16.9%` log finish) via `IQL-Chunk(K=4)` (`9.9s`) + 2-regime ODE + 12-ch RLS | **33,496 fps** (`670×`) | Unified `framework/pipeline.py` (`death_auc=0.995`): **`10/10`** (`316.7`, `+1.32 m`) Std, **`9/10`** (`234.8`) `HardwareReal` noisy IMU, **`7/10` (`+162.0`)** `SlipperyPush` (`0.45` friction + `+25%` payload + `22 N` kicks — **vs `0/10` standalone!**), TCP/ROS 2 bridge **`fin=True` (`+240.9`, `1.20 ms` mean)**. |
 | **Zero-Code Auto-Onboarded** ([docs/results.md](docs/results.md)) | 7 unseen/camera envs (**`Swimmer-v5`**, **`InvertedDoublePendulum-v5`**, **`ALE/DemonAttack-v5`**, **`ALE/Phoenix-v5`**, **`ALE/Galaxian-v5`**, **`CartPole-v1 --camera`**, **`Pendulum-v1 --camera`** — **zero files** in `domains/`) | Automated via `framework/onboard.py --train [--camera]`: `AutoContinuousDomain`, `AutoPixelDomain`, & `AutoCameraDomain` | **155k–1.18M fps** | Zero-code end-to-end real eval: **`Swimmer-v5` `5/5` (`29.4±1.3`)**, **`InvertedDoublePendulum-v5` `129.1±31.4`**, **`DemonAttack-v5` `5/5` (`102.0`)**, **`Phoenix-v5` `5/5` (`606.0`, max `1,270`)**, **`Galaxian-v5` `4/5` (`792.0`, max `1,080`)**, **`CartPole-v1 --camera` `5/5` (`500.0±0.0`)**, **`Pendulum-v1 --camera` `5/5` (`-215.0`)**. |
 
 ## Roadmap status
@@ -365,7 +371,8 @@ retroagi/
     ant/                         # 3D MuJoCo Ant-v5 (3D 8-DOF quadruped, quaternion hybrid ODE, SAC-MBPO stride skill, 8-ch RLS)
     humanoid/                    # 3D MuJoCo Humanoid-v5 (3D 17-DOF biped, 45-D hybrid ODE, SAC-MBPO skill, 17-ch RLS)
     pusher/                      # 3D MuJoCo Pusher-v5 (3D 7-DOF tabletop manipulation, contact-switched ODE, 7-ch RLS)
-    franka_panda/                # 7-DOF Franka Emika Panda (100% offline AWAC-MOPO, SafetyShield, 40ms latency, dual-cam 3D RGB)
+    franka_panda/                # 7-DOF Franka Emika Panda (100% offline IQL-Chunk, SafetyShield, 40ms latency, color-free 3D keypoints)
+    unitree_go2/                 # 12-DOF Unitree Go2 quadruped (100% offline IQL-Chunk, 12-ch RLS, 20ms latency, 22 N push recovery)
   legacy/                        # retired code, kept isolated; nothing above imports it
 scripts/
   tests/                         # unit tests, architecture boundary guards, and doc verification
@@ -395,7 +402,8 @@ docs/
   ant.md                         # 3D MuJoCo Ant-v5 8-DOF 3D quadruped locomotion results
   humanoid.md                    # 3D MuJoCo Humanoid-v5 17-DOF 3D bipedal humanoid results
   pusher.md                      # 3D MuJoCo Pusher-v5 7-DOF 3D tabletop manipulation results
-  franka_panda.md                # 7-DOF Franka Emika Panda 100%-offline distillation, SafetyShield & 3D multi-view vision
+  franka_panda.md                # 7-DOF Franka Emika Panda 100%-offline IQL-Chunk, SafetyShield & color-free 3D vision
+  unitree_go2.md                 # 12-DOF Unitree Go2 quadruped 100%-offline IQL-Chunk, 12-ch RLS & SlipperyPush recovery
 ```
 
 ## Supported platforms
@@ -406,6 +414,6 @@ Apple Metal when present (CPU-only execution is fully supported). See the
 NES/Pong emulator domains require ROMs imported into `stable-retro`
 ([docs/full-smb-content.md](docs/full-smb-content.md)); `mountain_car` and
 `pendulum` run out of the box with `gymnasium`, `reacher`, `hopper`, and
-`half_cheetah`, `walker2d`, `ant`, `humanoid`, `pusher`, and `franka_panda` use `mujoco`, and `breakout`,
+`half_cheetah`, `walker2d`, `ant`, `humanoid`, `pusher`, `franka_panda`, and `unitree_go2` use `mujoco`, and `breakout`,
 `freeway`, `space_invaders`, `ms_pacman`, `asterix`, and `riverraid` use
 `ale-py`.
