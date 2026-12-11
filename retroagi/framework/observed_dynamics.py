@@ -41,8 +41,8 @@ A track shorter than ``measured`` frames says nothing yet: the state
 source's own estimate of its speed stands.
 """
 
-from dataclasses import asdict, dataclass
 import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -126,7 +126,9 @@ class Seen:
     orbit_frames: int = 0  # frames observed matching a circular orbit
     err_rate: float = 0.0  # EMA of passive prediction error (pixels per frame)
     err_samples: int = 0  # number of passive error evaluations observed
-    pace: Optional[float] = None  # its steady speed up or down in and out of a solid (the most seen)
+    pace: Optional[float] = (
+        None  # its steady speed up or down in and out of a solid (the most seen)
+    )
 
     @property
     def through(self) -> bool:
@@ -161,7 +163,7 @@ def _fit_circle(track: np.ndarray) -> Optional[tuple]:
     n = len(track)
     if n < CIRCLE_MIN_FRAMES:
         return None
-    pts = track[-min(n, 24):]
+    pts = track[-min(n, 24) :]
     x, y = pts[:, 0], pts[:, 1]
     if np.ptp(x) < 2.0 or np.ptp(y) < 2.0:
         return None
@@ -200,8 +202,9 @@ def _fit_circle(track: np.ndarray) -> Optional[tuple]:
     return cx, cy, radius, float(angles[-1]), omega
 
 
-def _roll_circle(box: tuple, cx: float, cy: float, radius: float, theta0: float, omega: float,
-                 frames: int) -> np.ndarray:
+def _roll_circle(
+    box: tuple, cx: float, cy: float, radius: float, theta0: float, omega: float, frames: int
+) -> np.ndarray:
     """Roll ``box`` (whose top-left corner sits at ``theta0`` on the fitted
     circle) forward ``frames`` frames at angular speed ``omega``."""
     w, h = box[2] - box[0], box[3] - box[1]
@@ -225,7 +228,7 @@ def _stretch(series, degree, tolerance):
     frames, the speed now, the speeding up); 0 frames if none does."""
     n = series.shape[0]
     for w in range(n, degree + 1, -1):
-        s = series[n - w:]
+        s = series[n - w :]
         t = np.arange(-(w - 1), 1).astype(np.float64)
         if degree == 0:
             speed, more = 0.0, 0.0
@@ -287,7 +290,12 @@ def _roll(things, solids, frames, wall_depth, sunk):
     for e in range(things.shape[0]):
         x0, y0, x1, y1 = things[e, 0], things[e, 1], things[e, 2], things[e, 3]
         vx, vy, gravity, fastest = things[e, 4], things[e, 5], things[e, 6], things[e, 7]
-        through, resting, feet, bounce = things[e, 8] > 0, things[e, 9] > 0, things[e, 10], things[e, 11]
+        through, resting, feet, bounce = (
+            things[e, 8] > 0,
+            things[e, 9] > 0,
+            things[e, 10],
+            things[e, 11],
+        )
         highest, lowest = things[e, 12], things[e, 13]
         turns_at_edge = things[e, 14] > 0
         out[e, 0] = (x0, y0, x1, y1)
@@ -306,8 +314,13 @@ def _roll(things, solids, frames, wall_depth, sunk):
             nx0, nx1 = x0 + vx, x1 + vx
             if vx != 0.0:  # a wall (a solid beside it, rising above its feet) turns it back
                 for i in range(solids.shape[0]):
-                    if (nx0 < solids[i, 2] and solids[i, 0] < nx1 and solids[i, 1] < y1 - wall_depth
-                            and y0 < solids[i, 3] and not (x0 < solids[i, 2] and solids[i, 0] < x1)):
+                    if (
+                        nx0 < solids[i, 2]
+                        and solids[i, 0] < nx1
+                        and solids[i, 1] < y1 - wall_depth
+                        and y0 < solids[i, 3]
+                        and not (x0 < solids[i, 2] and solids[i, 0] < x1)
+                    ):
                         vx = -vx
                         nx0, nx1 = x0 + vx, x1 + vx
                         break
@@ -317,11 +330,18 @@ def _roll(things, solids, frames, wall_depth, sunk):
                 under = False
                 for i in range(solids.shape[0]):
                     if turns_at_edge:
-                        if solids[i, 0] <= mid <= solids[i, 2] and abs(solids[i, 1] - (y1 + feet)) <= 1.0:
+                        if (
+                            solids[i, 0] <= mid <= solids[i, 2]
+                            and abs(solids[i, 1] - (y1 + feet)) <= 1.0
+                        ):
                             under = True
                             break
                     else:
-                        if nx0 < solids[i, 2] and solids[i, 0] < nx1 and abs(solids[i, 1] - (y1 + feet)) <= 1.0:
+                        if (
+                            nx0 < solids[i, 2]
+                            and solids[i, 0] < nx1
+                            and abs(solids[i, 1] - (y1 + feet)) <= 1.0
+                        ):
                             under = True
                             break
                 if not under:
@@ -336,7 +356,11 @@ def _roll(things, solids, frames, wall_depth, sunk):
                 if vy > 0:
                     low = y1 + feet
                     for i in range(solids.shape[0]):
-                        if nx0 < solids[i, 2] and solids[i, 0] < nx1 and low - sunk <= solids[i, 1] <= low + vy:
+                        if (
+                            nx0 < solids[i, 2]
+                            and solids[i, 0] < nx1
+                            and low - sunk <= solids[i, 1] <= low + vy
+                        ):
                             dy = solids[i, 1] - low
                             if bounce > 0:
                                 vy = -bounce
@@ -357,17 +381,32 @@ class ObservedDynamics:
     the state source's estimate), ``ignored`` (kinds of solid that stop
     none of these things)."""
 
-    def __init__(self, gravity: float = 0.5, fastest: float = 4.5, reach: float = 6.0, wall_depth: float = 2.0,
-                 measured: int = 8, ignored: Sequence[str] = (), priors: Optional[dict] = None,
-                 uncertainty_pad: bool = False):
-        self.gravity, self.fastest, self.reach, self.wall_depth = gravity, fastest, reach, wall_depth
+    def __init__(
+        self,
+        gravity: float = 0.5,
+        fastest: float = 4.5,
+        reach: float = 6.0,
+        wall_depth: float = 2.0,
+        measured: int = 8,
+        ignored: Sequence[str] = (),
+        priors: Optional[dict] = None,
+        uncertainty_pad: bool = False,
+    ):
+        self.gravity, self.fastest, self.reach, self.wall_depth = (
+            gravity,
+            fastest,
+            reach,
+            wall_depth,
+        )
         self.measured, self.ignored = measured, tuple(ignored)
         self.uncertainty_pad = uncertainty_pad
         self.seen: dict = {
             k: (Seen.from_dict(v) if isinstance(v, dict) else Seen(**asdict(v)))
             for k, v in (priors or {}).items()
         }  # type -> Seen
-        self.came_out: dict = {}  # ref -> the top of the solid it was seen coming out of (it goes back in there)
+        self.came_out: dict = (
+            {}
+        )  # ref -> the top of the solid it was seen coming out of (it goes back in there)
         self.inside: dict = {}  # ref -> frames it has been inside a solid
         self.heading: dict = {}  # ref -> [the way it moves sideways (1, -1), frames it has]
         self.was_resting: dict = {}  # ref -> whether resting last frame (to count ledge falls)
@@ -427,13 +466,20 @@ class ObservedDynamics:
         inside, deepest = -1, 0.0
         for i, (sx0, top, sx1, bottom) in enumerate(solids):
             across, down = min(x1, sx1) - max(x0, sx0), min(y1, bottom) - max(y0, top)
-            if min(across, down) >= INSIDE and across * down >= INSIDE_SHARE * (x1 - x0) * (y1 - y0) and (
-                    across * down > deepest):
+            if (
+                min(across, down) >= INSIDE
+                and across * down >= INSIDE_SHARE * (x1 - x0) * (y1 - y0)
+                and (across * down > deepest)
+            ):
                 inside, deepest = i, across * down
         rests = None
         if inside < 0 and vy == 0.0:
             # (the top nearest its box's bottom: some boxes reach below their feet)
-            tops = [top for sx0, top, sx1, _ in solids if x0 < sx1 and sx0 < x1 and -self.reach <= top - y1 <= self.reach]
+            tops = [
+                top
+                for sx0, top, sx1, _ in solids
+                if x0 < sx1 and sx0 < x1 and -self.reach <= top - y1 <= self.reach
+            ]
             rests = min(tops, key=lambda top: abs(top - y1)) if tops else None
         return vx, vy, more, still, steady, inside, rests
 
@@ -454,7 +500,9 @@ class ObservedDynamics:
                 for tf, px, py in preds:
                     if tf == self.frame:
                         err = float(np.hypot(x0 - px, y0 - py))
-                        seen.err_rate = _ema(seen.err_rate if seen.err_samples else None, err / ERROR_HORIZON, 0.1)
+                        seen.err_rate = _ema(
+                            seen.err_rate if seen.err_samples else None, err / ERROR_HORIZON, 0.1
+                        )
                         seen.err_samples += 1
                     elif tf > self.frame:
                         kept_preds.append((tf, px, py))
@@ -474,13 +522,21 @@ class ObservedDynamics:
             if passing or falling_inside:
                 self.inside[thing.ref] = self.inside.get(thing.ref, 0) + 1
                 if (passing and self.inside[thing.ref] >= PACED and (vx != 0.0 or vy != 0.0)) or (
-                        falling_inside and self.inside[thing.ref] >= 2):
+                    falling_inside and self.inside[thing.ref] >= 2
+                ):
                     seen.through_frames += 1
-                if passing and (vy < 0 or self._track(thing) is None):  # (first seen in a solid: coming out of it)
+                if passing and (
+                    vy < 0 or self._track(thing) is None
+                ):  # (first seen in a solid: coming out of it)
                     self.came_out[thing.ref] = packed[inside, 1]
             else:
                 self.inside.pop(thing.ref, None)
-                if inside < 0 and thing.ref in self.came_out and still >= OUT_FRAMES and seen.pace is not None:
+                if (
+                    inside < 0
+                    and thing.ref in self.came_out
+                    and still >= OUT_FRAMES
+                    and seen.pace is not None
+                ):
                     emerged = self.came_out[thing.ref] - y1
                     if emerged > 0.0:
                         seen.out = _ema(seen.out, emerged, 0.35)
@@ -488,7 +544,14 @@ class ObservedDynamics:
             track = self._track(thing)
             emerging = thing.ref in self.came_out
             purely_vertical = track is not None and float(np.ptp(track[:, 0])) < 1.0
-            if (passing or emerging) and purely_vertical and seen.orbit_frames == 0 and vy != 0.0 and abs(vy) <= 1.5 and steady >= PACED:
+            if (
+                (passing or emerging)
+                and purely_vertical
+                and seen.orbit_frames == 0
+                and vy != 0.0
+                and abs(vy) <= 1.5
+                and steady >= PACED
+            ):
                 # (its full speed: slowing to a stop it shows less; pure vertical solid-emergers only)
                 seen.pace = max(seen.pace or 0.0, abs(vy))
                 seen.through_frames += PACED
@@ -530,15 +593,22 @@ class ObservedDynamics:
             # A bounce: down, then up off a supporting solid top.
             moves = np.diff(track[:, 1])
             for k in range(len(moves) - RISES, 0, -1):
-                if moves[k - 1] >= BOUNCED and (moves[k:k + RISES] <= -BOUNCED).all():
+                if moves[k - 1] >= BOUNCED and (moves[k : k + RISES] <= -BOUNCED).all():
                     low = track[k, 1] + (y1 - y0)  # its box's bottom where it turned
                     at = track[k, 0] - track[-1, 0]
-                    tops = [top for sx0, top, sx1, _ in packed
-                            if x0 + at < sx1 and sx0 < x1 + at and -self.reach <= top - low <= self.reach]
+                    tops = [
+                        top
+                        for sx0, top, sx1, _ in packed
+                        if x0 + at < sx1
+                        and sx0 < x1 + at
+                        and -self.reach <= top - low <= self.reach
+                    ]
                     if tops:
                         seen.solid_frames += PACED
-                        seen.feet = _ema(seen.feet, min(tops, key=lambda top: abs(top - low)) - low, 0.35)
-                        rise = track[k + 1:, 1].copy()
+                        seen.feet = _ema(
+                            seen.feet, min(tops, key=lambda top: abs(top - low)) - low, 0.35
+                        )
+                        rise = track[k + 1 :, 1].copy()
                         frames_fit, speed, gained = _stretch(rise, 2, FIT)
                         if frames_fit == len(rise) >= TOLD:
                             seen.bounce = _ema(seen.bounce, -(speed - gained * frames_fit), 0.35)
@@ -550,7 +620,9 @@ class ObservedDynamics:
             for thing in things:
                 if thing.path is not None and len(thing.path) > ERROR_HORIZON:
                     p = thing.path[ERROR_HORIZON]
-                    self._preds.setdefault(thing.ref, []).append((self.frame + ERROR_HORIZON, float(p[0]), float(p[1])))
+                    self._preds.setdefault(thing.ref, []).append(
+                        (self.frame + ERROR_HORIZON, float(p[0]), float(p[1]))
+                    )
         for kept in (self.came_out, self.inside, self.heading, self.was_resting, self._preds):
             for ref in [ref for ref in kept if ref not in present]:
                 del kept[ref]
@@ -571,7 +643,8 @@ class ObservedDynamics:
             return
         x0, y0, x1, y1 = thing.box
         walled = any(
-            top < y1 - self.wall_depth and y0 < bottom
+            top < y1 - self.wall_depth
+            and y0 < bottom
             and (0.0 <= sx0 - x1 <= WALL_NEAR if heading[0] > 0 else 0.0 <= x0 - sx1 <= WALL_NEAR)
             for sx0, top, sx1, bottom in solids
         )
@@ -581,8 +654,7 @@ class ObservedDynamics:
                 mid = 0.5 * (x0 + x1)
                 probe_x = mid + (WALL_NEAR if heading[0] > 0 else -WALL_NEAR)
                 continues = any(
-                    sx0 <= probe_x <= sx1 and abs(top - rests) <= 1.0
-                    for sx0, top, sx1, _ in solids
+                    sx0 <= probe_x <= sx1 and abs(top - rests) <= 1.0 for sx0, top, sx1, _ in solids
                 )
                 if not continues:
                     seen.edge_turns += 1
@@ -604,7 +676,7 @@ class ObservedDynamics:
         for idx, thing in enumerate(things):
             seen = self.seen.get(thing.type) or Seen()
             vx, vy, more, _, steady, inside, rests = self._read(thing, packed)
-    # Check for constant-speed circular orbit (e.g. rotating arms/firebars)
+            # Check for constant-speed circular orbit (e.g. rotating arms/firebars)
             # when horizontal motion is genuinely curved (not steady linear vx) and not resting.
             track = self._track(thing)
             if track is not None and rests is None and len(track) >= CIRCLE_MIN_FRAMES:
@@ -620,7 +692,9 @@ class ObservedDynamics:
             feet = seen.feet if seen.feet is not None else 0.0
             gravity, through, resting, highest = 0.0, True, False, np.nan
             falls = more >= FALLS or seen.gravity is not None
-            came_out = packed[inside, 1] if inside >= 0 and not falls else self.came_out.get(thing.ref)
+            came_out = (
+                packed[inside, 1] if inside >= 0 and not falls else self.came_out.get(thing.ref)
+            )
             passing = came_out is not None or (seen.through and rests is None)
             if passing and seen.pace is not None and (vy != 0.0 or (inside >= 0 and track is None)):
                 # just begun to move, or just seen: at its type's pace (out, if not seen to go in)
@@ -640,17 +714,37 @@ class ObservedDynamics:
                     vy += gravity * (steady - 1) / 2
             elif not seen.through and (vy != 0.0 or falls):
                 through = False
-                gravity = more if more >= FALLS else seen.gravity if seen.gravity is not None else self._prior_gravity()
-                if more < FALLS and steady:  # a steady speed read over frames it was gaining speed: their middle's
+                gravity = (
+                    more
+                    if more >= FALLS
+                    else seen.gravity if seen.gravity is not None else self._prior_gravity()
+                )
+                if (
+                    more < FALLS and steady
+                ):  # a steady speed read over frames it was gaining speed: their middle's
                     vy += gravity * (steady - 1) / 2
             fastest = max(seen.fastest if seen.fastest is not None else self.fastest, seen.fell)
             row = rows[len(roll_indices)]
-            row[:] = (x0, y0, x1, y1, vx, vy, gravity, fastest, through, resting, feet,
-                      (seen.bounce or 0.0) if not through else 0.0, highest, np.nan,
-                      1.0 if seen.turns_at_edge else 0.0)
+            row[:] = (
+                x0,
+                y0,
+                x1,
+                y1,
+                vx,
+                vy,
+                gravity,
+                fastest,
+                through,
+                resting,
+                feet,
+                (seen.bounce or 0.0) if not through else 0.0,
+                highest,
+                np.nan,
+                1.0 if seen.turns_at_edge else 0.0,
+            )
             roll_indices.append(idx)
         if roll_indices:
-            rolled = _roll(rows[:len(roll_indices)], packed, frames, self.wall_depth, SUNK)
+            rolled = _roll(rows[: len(roll_indices)], packed, frames, self.wall_depth, SUNK)
             for idx, path in zip(roll_indices, rolled):
                 thing = things[idx]
                 thing.path = path
@@ -658,8 +752,9 @@ class ObservedDynamics:
                     thing.pad = self.uncertainty(thing)
 
 
-def fit_priors(domain, levels: int = 80, scenes: int = 15, first_seed: int = 50000,
-               max_frames: int = 1200) -> ObservedDynamics:
+def fit_priors(
+    domain, levels: int = 80, scenes: int = 15, first_seed: int = 50000, max_frames: int = 1200
+) -> ObservedDynamics:
     """Identify per-type dynamics parameters purely from passive observation
     during random practice-world interaction (no real-game data, no hand-coded
     entity motion constants)."""
@@ -668,8 +763,12 @@ def fit_priors(domain, levels: int = 80, scenes: int = 15, first_seed: int = 500
     model = domain.using(dynamics="observed").controller().dynamics
     model.uncertainty_pad = True
     plays = [("level", s) for s in range(first_seed, first_seed + levels)]
-    plays += [(k, s) for s in range(first_seed, first_seed + scenes)
-              for k in domain.practices if k != "level"]
+    plays += [
+        (k, s)
+        for s in range(first_seed, first_seed + scenes)
+        for k in domain.practices
+        if k != "level"
+    ]
     for kind, seed in plays:
         world = domain.practice(seed, kind)
         world.reset()
@@ -694,9 +793,12 @@ def fit_priors(domain, levels: int = 80, scenes: int = 15, first_seed: int = 500
 
 def main(argv=None) -> int:
     import argparse
+
     from . import registry
 
-    parser = argparse.ArgumentParser(description="Identify entity dynamics priors from practice worlds")
+    parser = argparse.ArgumentParser(
+        description="Identify entity dynamics priors from practice worlds"
+    )
     registry.arguments(parser)
     parser.add_argument("--levels", type=int, default=80)
     parser.add_argument("--scenes", type=int, default=15)
@@ -708,8 +810,10 @@ def main(argv=None) -> int:
     model.save_priors(args.output)
     print(f"Identified {len(model.seen)} entity types -> {args.output}")
     for k, v in sorted(model.seen.items()):
-        print(f"  {k:12s}: g={v.gravity} max={v.fastest} bounce={v.bounce} feet={v.feet} "
-              f"through={v.through} edge={v.turns_at_edge} pace={v.pace} out={v.out} err={v.err_rate:.3f}")
+        print(
+            f"  {k:12s}: g={v.gravity} max={v.fastest} bounce={v.bounce} feet={v.feet} "
+            f"through={v.through} edge={v.turns_at_edge} pace={v.pace} out={v.out} err={v.err_rate:.3f}"
+        )
     return 0
 
 

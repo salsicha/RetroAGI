@@ -11,8 +11,8 @@ zero-shot evaluation on the real environment. Imports zero domain code.
 """
 
 import argparse
-from pathlib import Path
 import time
+from pathlib import Path
 
 from . import play as play_cli
 from . import practice as practice_cli
@@ -22,10 +22,16 @@ from . import training as training_cli
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Domain-agnostic RetroAGI Stage 1 + Stage 2 pipeline")
+    parser = argparse.ArgumentParser(
+        description="Domain-agnostic RetroAGI Stage 1 + Stage 2 pipeline"
+    )
     registry.arguments(parser)
-    parser.add_argument("--name", required=True, help="run name for dataset and artifact directories")
-    parser.add_argument("--distill", action="store_true", help="run Stage 1 world distillation before Stage 2")
+    parser.add_argument(
+        "--name", required=True, help="run name for dataset and artifact directories"
+    )
+    parser.add_argument(
+        "--distill", action="store_true", help="run Stage 1 world distillation before Stage 2"
+    )
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--levels", type=int, default=200)
     parser.add_argument("--scenes", type=int, default=200)
@@ -42,7 +48,9 @@ def main(argv=None) -> int:
     parser.add_argument("--amp", action="store_true")
     parser.add_argument("--data-root", type=Path, default=None)
     parser.add_argument("--out-root", type=Path, default=None)
-    parser.add_argument("--real-level", default=None, help="optional real environment level to evaluate zero-shot")
+    parser.add_argument(
+        "--real-level", default=None, help="optional real environment level to evaluate zero-shot"
+    )
     parser.add_argument("--real-source", default=None)
     parser.add_argument("--real-runs", type=int, default=4)
     parser.add_argument("--real-frames", type=int, default=8000)
@@ -59,7 +67,10 @@ def main(argv=None) -> int:
             print(f"[pipeline] Stage 1: distilling {domain.name}...", flush=True)
             domain.distill()
         else:
-            print(f"[pipeline] Domain {domain.name!r} exposes no distill() hook; skipping Stage 1.", flush=True)
+            print(
+                f"[pipeline] Domain {domain.name!r} exposes no distill() hook; skipping Stage 1.",
+                flush=True,
+            )
 
     data_dirs = []
     driver = None
@@ -72,31 +83,72 @@ def main(argv=None) -> int:
         model_path = net_dir / "outcome.pt"
         exam_path = net_dir / "exam.json"
 
-        print(f"[pipeline] Round {r}/{args.rounds}: sampling ({args.levels} levels, {args.scenes} scenes)...", flush=True)
+        print(
+            f"[pipeline] Round {r}/{args.rounds}: sampling ({args.levels} levels, {args.scenes} scenes)...",
+            flush=True,
+        )
         drv_args = ["--driver", str(driver)] if driver else []
-        sampling_cli.main([
-            "--domain", domain.name, *use_args,
-            "--levels", str(args.levels), "--scenes", str(args.scenes),
-            "--first-seed", str(r * 10000), *drv_args,
-            "--then", str(args.then), "--workers", str(args.workers),
-            "--output", str(sampled),
-        ])
-        sampling_cli.main([
-            "--domain", domain.name, *use_args,
-            "--levels", str(args.fresh_levels), "--scenes", str(args.fresh_scenes),
-            "--first-seed", "100000", *drv_args,
-            "--then", str(args.then), "--workers", str(args.workers),
-            "--output", str(fresh),
-        ])
+        sampling_cli.main(
+            [
+                "--domain",
+                domain.name,
+                *use_args,
+                "--levels",
+                str(args.levels),
+                "--scenes",
+                str(args.scenes),
+                "--first-seed",
+                str(r * 10000),
+                *drv_args,
+                "--then",
+                str(args.then),
+                "--workers",
+                str(args.workers),
+                "--output",
+                str(sampled),
+            ]
+        )
+        sampling_cli.main(
+            [
+                "--domain",
+                domain.name,
+                *use_args,
+                "--levels",
+                str(args.fresh_levels),
+                "--scenes",
+                str(args.fresh_scenes),
+                "--first-seed",
+                "100000",
+                *drv_args,
+                "--then",
+                str(args.then),
+                "--workers",
+                str(args.workers),
+                "--output",
+                str(fresh),
+            ]
+        )
         data_dirs.append(str(sampled))
 
         print(f"[pipeline] Round {r}/{args.rounds}: training ({args.steps} steps)...", flush=True)
         train_args = [
-            "--domain", domain.name, *use_args,
-            "--data", *data_dirs, "--fresh", str(fresh),
-            "--steps", str(args.steps),
-            "--width", str(args.width), "--layers", str(args.layers), "--heads", str(args.heads),
-            "--output", str(net_dir),
+            "--domain",
+            domain.name,
+            *use_args,
+            "--data",
+            *data_dirs,
+            "--fresh",
+            str(fresh),
+            "--steps",
+            str(args.steps),
+            "--width",
+            str(args.width),
+            "--layers",
+            str(args.layers),
+            "--heads",
+            str(args.heads),
+            "--output",
+            str(net_dir),
         ]
         if args.then == 0:
             train_args.append("--no-ends")
@@ -105,22 +157,45 @@ def main(argv=None) -> int:
         training_cli.main(train_args)
 
         print(f"[pipeline] Round {r}/{args.rounds}: practice exam...", flush=True)
-        practice_cli.main([
-            "--domain", domain.name, *use_args,
-            "--levels", str(args.exam_levels), "--scenes", str(args.exam_scenes),
-            "--first-seed", "100000", "--model", str(model_path),
-            "--output", str(exam_path),
-        ])
+        practice_cli.main(
+            [
+                "--domain",
+                domain.name,
+                *use_args,
+                "--levels",
+                str(args.exam_levels),
+                "--scenes",
+                str(args.exam_scenes),
+                "--first-seed",
+                "100000",
+                "--model",
+                str(model_path),
+                "--output",
+                str(exam_path),
+            ]
+        )
         driver = model_path
         last_model = model_path
 
     if args.real_level and last_model is not None:
-        print(f"[pipeline] Zero-shot real evaluation: {args.real_level} ({args.real_runs} runs)...", flush=True)
+        print(
+            f"[pipeline] Zero-shot real evaluation: {args.real_level} ({args.real_runs} runs)...",
+            flush=True,
+        )
         play_args = [
-            "--domain", domain.name, *use_args,
-            "--level", args.real_level, "--model", str(last_model),
-            "--runs", str(args.real_runs), "--frames", str(args.real_frames),
-            "--output", str(last_model.parent / f"real_{args.real_level}.json"),
+            "--domain",
+            domain.name,
+            *use_args,
+            "--level",
+            args.real_level,
+            "--model",
+            str(last_model),
+            "--runs",
+            str(args.real_runs),
+            "--frames",
+            str(args.real_frames),
+            "--output",
+            str(last_model.parent / f"real_{args.real_level}.json"),
         ]
         if args.real_source:
             play_args.extend(["--source", args.real_source])

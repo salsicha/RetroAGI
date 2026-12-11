@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "retroagi"
-version = "1.5.0"
+version = "1.6.0"
 description = "Domain-agnostic two-stage distillation and three-layer error rejection funnel for zero-shot sim-to-real autonomy"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
@@ -57,6 +57,7 @@ include = ["retroagi*"]
 
 [tool.setuptools.package-data]
 "retroagi.domains.smb.sim" = ["scenarios/*.json"]
+"retroagi.framework" = ["c_edge/*.h"]
 
 [tool.pytest.ini_options]
 addopts = ["-ra", "--strict-config", "--strict-markers", "--timeout=60"]

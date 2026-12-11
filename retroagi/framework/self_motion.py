@@ -12,10 +12,10 @@ Zero deep-learning libraries and zero domain imports: runs in microseconds
 per frame for fast control loops and predictive rollouts.
 """
 
-from dataclasses import asdict, dataclass, field
 import json
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -46,9 +46,7 @@ class SelfMotionParams:
     run_carry_frames: int = 10
     max_fall: float = 4.0
     stomp_vy: float = -4.0
-    jump_regimes: Tuple[JumpRegime, ...] = (
-        JumpRegime(0.0, -4.0, 0.125, 0.4375),
-    )
+    jump_regimes: Tuple[JumpRegime, ...] = (JumpRegime(0.0, -4.0, 0.125, 0.4375),)
 
     def regime_for(self, abs_vx: float) -> JumpRegime:
         chosen = self.jump_regimes[0]
@@ -103,8 +101,15 @@ class IdentifiedMotion:
     moving: int = 0
     running_timer: int = 0
 
-    def sync(self, vx: float, vy: float, *, previous_jump: bool = False,
-             facing: Optional[int] = None, origin_y: float = 0.0) -> None:
+    def sync(
+        self,
+        vx: float,
+        vy: float,
+        *,
+        previous_jump: bool = False,
+        facing: Optional[int] = None,
+        origin_y: float = 0.0,
+    ) -> None:
         self.vx = float(vx)
         self.vy = float(vy)
         self.x_rem = 0.0
@@ -121,7 +126,9 @@ class IdentifiedMotion:
         self.gravity = regime.g_up if vy < 0 and previous_jump else regime.g_down
         self.origin_y = float(origin_y)
 
-    def advance(self, *, direction: int, jump: bool, grounded: bool, y: float, run: bool = True) -> Tuple[int, int, bool]:
+    def advance(
+        self, *, direction: int, jump: bool, grounded: bool, y: float, run: bool = True
+    ) -> Tuple[int, int, bool]:
         """Step one frame and return integer ``(dx, dy, jumped)``."""
         p = self.params
         self.running_timer = max(0, self.running_timer - 1)
@@ -188,7 +195,9 @@ class IdentifiedMotion:
 
         dy = 0
         if not grounded:
-            if self.vy >= 0.0 or (not (jump and self.previous_jump) and self.origin_y - float(y) >= 1.0):
+            if self.vy >= 0.0 or (
+                not (jump and self.previous_jump) and self.origin_y - float(y) >= 1.0
+            ):
                 self.gravity = self.g_down
             raw_y = self.y_rem + self.vy
             dy = int(np.floor(raw_y))
@@ -285,13 +294,17 @@ def identify_self_motion(
         grounds = np.array([bool(f[4]) for f in traj], dtype=bool)
         runs = np.array([bool(f[5]) for f in traj], dtype=bool)
 
-        dx = np.diff(xs)
         dy = np.diff(ys)
         vx = _smooth_vx(xs, half=2)
 
         # 1. Steady-state walk / run caps from sustained grounded motion.
         for t in range(3, len(traj) - 3):
-            if grounds[t] and dirs[t] != 0 and np.all(dirs[t - 2 : t + 2] == dirs[t]) and np.all(grounds[t - 2 : t + 2]):
+            if (
+                grounds[t]
+                and dirs[t] != 0
+                and np.all(dirs[t - 2 : t + 2] == dirs[t])
+                and np.all(grounds[t - 2 : t + 2])
+            ):
                 spd = abs(vx[t])
                 if spd > 0.25:
                     if runs[t] and np.all(runs[t - 2 : t + 2]):
@@ -323,12 +336,17 @@ def identify_self_motion(
         runs = np.array([bool(f[5]) for f in traj], dtype=bool)
 
         n = len(traj) - 1
-        dx = np.diff(xs)
         dy = np.diff(ys)
         vx = _smooth_vx(xs, half=2)[:n]
 
         # Ground walk acceleration (below 88% of max_walk).
-        m_aw = grounds[:n] & (~runs[:n]) & (dirs[:n] != 0) & (dirs[:n] * vx >= -0.05) & (np.abs(vx) < 0.88 * max_walk)
+        m_aw = (
+            grounds[:n]
+            & (~runs[:n])
+            & (dirs[:n] != 0)
+            & (dirs[:n] * vx >= -0.05)
+            & (np.abs(vx) < 0.88 * max_walk)
+        )
         for lo, hi in _contiguous_runs(m_aw, min_len=6):
             if np.all(dirs[lo:hi] == dirs[lo]):
                 _, a, rmse = _quad_fit(xs[lo : hi + 1] * dirs[lo])
@@ -336,7 +354,13 @@ def identify_self_motion(
                     accel_walk_est.append(a)
 
         # Ground run acceleration (below 90% of max_run).
-        m_ar = grounds[:n] & runs[:n] & (dirs[:n] != 0) & (dirs[:n] * vx >= -0.05) & (np.abs(vx) < 0.90 * max_run)
+        m_ar = (
+            grounds[:n]
+            & runs[:n]
+            & (dirs[:n] != 0)
+            & (dirs[:n] * vx >= -0.05)
+            & (np.abs(vx) < 0.90 * max_run)
+        )
         for lo, hi in _contiguous_runs(m_ar, min_len=6):
             if np.all(dirs[lo:hi] == dirs[lo]):
                 _, a, rmse = _quad_fit(xs[lo : hi + 1] * dirs[lo])
@@ -360,14 +384,25 @@ def identify_self_motion(
                     skid_est.append(a)
 
         # Air horizontal acceleration & deceleration.
-        m_air_w = (~grounds[:n]) & (dirs[:n] != 0) & (dirs[:n] * vx >= 0.0) & (np.abs(vx) < 0.85 * max_walk)
+        m_air_w = (
+            (~grounds[:n])
+            & (dirs[:n] != 0)
+            & (dirs[:n] * vx >= 0.0)
+            & (np.abs(vx) < 0.85 * max_walk)
+        )
         for lo, hi in _contiguous_runs(m_air_w, min_len=6):
             if np.all(dirs[lo:hi] == dirs[lo]):
                 _, a, rmse = _quad_fit(xs[lo : hi + 1] * dirs[lo])
                 if a > 0.005 and rmse < 1.0:
                     air_accel_walk_est.append(a)
 
-        m_air_r = (~grounds[:n]) & (dirs[:n] != 0) & (dirs[:n] * vx >= 0.0) & (np.abs(vx) >= 0.65 * max_run) & (np.abs(vx) < 0.92 * max_run)
+        m_air_r = (
+            (~grounds[:n])
+            & (dirs[:n] != 0)
+            & (dirs[:n] * vx >= 0.0)
+            & (np.abs(vx) >= 0.65 * max_run)
+            & (np.abs(vx) < 0.92 * max_run)
+        )
         for lo, hi in _contiguous_runs(m_air_r, min_len=6):
             if np.all(dirs[lo:hi] == dirs[lo]):
                 _, a, rmse = _quad_fit(xs[lo : hi + 1] * dirs[lo])

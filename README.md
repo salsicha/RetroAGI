@@ -12,10 +12,10 @@ declared interfaces ([the framework](docs/framework.md)). Any environment plugs
 in as a domain module (`--domain NAME`, with swappable components via
 `--use PART=NAME`) or auto-onboarded with zero domain code via
 `framework/onboard.py --train [--camera]`. It is currently proven end-to-end across
-**nineteen registered domains** ([technical report](docs/paper.md),
+**twenty registered domains** ([technical report](docs/paper.md),
 [unified scorecard](docs/scorecard.md),
 [empirical synthesis](docs/results.md)) plus **seven unseen zero-code
-auto-onboarded environments** (26 total — `Swimmer-v5`, `InvertedDoublePendulum-v5`,
+auto-onboarded environments** (27 total — `Swimmer-v5`, `InvertedDoublePendulum-v5`,
 `ALE/DemonAttack-v5`, `ALE/Phoenix-v5`, `ALE/Galaxian-v5`, camera-only
 `CartPole-v1`, camera-only `Pendulum-v1` — zero files under
 `retroagi/domains/`), **camera-only continuous control** (`--source pixels` on
@@ -48,8 +48,15 @@ avoidance, `SafetyShield`, `40 ms` latency, color-free 3D keypoints &
 zero-PyTorch TCP/ROS 2 edge bridge (`franka_panda`,
 [docs/franka_panda.md](docs/franka_panda.md)), and **12-DOF Unitree Go2**
 100%-offline quadruped with onboard depth-camera obstacle locomotion, 12-ch RLS,
-`20 ms` latency, `22 N` push recovery & zero-PyTorch edge runtime
-(`unitree_go2`, [docs/unitree_go2.md](docs/unitree_go2.md)).
+`20 ms` latency, `22 N` push recovery & zero-PyTorch / C99 edge runtime
+(`unitree_go2`, [docs/unitree_go2.md](docs/unitree_go2.md)), and **16-DOF
+Bimanual Dual-Franka Cooperative Handover** (`bimanual_franka`,
+[docs/bimanual_franka.md](docs/bimanual_franka.md)) with 100%-offline
+bidirectional pick-and-handover skill (`online_env_queries = 0`), dual
+`SafetyShield`, `9/10` `Handover` & `5/5` `HardwareReal` zero-PyTorch
+real-MuJoCo deliveries, and standalone zero-Python C99 robot firmware nodes
+([examples/c99_franka_node.c](examples/c99_franka_node.c),
+[examples/c99_go2_node.c](examples/c99_go2_node.c)).
 
 **What the project must be** is in
 [docs/requirements.md](docs/requirements.md), in the project owner's words.
@@ -350,8 +357,8 @@ retroagi/
     offline_distill.py           # 100% offline return-weighted AWAC-MOPO distiller (online_env_queries = 0 from .npz logs)
     robot_bridge.py, hardware_adapters.py  # pure-NumPy SafetyShield, Franka FCI / Unitree SDK2 adapters, HILFaultChannel & TCP bridge
     edge_runtime.py, export_edge.py  # zero-PyTorch pure-NumPy OutcomeNetwork edge inference & .npz exporter (<3e-5 parity)
-    export_c_edge.py, c_edge/    # 1000 Hz zero-GC C99/C++17 header-only runtime (retroagi_edge.h: 2.3–4.5 us L3, 125 us L2)
-    vision_edge.py               # zero-PyTorch color-free [lum, sobel_x, sobel_y] Spatial-Softmax 3D detector (1.83 ms/pair)
+    export_c_edge.py, c_edge/    # 1000 Hz zero-GC C99/C++17 header-only runtime (retroagi_edge.h: VisionEdge, FK, L2, L3, Shield, RLS)
+    vision_edge.py               # zero-PyTorch color-free & 4-ch RGB-D Spatial-Softmax 3D detector (1.46 ms/pair in C99)
     language.py, llm_adapter.py  # Options 1–4 zero-PyTorch language conditioning, motor style, mission oracle & Gemini/OpenAI/Ollama adapter
     onboard.py                   # zero-code Stage 1 (+ Stage 2 AutoContinuousDomain via --train) onboarding CLI
     online_id.py                 # pure-NumPy RecursiveLeastSquares & MultiChannelRLS online system identification
@@ -382,9 +389,13 @@ retroagi/
     ant/                         # 3D MuJoCo Ant-v5 (3D 8-DOF quadruped, quaternion hybrid ODE, SAC-MBPO stride skill, 8-ch RLS)
     humanoid/                    # 3D MuJoCo Humanoid-v5 (3D 17-DOF biped, 45-D hybrid ODE, SAC-MBPO skill, 17-ch RLS)
     pusher/                      # 3D MuJoCo Pusher-v5 (3D 7-DOF tabletop manipulation, contact-switched ODE, 7-ch RLS)
-    franka_panda/                # 7-DOF Franka Emika Panda (100% offline IQL-Chunk, SafetyShield, 40ms latency, color-free 3D keypoints)
+    franka_panda/                # 8-DOF Franka Emika Panda (100% offline IQL-Chunk, SafetyShield, 40ms latency, 4-ch RGB-D VisionEdge)
     unitree_go2/                 # 12-DOF Unitree Go2 quadruped (100% offline IQL-Chunk, 12-ch RLS, 20ms latency, 22 N push recovery)
+    bimanual_franka/             # 16-DOF Bimanual Dual-Franka cooperative handover (100% offline bidirectional pick, dual SafetyShield)
   legacy/                        # retired code, kept isolated; nothing above imports it
+examples/
+  c99_franka_node.c              # standalone Python-free 1000 Hz C99 Franka firmware (VisionEdge + FK + L2 + L3 + Shield + RLS)
+  c99_go2_node.c                 # standalone Python-free 1000 Hz C99 Unitree Go2 firmware (L2 + 12-DOF L3 + Shield + 12-ch RLS)
 scripts/
   tests/                         # unit tests, architecture boundary guards, and doc verification
   vit/, vision/                  # perception network training & evaluation tools
@@ -413,10 +424,12 @@ docs/
   ant.md                         # 3D MuJoCo Ant-v5 8-DOF 3D quadruped locomotion results
   humanoid.md                    # 3D MuJoCo Humanoid-v5 17-DOF 3D bipedal humanoid results
   pusher.md                      # 3D MuJoCo Pusher-v5 7-DOF 3D tabletop manipulation results
-  franka_panda.md                # 8-DOF Franka Emika Panda 100%-offline IQL-Chunk, vision-only 3D PickPlace/MultiObject & SafetyShield
+  franka_panda.md                # 8-DOF Franka Emika Panda 100%-offline IQL-Chunk, 4-ch RGB-D VisionEdge, PickPlace/MultiObject & SafetyShield
   unitree_go2.md                 # 12-DOF Unitree Go2 quadruped 100%-offline IQL-Chunk, DepthCam, 12-ch RLS & SlipperyPush recovery
+  bimanual_franka.md             # 16-DOF Bimanual Dual-Franka cooperative handover (100%-offline bidirectional skill, zero-PyTorch/C99)
   language.md                    # Options 1–4 zero-PyTorch language conditioning, motor style, LLM adapter & operator console
-  hardware_readiness.md          # Drop-in Franka FCI / Unitree SDK2 adapters, HIL stress suite & day-1 physical bring-up checklist
+  hardware_readiness.md          # Drop-in Franka FCI / Unitree SDK2 adapters, Python-free C99 firmware, HIL stress & bring-up checklist
+CHANGELOG.md                     # Release history from v1.0.0 through v1.6.0
 ```
 
 ## Supported platforms
@@ -427,6 +440,6 @@ Apple Metal when present (CPU-only execution is fully supported). See the
 NES/Pong emulator domains require ROMs imported into `stable-retro`
 ([docs/full-smb-content.md](docs/full-smb-content.md)); `mountain_car` and
 `pendulum` run out of the box with `gymnasium`, `reacher`, `hopper`, and
-`half_cheetah`, `walker2d`, `ant`, `humanoid`, `pusher`, `franka_panda`, and `unitree_go2` use `mujoco`, and `breakout`,
+`half_cheetah`, `walker2d`, `ant`, `humanoid`, `pusher`, `franka_panda`, `unitree_go2`, and `bimanual_franka` use `mujoco`, and `breakout`,
 `freeway`, `space_invaders`, `ms_pacman`, `asterix`, and `riverraid` use
 `ale-py`.

@@ -34,7 +34,6 @@ from typing import Any, Optional, Protocol, Sequence, runtime_checkable
 
 import numpy as np
 
-
 Action = Any  # discrete int button or continuous float / np.ndarray torque vector
 
 
@@ -177,7 +176,9 @@ class Domain(Protocol):
     space: ChoiceSpace
     parts: dict  # the parts with alternatives: part -> {alternative's name: a function making it}
     chosen: dict  # part -> the name of the alternative in use
-    network_parts: tuple  # the parts an outcome network is made for, kept with it (its choice space's)
+    network_parts: (
+        tuple  # the parts an outcome network is made for, kept with it (its choice space's)
+    )
 
     def using(self, **choices) -> "Domain":
         """This domain with other alternatives for some parts (part=name)."""

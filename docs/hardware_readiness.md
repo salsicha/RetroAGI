@@ -49,6 +49,14 @@ standalone zero-Python ticks (`"torch" not in sys.modules`):
 |---|---|---|---|---|---:|---|---|
 | **Franka Panda v3** | `1.13e-6` | `4.16e-5` | **`0.0`** | **`4.50 µs` mean** · `8.86 µs` p99.9 · `97.7 µs` max | **`0 / 10,000`** | **`125.0 µs` (`0.125 ms`)** · `143 µs` max | `PickPlace` **`10/10`** (`3.94 cm`) |
 | **Unitree Go2 v2** | `1.06e-6` | `3.21e-5` | **`0.0`** | **`2.27 µs` mean** · `5.38 µs` p99.9 · `22.3 µs` max | **`0 / 10,000`** | **`178.2 µs` (`0.178 ms`)** · `207 µs` max | — |
+| **Bimanual Dual-Franka (16-DOF)** | — | `2.81e-5` | **`0.0`** | **`8.20 µs` L3 skill** | **`0`** | **`87.1 µs` (`0.087 ms`)** | `Handover` **`9/10`** · `HardwareReal` **`5/5`** |
+
+### Complete Python-Free C99 Robot Firmware (`examples/c99_franka_node.c`, `examples/c99_go2_node.c`)
+
+In `v1.6`, [retroagi_edge.h](../retroagi/framework/c_edge/retroagi_edge.h) adds Layer 1 perception & safety primitives directly in zero-malloc C99 (`ragi_vision_t` `RAGIVIS1` for 3-ch RGB or 4-ch RGB-D VisionEdge CNN, analytical `ragi_franka_fk()` with `0.00 m` error, exact `ragi_triangulate_two_views()` with `6.94e-17 m` error, and O(1) `ragi_surprise_t`). Both standalone firmware nodes compile cleanly with `gcc -std=c99 -O3 -Wall -Wextra -Werror -lm` and require zero Python or PyTorch at runtime:
+
+- **`examples/c99_franka_node.c` (`5,000` ticks):** Layer 3 (FK + 24-D PickSkill + SafetyShield + 7-DOF RLS + Surprise) **`7.26 µs` mean / `34.14 µs` max** (**`0 / 5,000` misses at 1 kHz**), Layer 2 **`188.0 µs`**, stereo VisionEdge (`3-ch`: `646.5 µs` / `1,547 Hz`; `4-ch RGB-D 32→48→48`: `1.46 ms` / `686 Hz` with `3.81e-6 px` parity), online RLS converged `1.000 → 0.650` on simulated 35% joint-3 torque drop.
+- **`examples/c99_go2_node.c` (`5,000` ticks):** Layer 3 (12-DOF FastSkill + SafetyShield + 12-ch RLS + Surprise) **`2.71 µs` mean / `9.55 µs` max** (**`0 / 5,000` misses at 1 kHz**), Layer 2 **`279.6 µs`**, online 12-ch RLS converged `1.000 → 0.600` on simulated 40% FR-calf weakening.
 
 ## Day-1 Physical Bring-Up Checklist
 
