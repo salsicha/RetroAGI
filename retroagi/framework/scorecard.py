@@ -86,6 +86,14 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "model": "artifacts/block_humanoid/outcome_hum_1_1/outcome.pt",
         "fast_skill": "artifacts/humanoid/fast_skill.json",
     },
+    "pusher": {
+        "hz": 20.0,
+        "level": "Standard",
+        "source": "memory",
+        "frames": 100,
+        "model": "artifacts/block_pusher/outcome_push_1_1/outcome.pt",
+        "fast_skill": "artifacts/pusher/fast_skill.json",
+    },
     "breakout": {
         "hz": 30.0,
         "level": "Start",
@@ -297,12 +305,18 @@ def format_markdown(rows: List[dict]) -> str:
     ]
     for r in rows:
         ms = f"`{r['fast_skill_ms']:.4f}`" if r["fast_skill_ms"] is not None else "—"
+
         def _fmt(d):
             if not d:
                 return "—"
             std = d.get("std_score")
-            sc = f"{d['mean_score']:.1f}±{std:.1f}" if (std is not None and d["runs"] > 1) else f"{d['mean_score']:.1f}"
+            sc = (
+                f"{d['mean_score']:.1f}±{std:.1f}"
+                if (std is not None and d["runs"] > 1)
+                else f"{d['mean_score']:.1f}"
+            )
             return f"fin `{d['finished']}/{d['runs']}` · score `{sc}` · `{d['mean_frames']:.0f}f`"
+
         lines.append(
             f"| `{r['domain']}` | `{r['block_fps']:,.0f}` | `{r['realtime_x']:,.0f}×` | {ms} | {_fmt(r['real_default'])} | {_fmt(r['real_distilled_skill'])} |"
         )
@@ -310,7 +324,9 @@ def format_markdown(rows: List[dict]) -> str:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Run unified multi-domain RetroAGI benchmark scorecard")
+    parser = argparse.ArgumentParser(
+        description="Run unified multi-domain RetroAGI benchmark scorecard"
+    )
     parser.add_argument(
         "--domains",
         nargs="+",
@@ -322,7 +338,12 @@ def main(argv=None) -> int:
     parser.add_argument("--out", default=None, help="Optional path to write JSON results")
     args = parser.parse_args(argv)
 
-    rows = run_scorecard(args.domains, runs=args.runs, block_steps=args.block_steps, eval_real_envs=not args.skip_real)
+    rows = run_scorecard(
+        args.domains,
+        runs=args.runs,
+        block_steps=args.block_steps,
+        eval_real_envs=not args.skip_real,
+    )
     print(format_markdown(rows))
     if args.out:
         p = Path(args.out)

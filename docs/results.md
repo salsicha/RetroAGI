@@ -1,10 +1,11 @@
 # Cross-Domain Empirical Synthesis & Ablations
 
 RetroAGI validates a single **two-stage distillation and three-layer error
-rejection funnel** across **16 registered domains** plus **5 unseen zero-code
+rejection funnel** across **17 registered domains** plus **7 unseen zero-code
 auto-onboarded environments** (2 continuous MuJoCo: `InvertedDoublePendulum-v5`,
 `Swimmer-v5`; 3 raw-RGB Atari: `ALE/DemonAttack-v5`, `ALE/Phoenix-v5`,
-`ALE/Galaxian-v5` — trained end-to-end with zero files under `retroagi/domains/`)
+`ALE/Galaxian-v5`; 2 camera-only physics: `CartPole-v1 --camera`, `Pendulum-v1 --camera`
+— trained end-to-end with zero files under `retroagi/domains/`, see [paper.md](paper.md))
 — all sharing one domain-agnostic core (`retroagi/framework/`, zero domain
 imports, enforced by [test_architecture.py](../scripts/tests/test_architecture.py)).
 
@@ -52,7 +53,8 @@ bit-for-bit pure-NumPy export (`< 0.03 ms/step`, zero PyTorch at runtime):
 | `HalfCheetah-v5` Stage 2 zero-shot (Standard / Noisy / Perturbed) | `+112.6 / +106.6 / +77.5` | **`+475.0 / +495.8 / +398.0`** | **`4×–5×`** |
 | `Walker2d-v5` (6-DOF unstable biped, 10 eps) | — | **`371.5`** (max `407.0`; `5/10` full 300f distilled) | New |
 | `Ant-v5` (3D 8-DOF quadruped, 500f, 10 eps) | — | **`+349.8` (`8/10`) Std / `+377.1` (`9/10`) Noisy / `+367.7` (`9/10`) Pert** (`best_eval=486.8`, **`+95%`**) | `4×–6×` |
-| `Humanoid-v5` (3D 17-DOF biped, 500f, 10 eps) | — | **`435.7`** (max **`529.1`**) analytic / **`405.4`** (max **`511.5`**) distilled (`best_eval=437.4`, **`+46%`**) | `+46%` |
+| `Humanoid-v5` (3D 17-DOF biped, `H=3`, 10 eps) | — | **`519.0 ± 51.3`** (max `604.5`) analytic / **`414.0`** (max **`622.2`**) distilled (`best_eval=503.1`, **`+68%`**) | `+68%` |
+| `Pusher-v5` (3D 7-DOF tabletop manipulation, 10 eps) | — | **`-33.8 ± 4.2`** Std / **`-38.6`** Noisy / **`-37.0`** Pert (+17% over standalone `-40.5`) | New |
 
 ### 3. Pure-NumPy Compiled Fast Skills vs Analytic / Search Controllers
 
@@ -72,6 +74,12 @@ Every domain compiles its low-level controller into a tiny pure-NumPy MLP
   **zero rollout search** in the low-level controller (and real-screen
   `--source vision` with `planner` finishes both `Level1-1` `3,161 px` and
   held-out `Level4-1` `3,593 px` while reaching `4,963 px` on `Level8-1`).
+  *(Negative ablation: adding naive isotropic `±0.035` Gaussian jitter + 12%
+  enemy dropout `vision_dr=True` to the 46-D jump regressor degrades takeoff
+  timing to `2.14f` MAE and regresses both `memory` `3,161 → 2,468 px` and
+  `vision` `1,051 → 572 px` mean across 5 levels, confirming that pixel
+  robustness in platformers requires structured perception tracking rather than
+  blind feature noise.)*
 
 ### 4. Passive Online System Identification (`framework/online_id.py`)
 
@@ -150,5 +158,17 @@ held-out unseen domains with different `ChoiceSpec` token dimensions (3 seeds):
 | 4 robots (`hopper`, `half_cheetah`, `walker2d`, `ant`) | 17-DOF `humanoid` | `15%` (`1,008` choices, `300` steps) | `0.3229` / `0.1962` / `0.9143` | **`0.3196`** / **`0.1957`** / **`0.9172`** |
 | 5 Atari (`breakout`, `freeway`, `space_invaders`, `ms_pacman`, `asterix`, `132k` choices) | scrolling `riverraid` | `5%` (`822` choices, `100` steps) | `0.6603` / `0.3999` / `0.6405` (`prog 30.33`) | `0.6603` / **`0.3972`** / `0.6367` (**`prog 29.34`**) |
 
-See [scorecard.md](scorecard.md) for the live 16-domain multi-seed (`mean ± std`)
-reproducible benchmark table.
+### 9. Self-Supervised Spatial-Softmax Visual Keypoint Distillation (`framework/visual_keypoints.py`)
+
+For side-view articulated robots without color thresholds or state labels,
+`SpatialKeypointNet` ([visual_keypoints.py](../retroagi/framework/visual_keypoints.py))
+learns robot body keypoints purely via Transporter-style masked source-to-target
+RGB frame transport (`5–9s` on GPU) and feeds directly into `distill_hybrid_ode()`:
+
+| Side-view `64×64` MuJoCo camera (zero state labels) | Self-sup train | Held-out kinematics probe (`R²`) | Keypoint ODE speed | Camera-only closed-loop control |
+|---|---:|---|---:|---|
+| `Hopper-v5` (12 keypoints) | `9.3s` | **`mean R² = 0.8568`** (`torso_z = 0.9643`, `thigh = 0.9438`, `leg = 0.8530`, `foot = 0.8456`, `pitch = 0.7826`) | **`374k–432k fps`** (`0.00091` MAE) | **`51.4 ± 35.7`** mean · max **`150.0`** (8 kp) / **`111.3`** (12 kp), zero `qpos`/`qvel` |
+| `HalfCheetah-v5` (10 keypoints) | `6.5s` | `torso_z R² = 0.818` | **`412k–426k fps`** | — |
+
+See [scorecard.md](scorecard.md) for the live 17-domain multi-seed (`mean ± std`)
+reproducible benchmark table and [paper.md](paper.md) for the full technical report.

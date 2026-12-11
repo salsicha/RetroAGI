@@ -11,13 +11,16 @@ interchangeable models, world distillers, and adaptive controllers through
 declared interfaces ([the framework](docs/framework.md)). Any environment plugs
 in as a domain module (`--domain NAME`, with swappable components via
 `--use PART=NAME`) or auto-onboarded with zero domain code via
-`framework/onboard.py --train`. It is currently proven end-to-end across
-**sixteen registered domains** ([unified scorecard](docs/scorecard.md),
-[empirical synthesis](docs/results.md)) plus **five unseen zero-code
+`framework/onboard.py --train [--camera]`. It is currently proven end-to-end across
+**seventeen registered domains** ([technical report](docs/paper.md),
+[unified scorecard](docs/scorecard.md),
+[empirical synthesis](docs/results.md)) plus **seven unseen zero-code
 auto-onboarded environments** (`Swimmer-v5`, `InvertedDoublePendulum-v5`,
-`ALE/DemonAttack-v5`, `ALE/Phoenix-v5`, `ALE/Galaxian-v5` — zero files under
+`ALE/DemonAttack-v5`, `ALE/Phoenix-v5`, `ALE/Galaxian-v5`, camera-only
+`CartPole-v1`, camera-only `Pendulum-v1` — zero files under
 `retroagi/domains/`), **camera-only continuous control** (`--source pixels` on
-`Pendulum-v1` and MuJoCo `Reacher-v5`), and **closed-loop lifelong Stage 1
+`Pendulum-v1` and MuJoCo `Reacher-v5`), **self-supervised spatial-softmax visual
+keypoints** (`framework/visual_keypoints.py` on side-view MuJoCo), and **closed-loop lifelong Stage 1
 refinement** (`framework/lifelong.py`): **Super
 Mario Bros** (`smb`, [docs/generalization.md](docs/generalization.md)),
 **Atari 2600 Pong** (`pong`, [docs/pong.md](docs/pong.md)), **Atari 2600
@@ -36,8 +39,10 @@ Hopper-v5** contact-rich 3-DOF biped (`hopper`,
 quadruped (`half_cheetah`, [docs/half_cheetah.md](docs/half_cheetah.md)),
 **MuJoCo Walker2d-v5** 6-DOF unstable biped (`walker2d`,
 [docs/walker2d.md](docs/walker2d.md)), **3D MuJoCo Ant-v5** 8-DOF 3D
-quadruped (`ant`, [docs/ant.md](docs/ant.md)), and **3D MuJoCo Humanoid-v5**
-17-DOF 3D biped (`humanoid`, [docs/humanoid.md](docs/humanoid.md)).
+quadruped (`ant`, [docs/ant.md](docs/ant.md)), **3D MuJoCo Humanoid-v5**
+17-DOF 3D biped (`humanoid`, [docs/humanoid.md](docs/humanoid.md)), and
+**3D MuJoCo Pusher-v5** 7-DOF 3D tabletop manipulation (`pusher`,
+[docs/pusher.md](docs/pusher.md)).
 
 **What the project must be** is in
 [docs/requirements.md](docs/requirements.md), in the project owner's words.
@@ -205,8 +210,9 @@ flowchart TD
 ## Domains and results (2026-12-10)
 
 The exact same framework (`retroagi/framework/`, zero domain imports) is proven
-end-to-end across **sixteen registered domains** plus **five unseen zero-code
-auto-onboarded environments** (see the reproducible 16-domain multi-seed
+end-to-end across **seventeen registered domains** plus **seven unseen zero-code
+auto-onboarded environments** (24 total — see the technical whitepaper
+[docs/paper.md](docs/paper.md), reproducible 17-domain multi-seed
 benchmark snapshot in [docs/scorecard.md](docs/scorecard.md), empirical
 synthesis in [docs/results.md](docs/results.md), and enforced architecture
 boundaries in [scripts/tests/test_architecture.py](scripts/tests/test_architecture.py)):
@@ -234,7 +240,8 @@ boundaries in [scripts/tests/test_architecture.py](scripts/tests/test_architectu
 | **MuJoCo HalfCheetah-v5** ([docs/half_cheetah.md](docs/half_cheetah.md)) | 6-DOF multi-contact quadruped (`u ∈ [-1, +1]^6`, 17-D obs) | Distilled via upgraded `framework/skill_distill.py` (7-model probabilistic Gaussian ensemble + SAC -> `0.0058 ms/step` pure-NumPy `sprint_skill`, mean **`+636.4`** / max **`+697.4`** in 250 steps) + `distill_hybrid_ode` (`0.24s`) + 6-ch `MultiChannelRLS` | **68,104 fps** (`3,405×`) | Unified `framework/pipeline.py` (`death_auc=0.99998`, **`50/50`** practice runs, **`47/50`** recovery scenes): zero-shot real MuJoCo `HalfCheetah-v5` reaches **`+437.0`** analytic / **`+475.0`** distilled (max `+594.8`) Standard, **`+484.0`** / **`+495.8`** Noisy, and **`+398.0`** / **`+356.3`** Perturbed (`+25%` mass, `+35%` damping). |
 | **MuJoCo Walker2d-v5** ([docs/walker2d.md](docs/walker2d.md)) | **6-DOF unstable biped** (`u ∈ [-1, +1]^6`, 17-D obs, fatal falls) | Distilled via SAC-MBPO `framework/skill_distill.py` (`0.0056 ms/step` pure-NumPy `stride_skill`, `best_eval=397.7`) + `distill_hybrid_ode` (`0.39s`, flight/stance modes, `contact_z=1.212`) + 6-ch `MultiChannelRLS` | **62,853 fps** (`503×`) | Unified `framework/pipeline.py` (`death_auc=0.928`, `infeasible_right=1.000`): zero-shot real MuJoCo `Walker2d-v5` reaches **`371.5`** (max `407.0`) analytic / `310.1` (**`5/10` full 300-step finishes**) distilled Standard, **`357.1` / `356.7`** Noisy, and **`342.9` / `344.8`** Perturbed (`+25%` mass, `+35%` damping). |
 | **3D MuJoCo Ant-v5** ([docs/ant.md](docs/ant.md)) | **3D 8-DOF quadruped** (`u ∈ [-1, +1]^8`, 27-D 3D kinematics + quaternion) | Distilled via upgraded SAC-MBPO `framework/skill_distill.py` (`0.0158 ms/step` pure-NumPy `stride_skill`, **`best_eval=486.8`**, **+95%**) + 3D `distill_hybrid_ode` + 8-ch `MultiChannelRLS` | **46,846–57,288 fps** (`2,342×–2,864×`) | Unified `framework/pipeline.py` (`100/100` practice runs, `100/100` recovery scenes): unified pure-NumPy 8-DOF fast skill (`0.0224 ms/step`) finishes **`26/30` (`87%`)** full 500-step real runs — Standard (**`+349.8` / `8/10`**, analytic max `+563.8`), Noisy (**`+377.1` / `9/10`**), and Perturbed (**`+367.7` / `9/10`** distilled, **`10/10`** analytic). |
-| **3D MuJoCo Humanoid-v5** ([docs/humanoid.md](docs/humanoid.md)) | **3D 17-DOF biped** (`u ∈ [-0.4, +0.4]^17`, 45-D 3D kinematics + quaternion) | Distilled via upgraded SAC-MBPO `framework/skill_distill.py` (`0.0357 ms/step` pure-NumPy `stride_skill`, **`best_eval=437.4`**, **+46%**) + 3D `distill_hybrid_ode` + 17-ch `MultiChannelRLS` | **48,892–53,653 fps** (`733×–804×`) | Unified `framework/pipeline.py` (`death_auc=0.943`, `57/100` recovery scenes): zero-shot real MuJoCo reaches **`435.7`** (max **`529.1`**) analytic / **`405.4`** (max **`511.5`**) distilled (`0.0237 ms/step`) Standard, **`384.1` / `366.5`** Noisy, and **`394.5` / `360.6`** under `+20%` mass / `+30%` damping + 17-ch RLS. |
+| **3D MuJoCo Humanoid-v5** ([docs/humanoid.md](docs/humanoid.md)) | **3D 17-DOF biped** (`u ∈ [-0.4, +0.4]^17`, 45-D 3D kinematics + quaternion) | Distilled via short-horizon `H=3` SAC-MBPO `framework/skill_distill.py` (`0.0230 ms/step` pure-NumPy `stride_skill`, **`best_eval=503.1`**, **+68%**) + 3D `distill_hybrid_ode` + 17-ch `MultiChannelRLS` | **53,358 fps** (`800×`) | Unified `framework/pipeline.py` (`death_auc=0.947`, `61/100` recovery scenes): zero-shot real MuJoCo **beats standalone SAC-MBPO** (`510.4` → **`519.0 ± 51.3`**, max **`604.5`**) analytic and **`414.0`** (max **`622.2`**) distilled (`0.0235 ms/step`) Standard, **`473.4` / `391.3`** Noisy, and **`478.9` / `405.4`** under `+20%` mass / `+30%` damping + 17-ch RLS. |
+| **3D MuJoCo Pusher-v5** ([docs/pusher.md](docs/pusher.md)) | **3D 7-DOF tabletop manipulation** (`u ∈ [-2, +2]^7`, 23-D arm + puck + goal) | Distilled via SAC-MBPO (`push_skill`, `best_eval=-40.5`) + contact-switched `distill_hybrid_ode` (`1.09s`, `0.15 m` contact radius) + 7-ch `MultiChannelRLS` | **64,618 fps** (`3,231×`) | Unified `framework/pipeline.py` (`death_auc=1.000`, `infeasible_right=1.000`): lifts **+17% above standalone SAC-MBPO** — Standard **`-33.8 ± 4.2`** (`-38.4` dist), Noisy **`-38.6`** (`-40.2` dist), Perturbed `+35%` m / `+40%` damp **`-37.0`** (`-40.9` dist, `0.0311 ms/step`). |
 | **Zero-Code Auto-Onboarded** ([docs/results.md](docs/results.md)) | 7 unseen/camera envs (**`Swimmer-v5`**, **`InvertedDoublePendulum-v5`**, **`ALE/DemonAttack-v5`**, **`ALE/Phoenix-v5`**, **`ALE/Galaxian-v5`**, **`CartPole-v1 --camera`**, **`Pendulum-v1 --camera`** — **zero files** in `domains/`) | Automated via `framework/onboard.py --train [--camera]`: `AutoContinuousDomain`, `AutoPixelDomain`, & `AutoCameraDomain` | **155k–1.18M fps** | Zero-code end-to-end real eval: **`Swimmer-v5` `5/5` (`29.4±1.3`)**, **`InvertedDoublePendulum-v5` `129.1±31.4`**, **`DemonAttack-v5` `5/5` (`102.0`)**, **`Phoenix-v5` `5/5` (`606.0`, max `1,270`)**, **`Galaxian-v5` `4/5` (`792.0`, max `1,080`)**, **`CartPole-v1 --camera` `5/5` (`500.0±0.0`)**, **`Pendulum-v1 --camera` `5/5` (`-215.0`)**. |
 
 ## Roadmap status
@@ -246,9 +253,9 @@ Full design details and phase history are in [docs/roadmap.md](docs/roadmap.md).
 | **0. Reset the loop** | Freeze hand-patches; evaluate predictor and chooser changes offline on saved data in minutes | Done — fast offline evals & parallel benchmarks |
 | **1. Fix decision-making** | Continuous risk-sensitive chooser, uncertainty ensemble, temporal tracks, feasibility loss | Done — calibrated tail risk & `85.0%` practice completion |
 | **2. Close sim-to-real gap** | Domain randomization (`--use sim=noisy`), belief tracking across occlusions, exact background scroll, 1-frame sync | Done — real vision `1-1: 8/8`, `5-1: 4/8`, first `8-1` vision pass (`22/64` overall) + distilled SMB vision DR (`--use world=distilled --use sim=noisy`) |
-| **3. Replace hand-written rules** | Learned online-adapting dynamics (`--use dynamics=learned`), shared pure-NumPy RLS (`framework/online_id.py`), passive self-motion ID, compiled fast skills (`framework/fast_skill.py`), SAC-MBPO skill distillation (`framework/skill_distill.py`) | Done — pure-NumPy compiled fast skills across **all 16/16 domains** (`0.005–0.033 ms/step`), including **SMB finishing real NES World 1-1 `4/4` (100%, `score 1,000`) with zero search** and matching/beating analytic controllers across Atari & MuJoCo |
-| **4. Distill the block world** | Generic Stage 1 world distillers (`framework/world_distill.py`), 100×+ real-time compilation, unified raw-pixel discovery (`discover_pixel_world()`), learned contact rules (`CompiledInteractionWorld`) & scrolling shooter (`CompiledScrollingWorld`) | Proven across **7 Atari games** (`Pong`, `Breakout`, `Freeway`, `Space Invaders`, `Ms. Pac-Man`, **zero-code-physics `Asterix`**, and **scrolling `Riverraid`** — zero RAM, zero vision CNN) plus **SMB** (`0.71 px` 16f err, `131k fps`, `8/8` real 1-1 zero-shot) |
-| **5. True generality test** | Unified `framework/pipeline.py`, zero-code `framework/onboard.py --train`, 3D 17-DOF robotics, scrolling pixel worlds, SAC-MBPO skills, shared online ID & 16-domain multi-seed `scorecard.py` | Proven across **16 registered domains + 2 zero-code auto-onboarded MuJoCo envs** ([docs/scorecard.md](docs/scorecard.md), [docs/results.md](docs/results.md)) up to **17-DOF 3D `Humanoid-v5`** with zero framework changes |
+| **3. Replace hand-written rules** | Learned online-adapting dynamics (`--use dynamics=learned`), shared pure-NumPy RLS (`framework/online_id.py`), passive self-motion ID, compiled fast skills (`framework/fast_skill.py`), SAC-MBPO skill distillation (`framework/skill_distill.py`) | Done — pure-NumPy compiled fast skills across **all 17/17 domains** (`0.005–0.033 ms/step`), including **SMB finishing real NES World 1-1 `4/4` (100%, `score 1,500`) with zero search** and matching/beating analytic controllers across Atari & MuJoCo |
+| **4. Distill the block world** | Generic Stage 1 world distillers (`framework/world_distill.py`), self-supervised spatial-softmax keypoints (`framework/visual_keypoints.py`), 100×+ real-time compilation, unified raw-pixel discovery (`discover_pixel_world()`), learned contact rules (`CompiledInteractionWorld`) & scrolling shooter (`CompiledScrollingWorld`) | Proven across **7 Atari games** (`Pong`, `Breakout`, `Freeway`, `Space Invaders`, `Ms. Pac-Man`, **zero-code-physics `Asterix`**, and **scrolling `Riverraid`** — zero RAM, zero vision CNN), side-view MuJoCo visual keypoints (`R² = 0.857`, `>400k fps`), plus **SMB** (`0.71 px` 16f err, `131k fps`, `8/8` real 1-1 zero-shot) |
+| **5. True generality test** | Unified `framework/pipeline.py`, zero-code `framework/onboard.py --train [--camera]`, 3D 17-DOF locomotion & 7-DOF manipulation, scrolling pixel worlds, SAC-MBPO skills, shared online ID & 17-domain multi-seed `scorecard.py` | Proven across **17 registered domains + 7 zero-code auto-onboarded envs (24 total)** ([docs/paper.md](docs/paper.md), [docs/scorecard.md](docs/scorecard.md), [docs/results.md](docs/results.md)) up to **17-DOF 3D `Humanoid-v5`** and **7-DOF `Pusher-v5`** with zero framework changes |
 
 ## Usage
 
@@ -272,9 +279,11 @@ MUJOCO_GL=egl python -m retroagi.framework.play --domain reacher --source pixels
 # Closed-loop lifelong surprise-triggered Stage 1 refinement benchmark
 python scripts/dev/bench_lifelong.py
 
-# Unified 16-domain multi-seed scorecard (mean ± std) & visual showcase
+# Unified 17-domain multi-seed scorecard (mean ± std), visual showcase & animated GIF reel
 python -m retroagi.framework.scorecard --runs 4 --out artifacts/scorecard.json
 python scripts/dev/make_showcase.py
+MUJOCO_GL=egl python scripts/dev/record_reel.py --domains breakout asterix riverraid walker2d pusher --frames 120 --controller distilled
+MUJOCO_GL=egl python scripts/dev/bench_visual_keypoints.py --envs Hopper-v5 HalfCheetah-v5
 
 # Unified end-to-end pipeline (Stage 1 distill -> Stage 2 sample/train/exam -> zero-shot real play)
 python -m retroagi.framework.pipeline --domain ms_pacman --name pac_1 --distill --rounds 1 --levels 200 --scenes 200 --steps 3500 --real-level Start --real-source pixels --real-runs 4 --real-frames 1500
@@ -307,7 +316,7 @@ python -m retroagi.framework.play --domain pendulum --use controller=distilled -
 python -m retroagi.framework.play --domain smb --level Level1-1 --source vision --model data/outcome/outcome_sided_20261117.pt
 python -m retroagi.framework.bench --domain smb --bench data/full_smb_obstacles/Level1-1 --source vision --model data/outcome/outcome_sided_20261117.pt
 
-# Run the full test suite (all 16 domains, architecture guards, docs)
+# Run the full test suite (all 17 domains, architecture guards, docs)
 python -m pytest --ignore=scripts/tests/legacy scripts/tests
 ```
 
@@ -319,6 +328,8 @@ retroagi/
     interfaces.py                # World, Practice, StateSource, ChoiceSpace, Controller (discrete & continuous)
     agent.py                     # two-rate loop: high-level decisions over frame-by-frame control
     world_distill.py             # SINDy & hybrid ODEs + discover_pixel_world() + CompiledInteractionWorld + CompiledScrollingWorld
+    visual_keypoints.py          # Transporter-style self-supervised spatial-softmax visual keypoints -> >400k fps keypoint ODEs
+    lifelong.py, pretrain.py     # surprise-triggered lifelong Stage 1 refinement & multi-world shared Transformer trunk pretraining
     skill_distill.py             # probabilistic Gaussian ensemble + SAC MBPO -> pure-NumPy CompiledSkillPolicy distiller
     onboard.py                   # zero-code Stage 1 (+ Stage 2 AutoContinuousDomain via --train) onboarding CLI
     online_id.py                 # pure-NumPy RecursiveLeastSquares & MultiChannelRLS online system identification
@@ -328,7 +339,7 @@ retroagi/
     observed_dynamics.py         # learned + online-adapting entity dynamics with uncertainty margins
     self_motion.py               # passive body-kinematics identification from interaction
     registry.py                  # pluggable domains (--domain NAME) & swappable parts (--use PART=NAME)
-    pipeline.py, scorecard.py    # unified Stage 1+2 CLI & 16-domain multi-seed benchmark scorecard (zero domain imports)
+    pipeline.py, scorecard.py    # unified Stage 1+2 CLI & 17-domain multi-seed benchmark scorecard (zero domain imports)
     sampling.py, training.py     # snapshot-and-branch outcome collection & supervised training
     practice.py, bench.py, play.py   # held-out block-world exams, obstacle benches, zero-shot real runs
   domains/                       # concrete domain plugins behind framework/interfaces.py
@@ -348,6 +359,7 @@ retroagi/
     walker2d/                    # MuJoCo Walker2d-v5 (6-DOF unstable biped, SAC-MBPO stride skill, 6-ch RLS, fast skill)
     ant/                         # 3D MuJoCo Ant-v5 (3D 8-DOF quadruped, quaternion hybrid ODE, SAC-MBPO stride skill, 8-ch RLS)
     humanoid/                    # 3D MuJoCo Humanoid-v5 (3D 17-DOF biped, 45-D hybrid ODE, SAC-MBPO skill, 17-ch RLS)
+    pusher/                      # 3D MuJoCo Pusher-v5 (3D 7-DOF tabletop manipulation, contact-switched ODE, 7-ch RLS)
   legacy/                        # retired code, kept isolated; nothing above imports it
 scripts/
   tests/                         # unit tests, architecture boundary guards, and doc verification
@@ -361,7 +373,8 @@ docs/
   pong.md                        # Atari Pong, Stage 1 world distillation, zero-RAM pixels & zero-search fast skill
   breakout.md                    # Atari Breakout zero-RAM raw-RGB discovery & compiled fast-skill results
   freeway.md                     # Atari Freeway zero-RAM 10-lane multi-entity raw-RGB discovery results
-  scorecard.md                   # Reproducible 16-domain multi-seed (mean ± std) benchmark scorecard snapshot
+  paper.md                       # Concise technical whitepaper synthesizing Two-Stage Distillation across all 24 envs
+  scorecard.md                   # Reproducible 17-domain multi-seed (mean ± std) benchmark scorecard snapshot
   results.md                     # Cross-domain empirical synthesis, ablations, visual showcase & zero-code onboarding
   space_invaders.md              # Atari Space Invaders zero-RAM combat & projectile raw-RGB discovery results
   ms_pacman.md                   # Atari Ms. Pac-Man zero-RAM 2D maze & 4-ghost pursuit raw-RGB discovery results
@@ -375,6 +388,7 @@ docs/
   walker2d.md                    # MuJoCo Walker2d-v5 6-DOF unstable bipedal locomotion results
   ant.md                         # 3D MuJoCo Ant-v5 8-DOF 3D quadruped locomotion results
   humanoid.md                    # 3D MuJoCo Humanoid-v5 17-DOF 3D bipedal humanoid results
+  pusher.md                      # 3D MuJoCo Pusher-v5 7-DOF 3D tabletop manipulation results
 ```
 
 ## Supported platforms
@@ -385,6 +399,6 @@ Apple Metal when present (CPU-only execution is fully supported). See the
 NES/Pong emulator domains require ROMs imported into `stable-retro`
 ([docs/full-smb-content.md](docs/full-smb-content.md)); `mountain_car` and
 `pendulum` run out of the box with `gymnasium`, `reacher`, `hopper`, and
-`half_cheetah`, `walker2d`, `ant`, and `humanoid` use `mujoco`, and `breakout`,
+`half_cheetah`, `walker2d`, `ant`, `humanoid`, and `pusher` use `mujoco`, and `breakout`,
 `freeway`, `space_invaders`, `ms_pacman`, `asterix`, and `riverraid` use
 `ale-py`.

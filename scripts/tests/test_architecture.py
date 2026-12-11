@@ -18,7 +18,11 @@ def imported(*places: str) -> set:
     """Every module imported anywhere in the files of ``places`` (folders,
     or single files; function-level imports too), relative ones resolved."""
     found = set()
-    for path in (p for place in places for p in ([Path(place)] if place.endswith(".py") else Path(place).rglob("*.py"))):
+    for path in (
+        p
+        for place in places
+        for p in ([Path(place)] if place.endswith(".py") else Path(place).rglob("*.py"))
+    ):
         package = list(path.with_suffix("").parts[:-1])
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Import):
@@ -42,33 +46,61 @@ def test_no_domain_imports_the_retired_code():
 def test_no_network_runs_inside_the_controller():
     # The controller, its jump planner, the motion model and the models of
     # how other things move: plain arithmetic, fit for a fast control loop.
-    modules = imported("retroagi/domains/smb/controller.py", "retroagi/domains/smb/planner.py",
-                       "retroagi/domains/smb/physics.py", "retroagi/framework/observed_dynamics.py",
-                       "retroagi/framework/self_motion.py")
+    modules = imported(
+        "retroagi/domains/smb/controller.py",
+        "retroagi/domains/smb/planner.py",
+        "retroagi/domains/smb/physics.py",
+        "retroagi/framework/observed_dynamics.py",
+        "retroagi/framework/self_motion.py",
+    )
     assert not [m for m in modules if m.split(".")[0] in DEEP_LEARNING]
-    assert not [m for m in modules if m.startswith(("retroagi.framework.outcome_network", "retroagi.domains.smb.perception"))]
+    assert not [
+        m
+        for m in modules
+        if m.startswith(("retroagi.framework.outcome_network", "retroagi.domains.smb.perception"))
+    ]
 
 
 def test_no_network_runs_inside_pongs_controller():
-    modules = imported("retroagi/domains/pong/controller.py", "retroagi/domains/pong/block_pong.py",
-                       "retroagi/domains/pong/knob.py", "retroagi/domains/pong/distilled_world.py")
+    modules = imported(
+        "retroagi/domains/pong/controller.py",
+        "retroagi/domains/pong/block_pong.py",
+        "retroagi/domains/pong/knob.py",
+        "retroagi/domains/pong/distilled_world.py",
+    )
     assert not [m for m in modules if m.split(".")[0] in DEEP_LEARNING]
     assert not [m for m in modules if m.startswith("retroagi.framework.outcome_network")]
 
 
 def test_block_pong_has_nothing_of_the_real_game_in_it():
     # No emulator, no network, no picture: its rules and its practice worlds only.
-    modules = imported("retroagi/domains/pong/block_pong.py", "retroagi/domains/pong/knob.py",
-                       "retroagi/domains/pong/world.py", "retroagi/domains/pong/distilled_world.py")
+    modules = imported(
+        "retroagi/domains/pong/block_pong.py",
+        "retroagi/domains/pong/knob.py",
+        "retroagi/domains/pong/world.py",
+        "retroagi/domains/pong/distilled_world.py",
+    )
     assert not [m for m in modules if m.split(".")[0] in (*DEEP_LEARNING, "retro", "pygame")]
     assert not [m for m in modules if m.startswith("retroagi.domains.pong.real")]
 
 
 def test_mountain_car_distilled_world_and_controller_stay_pure_arithmetic():
-    modules = imported("retroagi/domains/mountain_car/distilled_world.py",
-                       "retroagi/domains/mountain_car/controller.py")
-    assert not [m for m in modules if m.split(".")[0] in (*DEEP_LEARNING, "gymnasium", "gym", "retro", "pygame")]
-    assert not [m for m in modules if m.startswith(("retroagi.framework.outcome_network", "retroagi.domains.mountain_car.real"))]
+    modules = imported(
+        "retroagi/domains/mountain_car/distilled_world.py",
+        "retroagi/domains/mountain_car/controller.py",
+    )
+    assert not [
+        m
+        for m in modules
+        if m.split(".")[0] in (*DEEP_LEARNING, "gymnasium", "gym", "retro", "pygame")
+    ]
+    assert not [
+        m
+        for m in modules
+        if m.startswith(
+            ("retroagi.framework.outcome_network", "retroagi.domains.mountain_car.real")
+        )
+    ]
 
 
 def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
@@ -102,13 +134,18 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
         "retroagi/domains/riverraid/controller.py",
         "retroagi/domains/humanoid/distilled_world.py",
         "retroagi/domains/humanoid/controller.py",
+        "retroagi/domains/pusher/distilled_world.py",
+        "retroagi/domains/pusher/controller.py",
     )
     assert not [
-        m for m in modules
-        if m.split(".")[0] in (*DEEP_LEARNING, "gymnasium", "gym", "mujoco", "ale_py", "retro", "pygame")
+        m
+        for m in modules
+        if m.split(".")[0]
+        in (*DEEP_LEARNING, "gymnasium", "gym", "mujoco", "ale_py", "retro", "pygame")
     ]
     assert not [
-        m for m in modules
+        m
+        for m in modules
         if m.startswith(
             (
                 "retroagi.framework.outcome_network",
@@ -125,13 +162,24 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
                 "retroagi.domains.ant.real",
                 "retroagi.domains.riverraid.real",
                 "retroagi.domains.humanoid.real",
+                "retroagi.domains.pusher.real",
             )
         )
     ]
 
 
 def test_half_cheetah_and_space_invaders_meet_the_interfaces():
-    for name in ("half_cheetah", "space_invaders", "ms_pacman", "walker2d", "asterix", "ant", "riverraid", "humanoid"):
+    for name in (
+        "half_cheetah",
+        "space_invaders",
+        "ms_pacman",
+        "walker2d",
+        "asterix",
+        "ant",
+        "riverraid",
+        "humanoid",
+        "pusher",
+    ):
         domain = registry.load(name)
         assert isinstance(domain.space.spec, ChoiceSpec) and domain.ends.index("infeasible") >= 0
         for kind in domain.practices:
@@ -353,6 +401,8 @@ def test_pong_meets_the_interfaces():
         controller = domain.controller()
         controller.start(options[0].choice, state)
         saved = world.snapshot()
-        assert isinstance(world.step(controller.press(state) if controller.event is None else domain.idle), Step)
+        assert isinstance(
+            world.step(controller.press(state) if controller.event is None else domain.idle), Step
+        )
         world.restore(saved)
         assert source.read(world) == state

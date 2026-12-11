@@ -75,9 +75,11 @@ def test_zero_code_end_to_end_auto_domain_on_unseen_swimmer(tmp_path):
     assert s2["real_finished"] == 2
 
 
-def test_16_domain_scorecard_includes_humanoid():
-    assert len(DOMAIN_DEFAULTS) == 16
+def test_17_domain_scorecard_includes_humanoid_and_pusher():
+    assert len(DOMAIN_DEFAULTS) == 17
     assert "humanoid" in DOMAIN_DEFAULTS
-    rows = run_scorecard(["humanoid"], block_steps=1000, eval_real_envs=False)
-    assert len(rows) == 1
+    assert "pusher" in DOMAIN_DEFAULTS
+    rows = run_scorecard(["humanoid", "pusher"], block_steps=1000, eval_real_envs=False)
+    assert len(rows) == 2
     assert rows[0]["block_fps"] > 5_000.0
+    assert rows[1]["block_fps"] > 5_000.0

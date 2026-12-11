@@ -2,16 +2,18 @@
 
 RetroAGI is a domain-neutral framework (`retroagi/framework`) plus one package
 per game or robot (`retroagi/domains/<name>`). It currently runs across
-**sixteen registered domains** ([scorecard.md](scorecard.md),
-[results.md](results.md)) — Super Mario Bros (`smb`), seven Atari 2600 games
+**seventeen registered domains** ([scorecard.md](scorecard.md),
+[results.md](results.md), [paper.md](paper.md)) — Super Mario Bros (`smb`), seven Atari 2600 games
 (`pong`, `breakout`, `freeway`, `space_invaders`, `ms_pacman`, `asterix`,
 `riverraid`), two nonlinear Gymnasium ODEs (`mountain_car`, `pendulum`), and
-six MuJoCo continuous-torque robots (`reacher`, `hopper`, `half_cheetah`,
-`walker2d`, 3D 8-DOF `ant`, and 3D 17-DOF `humanoid`) — plus zero-code
-in-memory `AutoContinuousDomain` and `AutoPixelDomain` onboarding
-(`framework/onboard.py --train`) for unseen continuous and raw-RGB environments,
+seven MuJoCo continuous-torque robots (`reacher`, `hopper`, `half_cheetah`,
+`walker2d`, 3D 8-DOF `ant`, 3D 17-DOF `humanoid`, and 3D 7-DOF tabletop
+manipulation `pusher`) — plus zero-code
+in-memory `AutoContinuousDomain`, `AutoPixelDomain`, and `AutoCameraDomain` onboarding
+(`framework/onboard.py --train [--camera]`) for unseen continuous, raw-RGB, and camera-only environments,
 camera-only continuous kinematics (`--source pixels` on `pendulum` and
-`reacher`), and closed-loop surprise-triggered lifelong Stage 1 refinement
+`reacher`), self-supervised spatial-softmax visual keypoints (`framework/visual_keypoints.py`),
+and closed-loop surprise-triggered lifelong Stage 1 refinement
 (`framework/lifelong.py`).
 The framework knows nothing of any domain: it is given a domain by name and
 uses it only through the interfaces below. What all of it must be, in the
@@ -88,6 +90,7 @@ by frames ahead. [How general is it?](generalization.md) has the results.
 | `agent.py` | The one loop: read the state, let the controller press on, and when a choice has ended ask the chooser for the next. |
 | `chooser.py` | Picks by a continuous risk-sensitive trade-off over predicted outcomes (`mean + k * std` tail risk for ensembles), with a short memory of what was tried where. |
 | `world_distill.py` | Generic Stage 1 distillers: sparse SINDy ODEs, hybrid contact-switched multi-DOF ODEs, unified raw-RGB `discover_pixel_world()` across 5 Atari topologies, `CompiledCombatWorld`, learned contact interaction rules (`discover_pixel_interactions()` + `CompiledInteractionWorld`), scrolling corridor/shooter discovery (`discover_scrolling_world()` + `CompiledScrollingWorld`), and camera-only continuous visual kinematics (`discover_visual_kinematics()` / `extract_visual_kinematics()`). |
+| `visual_keypoints.py` | Transporter-style self-supervised spatial-softmax visual keypoint distiller (`SpatialKeypointNet`, `distill_visual_keypoints`, `distill_keypoint_world`) learning robot body keypoints from raw RGB video (zero state labels, zero color thresholds) and compiling them directly into `>400k fps` keypoint-space hybrid ODEs. |
 | `onboard.py` | Turnkey domain-agnostic Stage 1 + zero-code Stage 2 (`AutoContinuousDomain`, `AutoPixelDomain`, and camera-only `AutoCameraDomain` via `--camera --train`) auto-onboarding CLI for unseen Gymnasium, MuJoCo, and ALE Atari environments. |
 | `lifelong.py` | Closed-loop lifelong Stage 1 refinement: `SurpriseMonitor` + `refine_sparse_ode()` / `refine_hybrid_ode()` for continuous ODE shifts, plus `VisualSurpriseMonitor` + `refine_interaction_world()` for raw-RGB visual rule flips and novel hazards. |
 | `pretrain.py` | Multi-world shared Transformer trunk pretraining (`pretrain_shared_trunk`), cross-`ChoiceSpec` trunk loading (`load_pretrained_trunk`), and seed-matched few-shot transfer benchmarking. |
@@ -99,7 +102,7 @@ by frames ahead. [How general is it?](generalization.md) has the results.
 | `registry.py` | Domains by name, and their parts' alternatives (`--use`). |
 | `outcome_network.py` | A transformer over the state's tokens with a head per thing (plus heterogeneous uncertainty ensembles): every candidate's outcome in one pass. Its shape comes from the domain's `ChoiceSpec`; a saved network carries that spec and is checked against the domain when loaded. |
 | `pipeline.py` | Unified end-to-end Stage 1 (distill) + Stage 2 (sample, train, exam, zero-shot real play) CLI for any registered domain. |
-| `scorecard.py` | Unified 16-domain multi-seed (`mean ± std`) benchmark scorecard (Stage 1 FPS, fast-skill latency, zero-shot real play with non-aliased Atari starts) with zero domain imports. |
+| `scorecard.py` | Unified 17-domain multi-seed (`mean ± std`) benchmark scorecard (Stage 1 FPS, fast-skill latency, zero-shot real play with non-aliased Atari starts) with zero domain imports. |
 | `sampling.py` | Training data, measured: in practice worlds every candidate is played from a saved state by the domain's controller, then play goes on for 8 more choices (`--then`; none with 0, for a network that does not learn how the task ends) by the chooser whose play is sampled (what they come to recorded), and the state they reach kept, small: only the things present in it, and its candidates as one bit for each of the network's outputs (a few such states for every decision point; about 85 bytes for each choice sampled). |
 | `training.py` | Trains the outcome network on sampled outcomes, the task's end from the choices played on after each and, bootstrapped, from the kept states they reach (not with `--no-ends`: the network is then chosen by the priorities), and measures it on fresh ones. |
 | `practice.py` | Plays a domain's practice worlds and counts how they end. |
