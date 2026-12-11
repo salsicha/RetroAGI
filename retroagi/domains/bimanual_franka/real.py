@@ -8,11 +8,14 @@ from typing import Optional, Tuple
 import mujoco
 import numpy as np
 
+from retroagi.domains.franka_panda.distilled_world import franka_fk
 from retroagi.domains.franka_panda.real import (
     FRANKA_TORQUE_SCALE,
     make_franka_safety_limits,
+    triangulate_two_views,
 )
 from retroagi.framework.interfaces import Step
+from retroagi.framework.language import DEFAULT_STYLE, INSTR_WIDTH
 from retroagi.framework.robot_bridge import LatencyActionBuffer, SafetyShield
 
 from .distilled_world import (
@@ -23,6 +26,8 @@ from .distilled_world import (
     FRANKA_Q_MIN,
     FRANKA_Q_READY,
     OBS_DIM,
+    BimanualState,
+    world_to_arm_b_local,
 )
 
 
@@ -159,10 +164,12 @@ class BimanualFrankaWorld:
         seed: int = 0,
         max_steps: int = 380,
         use_safety_shield: bool = True,
+        camera_size: int = 64,
     ):
         self.level = level
         self.seed = int(seed)
         self.max_steps = int(max_steps)
+        self.camera_size = int(camera_size)
         self._rng = np.random.default_rng(self.seed)
 
         self.model = mujoco.MjModel.from_xml_string(BIMANUAL_MJCF)
@@ -183,6 +190,10 @@ class BimanualFrankaWorld:
         self.shield_b = SafetyShield(lim_b) if use_safety_shield else None
         self.latency_buf = LatencyActionBuffer(ACT_DIM, delay_steps=self.delay_steps)
         self._renderer: Optional[mujoco.Renderer] = None
+        self._cam_renderer: Optional[mujoco.Renderer] = None
+        self._mat_rgba_nom = self.model.mat_rgba.copy()
+        self._light_diffuse_nom = self.model.light_diffuse.copy()
+        self._light_pos_nom = self.model.light_pos.copy()
 
         self.handover_xyz = np.array([0.62, 0.0, 0.032], dtype=np.float64)
         self.goal_xyz = np.array([0.81, 0.0, 0.032], dtype=np.float64)
@@ -382,16 +393,237 @@ class BimanualFrankaWorld:
     def render_overview(self, width: int = 320, height: int = 240) -> Tuple[np.ndarray, np.ndarray]:
         if self._renderer is None:
             self._renderer = mujoco.Renderer(self.model, height=height, width=width)
+        self._renderer.disable_depth_rendering()
         self._renderer.update_scene(self.data, camera="cam_overview")
         img1 = self._renderer.render().copy()
         self._renderer.update_scene(self.data, camera="cam_top")
         img2 = self._renderer.render().copy()
         return img1, img2
 
+    def render_cameras_rgbd(
+        self,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Render calibrated dual RGB-D views (``cam_overview``, ``cam_top``) at ``camera_size``."""
+        if self._cam_renderer is None:
+            self._cam_renderer = mujoco.Renderer(
+                self.model, height=self.camera_size, width=self.camera_size
+            )
+        self._cam_renderer.disable_depth_rendering()
+        self._cam_renderer.update_scene(self.data, camera="cam_overview")
+        img1 = self._cam_renderer.render().copy()
+        self._cam_renderer.update_scene(self.data, camera="cam_top")
+        img2 = self._cam_renderer.render().copy()
+        self._cam_renderer.enable_depth_rendering()
+        self._cam_renderer.update_scene(self.data, camera="cam_overview")
+        dep1 = self._cam_renderer.render().astype(np.float32, copy=True)
+        self._cam_renderer.update_scene(self.data, camera="cam_top")
+        dep2 = self._cam_renderer.render().astype(np.float32, copy=True)
+        self._cam_renderer.disable_depth_rendering()
+        return img1, dep1, img2, dep2
+
+    def camera_matrices(self, cam_name: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return pinhole intrinsics ``K``, camera position, and ``R_c2w`` for ``cam_name``."""
+        cid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, cam_name)
+        fovy = float(self.model.cam_fovy[cid])
+        h = w = float(self.camera_size)
+        f = 0.5 * h / np.tan(np.deg2rad(fovy) * 0.5)
+        K = np.array([[f, 0.0, w * 0.5], [0.0, f, h * 0.5], [0.0, 0.0, 1.0]], dtype=np.float64)
+        cam_pos = self.data.cam_xpos[cid].copy()
+        R_c2w = self.data.cam_xmat[cid].reshape(3, 3).copy()
+        return K, cam_pos, R_c2w
+
     def close(self) -> None:
-        if self._renderer is not None:
-            try:
-                self._renderer.close()
-            except Exception:
-                pass
-            self._renderer = None
+        for attr in ("_renderer", "_cam_renderer"):
+            r = getattr(self, attr, None)
+            if r is not None:
+                try:
+                    r.close()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+
+def apply_visual_shift_to_bimanual(
+    world: BimanualFrankaWorld, rng: Optional[np.random.Generator] = None
+) -> None:
+    """Apply severe VisualShift appearance/lighting perturbation to BimanualFrankaWorld."""
+    mats = ("puck_blue", "handover_gold", "goal_green", "obs_red", "tcp_a", "tcp_b")
+    if rng is None:
+        pal = {
+            "puck_blue": [0.85, 0.52, 0.14, 1.0],
+            "handover_gold": [0.22, 0.55, 0.88, 0.95],
+            "goal_green": [0.82, 0.20, 0.72, 0.95],
+            "obs_red": [0.20, 0.60, 0.65, 1.0],
+            "tcp_a": [0.20, 0.80, 0.72, 1.0],
+            "tcp_b": [0.88, 0.36, 0.16, 1.0],
+        }
+        for name, rgba in pal.items():
+            mid = mujoco.mj_name2id(world.model, mujoco.mjtObj.mjOBJ_MATERIAL, name)
+            if mid >= 0:
+                world.model.mat_rgba[mid] = rgba
+        world.model.light_diffuse[0] = [0.64, 0.62, 0.70]
+        world.model.light_pos[0] = [0.42, -0.35, 1.65]
+    else:
+        for name in mats:
+            mid = mujoco.mj_name2id(world.model, mujoco.mjtObj.mjOBJ_MATERIAL, name)
+            if mid >= 0:
+                world.model.mat_rgba[mid] = [
+                    float(rng.uniform(0.10, 0.95)),
+                    float(rng.uniform(0.10, 0.95)),
+                    float(rng.uniform(0.10, 0.95)),
+                    1.0,
+                ]
+        d = float(rng.uniform(0.52, 1.05))
+        world.model.light_diffuse[0] = [
+            d,
+            d * float(rng.uniform(0.90, 1.06)),
+            d * float(rng.uniform(0.90, 1.08)),
+        ]
+        world.model.light_pos[0] = [
+            float(rng.uniform(0.30, 0.95)),
+            float(rng.uniform(-0.45, 0.45)),
+            float(rng.uniform(1.40, 2.20)),
+        ]
+    mujoco.mj_forward(world.model, world.data)
+
+
+class BimanualVisionEdgeSource:
+    """Zero-PyTorch 4-ch RGB-D Vision-Only StateSource for 16-DOF Bimanual Dual-Franka
+    (``--source vision_edge``): reads ONLY joint/gripper encoders ``(q_a, qd_a, g_a, q_b, qd_b, g_b)``,
+    computes exact dual-arm analytical FK (``franka_fk`` + 180-deg Arm B transform), and
+    triangulates 3D ``(puck, handover_pad, goal_pad, barrier)`` strictly from calibrated
+    ``cam_overview`` + ``cam_top`` RGB-D images (zero simulator object/pad/barrier reads!)."""
+
+    TARGET_NAMES = ("puck", "handover", "goal", "obstacle")
+
+    def __init__(self, bundle_path="artifacts/bimanual_franka/vision_edge.npz"):
+        from retroagi.framework.vision_edge import DualViewVisionEdgeBundle
+
+        self.bundle = DualViewVisionEdgeBundle.load(bundle_path)
+        self.reset()
+
+    def reset(self) -> None:
+        self._puck = np.array([0.425, 0.0, 0.032], dtype=np.float64)
+        self._seen_puck = False
+        self._handover = np.array([0.62, 0.0, 0.032], dtype=np.float64)
+        self._seen_ho = False
+        self._goal = np.array([0.81, 0.0, 0.032], dtype=np.float64)
+        self._seen_goal = False
+        self._obstacle: Tuple[float, float, float, float] = (0.52, 0.0, 0.052, 1.0)
+        self._holding_by: int = 0  # 0=none, 1=Arm A, 2=Arm B
+        self._need_relocalize: bool = False
+
+    def acted(self, action) -> None:
+        pass
+
+    def read(self, world: BimanualFrankaWorld) -> BimanualState:
+        cam1 = world.camera_matrices("cam_overview")
+        cam2 = world.camera_matrices("cam_top")
+        img1, dep1, img2, dep2 = world.render_cameras_rgbd()
+        if self.bundle.front.in_channels == 4:
+            uv1, pr1 = self.bundle.front.predict(img1, dep1)
+            uv2, pr2 = self.bundle.side.predict(img2, dep2)
+        else:
+            uv1, pr1 = self.bundle.front.predict(img1)
+            uv2, pr2 = self.bundle.side.predict(img2)
+
+        # 1. Exact dual-arm analytical FK from joint encoders (zero MuJoCo site reads)
+        qa = world.data.qpos[7:14].copy()
+        qda = world.data.qvel[6:13].copy()
+        qb = world.data.qpos[16:23].copy()
+        qdb = world.data.qvel[15:22].copy()
+        eea = franka_fk(qa)
+        eeb = world_to_arm_b_local(franka_fk(qb))
+        ga = float(world.gripper_a)
+        gb = float(world.gripper_b)
+
+        # 2. Static pads & barrier from stereo RGB-D VisionEdge
+        if pr1[3] > 0.50 and pr2[3] > 0.50:
+            p_obs = triangulate_two_views(tuple(uv1[3]), cam1, tuple(uv2[3]), cam2)
+            if 0.35 < float(p_obs[0]) < 0.72 and abs(float(p_obs[1])) < 0.25:
+                self._obstacle = (float(p_obs[0]), float(p_obs[1]), 0.052, 1.0)
+
+        if pr1[1] > 0.50 and pr2[1] > 0.50:
+            p_ho = triangulate_two_views(tuple(uv1[1]), cam1, tuple(uv2[1]), cam2)
+            p_ho = np.clip([p_ho[0], p_ho[1], 0.032], [0.54, -0.20, 0.032], [0.70, 0.20, 0.032])
+            if not self._seen_ho:
+                self._handover = p_ho
+                self._seen_ho = True
+            elif float(np.linalg.norm(p_ho[:2] - self._handover[:2])) < 0.05:
+                self._handover = 0.85 * self._handover + 0.15 * p_ho
+
+        if pr1[2] > 0.50 and pr2[2] > 0.50:
+            p_g = triangulate_two_views(tuple(uv1[2]), cam1, tuple(uv2[2]), cam2)
+            p_g = np.clip([p_g[0], p_g[1], 0.032], [0.70, -0.25, 0.032], [0.92, 0.25, 0.032])
+            if not self._seen_goal:
+                self._goal = p_g
+                self._seen_goal = True
+            elif float(np.linalg.norm(p_g[:2] - self._goal[:2])) < 0.05:
+                self._goal = 0.85 * self._goal + 0.15 * p_g
+
+        # 3. Dynamic puck belief with dual-arm grasp tracking + stereo visual verification
+        anc_a = eea - np.array([0.0, 0.0, 0.052], dtype=np.float64)
+        anc_b = eeb - np.array([0.0, 0.0, 0.052], dtype=np.float64)
+        if self._holding_by == 1 and ga >= 0.042:
+            self._holding_by = 0
+            self._need_relocalize = True
+            self._puck = np.array([self._puck[0], self._puck[1], 0.032], dtype=np.float64)
+        if self._holding_by == 2 and gb >= 0.042:
+            self._holding_by = 0
+            self._need_relocalize = True
+            self._puck = np.array([self._puck[0], self._puck[1], 0.032], dtype=np.float64)
+
+        seen_both = pr1[0] > 0.50 and pr2[0] > 0.50
+        p_vis = None
+        if seen_both:
+            pv = triangulate_two_views(tuple(uv1[0]), cam1, tuple(uv2[0]), cam2)
+            z_e = 0.032 if pv[2] < 0.072 else float(np.clip(pv[2], 0.030, 0.34))
+            p_vis = np.clip(
+                np.array([pv[0], pv[1], z_e], dtype=np.float64),
+                [0.25, -0.35, 0.030],
+                [0.95, 0.35, 0.34],
+            )
+
+        if self._holding_by == 0:
+            if ga < 0.039 and self._seen_puck and float(np.linalg.norm(self._puck - anc_a)) < 0.082:
+                self._holding_by = 1
+            elif (
+                gb < 0.039 and self._seen_puck and float(np.linalg.norm(self._puck - anc_b)) < 0.082
+            ):
+                self._holding_by = 2
+
+        if self._holding_by in (1, 2):
+            anc = anc_a if self._holding_by == 1 else anc_b
+            self._puck = np.clip(anc, [0.25, -0.35, 0.030], [0.95, 0.35, 0.34])
+        elif p_vis is not None:
+            if not self._seen_puck:
+                self._puck = p_vis
+                self._seen_puck = True
+            elif self._need_relocalize:
+                clear_a = float(np.linalg.norm(eea[:2] - p_vis[:2])) > 0.06
+                clear_b = float(np.linalg.norm(eeb[:2] - p_vis[:2])) > 0.06
+                if clear_a and clear_b and p_vis[2] <= 0.065:
+                    self._puck = p_vis
+                    self._need_relocalize = False
+            else:
+                hover_a = float(np.linalg.norm(eea[:2] - self._puck[:2])) < 0.16 and eea[2] > 0.075
+                hover_b = float(np.linalg.norm(eeb[:2] - self._puck[:2])) < 0.16 and eeb[2] > 0.075
+                if hover_a or hover_b:
+                    jump = float(np.linalg.norm(p_vis - self._puck))
+                    if jump < 0.015 and p_vis[2] < 0.060:
+                        self._puck = 0.85 * self._puck + 0.15 * p_vis
+                elif p_vis[2] <= 0.065:
+                    self._puck = 0.55 * self._puck + 0.45 * p_vis
+
+        obs = np.concatenate(
+            [qa, qda, eea, qb, qdb, eeb, self._puck, self._handover, self._goal]
+        ).astype(np.float64)
+        return BimanualState(
+            obs=obs,
+            obstacle=self._obstacle,
+            gripper_a=ga,
+            gripper_b=gb,
+            instruction=(0.0,) * INSTR_WIDTH,
+            style=DEFAULT_STYLE,
+            decidable=True,
+        )

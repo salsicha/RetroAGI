@@ -118,6 +118,9 @@ CONSOLE_HTML = """<!doctype html>
         <option value="unitree_go2:ObstacleCourse:vision">Unitree Go2 ObstacleCourse (DepthCam)</option>
         <option value="unitree_go2:HardwareReal:memory">Unitree Go2 HardwareReal</option>
         <option value="unitree_go2:SlipperyPush:memory">Unitree Go2 SlipperyPush (22N kicks)</option>
+        <option value="bimanual_franka:Handover:vision_edge">Bimanual Dual-Franka 16-DOF (RGB-D VisionEdge)</option>
+        <option value="bimanual_franka:Handover:memory">Bimanual Dual-Franka 16-DOF (Memory)</option>
+        <option value="bimanual_franka:HardwareReal:memory">Bimanual Dual-Franka HardwareReal (20ms delay)</option>
       </select>
       <select id="llmMode">
         <option value="off">LLM: Local (<0.05ms)</option>
@@ -135,6 +138,7 @@ CONSOLE_HTML = """<!doctype html>
       <span class="pill" onclick="setMission('franka_panda:MultiObject:pixels','First pick up the blue puck and place it on the green pad, then pick up the amber block and place it on the purple pad')">Franka Vision MultiObject</span>
       <span class="pill" onclick="setMission('unitree_go2:ObstacleCourse:vision','First step high over the curb for 65 steps, then sidestep left around hazards for 75 steps, finally walk carefully for 70 steps')">Go2 DepthCam 3-Step</span>
       <span class="pill" onclick="setMission('franka_panda:HardwareReal:memory','Push the blue puck gently and softly to the green pad')">Option 4 Gentle Push</span>
+      <span class="pill" onclick="setMission('bimanual_franka:Handover:vision_edge','First carefully lift the puck over the barrier with Arm A to the handover pad, then gently deliver it to the green pad with Arm B')">Bimanual 16-DOF Handover (RGB-D)</span>
     </div>
     <img id="cam" alt="Live camera feed"/>
     <div class="kv">
@@ -363,6 +367,9 @@ class ConsoleSession:
             if self.domain_name == "franka_panda":
                 f_front, f_side = self.world.render_cameras()
                 img = np.hstack([f_front, f_side])
+            elif self.domain_name == "bimanual_franka":
+                f_ov, f_top = self.world.render_overview(200, 150)
+                img = np.hstack([f_ov, f_top])
             else:
                 rgb = self.world.render(size=160)
                 depth = self.world.render_front_depth(size=160)
@@ -401,22 +408,25 @@ class ConsoleSession:
         self.dom, mc = self._get_domain_and_choosers(self.domain_name)
         self.world = self.dom.real_world(self.level)
         if hasattr(self.world, "camera_size"):
-            self.world.camera_size = 96
+            self.world.camera_size = 64 if self.source_name == "vision_edge" else 96
         self.world.reset(seed=self.seed)
         self.src = self.dom.source(self.source_name, self.level)
         self.src.reset()
         self.ctrl = self.dom.controller()
         base_ch = mc(self.dom.modes[0])
         self.guided = LanguageGuidedChooser(base_ch)
-        act_dim = 7 if self.domain_name == "franka_panda" else 12
-        self.adapter = EdgeLifelongAdapter(
-            deepcopy(self.ctrl.model),
-            act_dim=act_dim,
-            threshold_ratio=1.35,
-            window=12,
-            min_buffer=18,
-            warmup_steps=14,
-        )
+        if hasattr(self.ctrl.model, "predict_next"):
+            act_dim = 7 if self.domain_name == "franka_panda" else 12
+            self.adapter = EdgeLifelongAdapter(
+                deepcopy(self.ctrl.model),
+                act_dim=act_dim,
+                threshold_ratio=1.35,
+                window=12,
+                min_buffer=18,
+                warmup_steps=14,
+            )
+        else:
+            self.adapter = None
         self.plan = []
         self.step_idx = 0
         self.step_elapsed = 0
@@ -481,6 +491,10 @@ class ConsoleSession:
         self.running = False
         if getattr(self.world, "shield", None) is not None:
             self.world.shield.trigger_estop("operator_console_estop")
+        for s_attr in ("shield_a", "shield_b"):
+            sh = getattr(self.world, s_attr, None)
+            if sh is not None:
+                sh.trigger_estop("operator_console_estop")
         self.logs.append("[E-STOP] Operator E-STOP latched; passive damping enforced.")
         return self._snapshot_locked()
 
@@ -492,6 +506,9 @@ class ConsoleSession:
             self.world.model.dof_damping[6:13] *= 1.7
             self.world.model.dof_frictionloss[6:13] *= 1.9
             self.logs.append("[fault] Franka -42% torque droop + 1.9x joint drag injected!")
+        elif self.domain_name == "bimanual_franka":
+            self.world.torque_droop = 0.65
+            self.logs.append("[fault] Bimanual -35% dual-arm torque droop injected!")
         else:
             self.world.torque_droop = 0.72
             self.world.model.geom_friction[0, 0] = 0.45
@@ -562,9 +579,14 @@ class ConsoleSession:
 
     def _snapshot_locked(self) -> dict:
         shield = getattr(self.world, "shield", None)
-        clips = (
-            int(shield.stats.torque_clips + shield.stats.slew_clips) if shield is not None else 0
-        )
+        if shield is not None:
+            clips = int(shield.stats.torque_clips + shield.stats.slew_clips)
+        else:
+            clips = 0
+            for s_attr in ("shield_a", "shield_b"):
+                sh = getattr(self.world, s_attr, None)
+                if sh is not None:
+                    clips += int(sh.stats.torque_clips + sh.stats.slew_clips)
         snap = {
             "domain": self.domain_name,
             "level": self.level,

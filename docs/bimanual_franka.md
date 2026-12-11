@@ -27,6 +27,13 @@ Evaluated in a clean subprocess (`"torch" not in sys.modules`) with zero online 
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **`Handover`** (10 seeds) | `0` | **`10/10` (100%)** | **`9/10` (90%)** | **`0/10`** | `311.2` |
 | **`HardwareReal`** (5 seeds, 20 ms latency + mismatch) | `0` | **`5/5` (100%)** | **`5/5` (100%)** | **`0/5`** | `350.8` |
+| **Native C99 Closed-Loop `Handover`** (5 seeds, `COutcomePredictor` + dual `CSkillRunner`) | `0` | **`5/5` (100%)** | **`5/5` (100%)** | **`0/5`** | — |
+| **Vision-Only RGB-D + Language (`--source vision_edge`, Option 3+4 gentle style)** | `0` | **`5/5` (100%)** | **`3/5` (60%)** | **`0/5`** | — |
+
+## Vision-Only RGB-D (`--source vision_edge`), Language Missions & Live Console (`v1.7`)
+
+- **Stereo 4-ch RGB-D `VisionEdge` (`artifacts/bimanual_franka/vision_edge.npz`, `269.7 KB`):** Trained on 4,000 `cam_overview` + `cam_top` RGB-D pairs (`0.169 px` / `0.220 px` MAE, `5.72e-6 px` C99 parity) paired with exact dual-arm analytical FK (`0.0000 m` error) and forearm-occlusion belief gating (`1.3 mm` tabletop puck lock, zero simulator object/pad/barrier reads).
+- **Natural-language cooperative missions + live web console:** Wired into `InstructionCompiler` / `MissionExecutor` (*"First carefully lift the puck over the barrier with Arm A to the handover pad, then gently deliver it to the green pad with Arm B"*) and `scripts/dev/mission_console.py` (live dual overview/top viewport, Stage 2 risk oracle bars, Arm B fault injector, and dual-shield E-STOP).
 
 ## Commands
 

@@ -142,6 +142,10 @@ artifacts/block_smb/full_curve_*
 /artifacts/bimanual_franka/*
 !/artifacts/bimanual_franka/distilled_world.json
 !/artifacts/bimanual_franka/pick_skill.json
+!/artifacts/bimanual_franka/vision_edge.npz
+/artifacts/block_mobile_manipulator/*
+/artifacts/mobile_manipulator/*
+!/artifacts/mobile_manipulator/distilled_world.json
 /artifacts/pretrain/
 /artifacts/onboard/
 /artifacts/reel/

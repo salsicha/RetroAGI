@@ -217,10 +217,18 @@ _INTENT_TO_KINDS: Dict[str, Tuple[str, ...]] = {
     "cautious": ("fine", "brace", "recover", "careful"),
     "left": ("route_left", "sidestep_left", "left"),
     "right": ("route_right", "sidestep_right", "right"),
-    "high_step": ("high_step", "lift_over", "jump", "leap"),
-    "grasp": ("lift_over", "grasp_carry", "grasp", "pick"),
-    "hold": ("hold", "brace", "recover", "wait"),
-    "push": ("push", "trot", "approach"),
+    "high_step": ("high_step", "lift_over", "arm_a_handover", "jump", "leap"),
+    "grasp": (
+        "lift_over",
+        "grasp_carry",
+        "arm_a_handover",
+        "arm_b_deliver",
+        "pick_payload",
+        "grasp",
+        "pick",
+    ),
+    "hold": ("hold", "hold_safe", "retract_both", "brace", "recover", "wait"),
+    "push": ("push", "trot", "approach", "drive_pickup", "drive_dropoff"),
 }
 
 
@@ -332,7 +340,21 @@ class InstructionCompiler:
                 for k in _INTENT_TO_KINDS.get(intent_name, ()):
                     if (not avail_set or k in avail_set) and k not in prefer and k not in forbid:
                         prefer.append(k)
-        # Also match exact kind names mentioned verbatim
+        # Also match exact kind names & cooperative/mobile role aliases mentioned verbatim
+        _ROLE_ALIASES = (
+            ("arm a", "arm_a_handover"),
+            ("handover", "arm_a_handover"),
+            ("arm b", "arm_b_deliver"),
+            ("deliver", "arm_b_deliver"),
+            ("retract", "retract_both"),
+            ("drive to pickup", "drive_pickup"),
+            ("drive to drop", "drive_dropoff"),
+            ("place payload", "place_payload"),
+        )
+        for phrase, target_kind in _ROLE_ALIASES:
+            if phrase in pos_text and target_kind in avail_set and target_kind not in forbid:
+                if target_kind not in prefer:
+                    prefer.insert(0, target_kind)
         for k in available_kinds:
             if (k.replace("_", " ") in pos_text or k in pos_text) and k not in forbid:
                 if k not in prefer:
@@ -639,11 +661,21 @@ def _default_step_done(world, state, step: MissionStep, elapsed: int) -> bool:
     if getattr(world, "finished", False):
         return True
     if cond == "reached":
+        # Bimanual handover sub-goal when clause explicitly asks for handover / Arm A
+        if hasattr(state, "handover") and any(
+            w in step.directive.text.lower() for w in ("handover", "arm a", "arm_a")
+        ):
+            d_ho = float(np.linalg.norm(state.obj[:2] - state.handover[:2]))
+            z_ok = float(state.obj[2]) < 0.068
+            g_open = float(getattr(state, "gripper_a", 0.054)) > 0.042
+            return (d_ho < 0.072 and z_ok and g_open) or bool(
+                getattr(world, "handover_reached", False)
+            )
         # Check object->goal distance (and tabletop placement height for 3D pick-and-place)
         if hasattr(state, "obj") and hasattr(state, "goal"):
             d_xy = float(np.linalg.norm(state.obj[:2] - state.goal[:2]))
-            z_ok = float(state.obj[2]) < 0.065 if len(state.obj) >= 3 else True
-            return d_xy < 0.068 and z_ok
+            z_ok = float(state.obj[2]) < 0.063 if len(state.obj) >= 3 else True
+            return d_xy < 0.062 and z_ok
         return bool(getattr(world, "finished", False))
     if cond == "cleared_obstacle":
         if hasattr(state, "obstacle") and len(state.obstacle) >= 4 and state.obstacle[3] > 0.5:

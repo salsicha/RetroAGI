@@ -52,7 +52,7 @@ class BimanualFranka:
     ends = ("done", "reached", "infeasible", "timeout", "died", "finished")
     longest = 24
     pace = 0.25
-    sources = ("memory",)
+    sources = ("memory", "vision_edge")
     practices = ("handover", "arm_b_stage")
     scene_kinds = ("arm_b_stage",)
     parts = {
@@ -105,6 +105,10 @@ class BimanualFranka:
     def source(self, name: str, level: str = "Handover"):
         if name == "memory":
             return _TruthSource()
+        if name == "vision_edge":
+            from .real import BimanualVisionEdgeSource
+
+            return BimanualVisionEdgeSource()
         raise ValueError(f"Unknown bimanual_franka source: {name}")
 
     def controller(self) -> Controller:
