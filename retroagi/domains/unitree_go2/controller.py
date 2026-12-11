@@ -128,7 +128,7 @@ class Controller:
             ).reshape(ACT_DIM)
         else:
             obs = state.obs
-            scales = np.array([max(0.75, s) for s in scales_tup], dtype=np.float64)
+            scales = np.array([max(0.45, s) for s in scales_tup], dtype=np.float64)
             u_base = (
                 np.asarray(self._trot_exec.act(obs), dtype=np.float64).reshape(ACT_DIM)
                 if self._trot_exec is not None

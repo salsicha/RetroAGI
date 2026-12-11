@@ -79,7 +79,9 @@ class SurpriseMonitor:
         err = float(np.mean(np.abs(dy_t - dy_p)))
         self.total_steps += 1
         self._recent.append(err)
-        self._buffer.append(SurpriseTransition(x=x_a, u=u_a, dy=dy_t, mode=int(mode), reward=float(reward)))
+        self._buffer.append(
+            SurpriseTransition(x=x_a, u=u_a, dy=dy_t, mode=int(mode), reward=float(reward))
+        )
 
         win_err = float(np.mean(self._recent))
         if win_err > self.peak_window_err:
@@ -126,7 +128,9 @@ def refine_sparse_ode(
     before_preds = np.stack([base_ode.predict_delta(X[i], U[i]) for i in range(len(X))], axis=0)
     before_mae = float(np.mean(np.abs(before_preds - dY)))
 
-    refined = distill_sparse_ode(X, U, dY, trig_dims=trig_dims, search_freq=search_freq, threshold=threshold)
+    refined = distill_sparse_ode(
+        X, U, dY, trig_dims=trig_dims, search_freq=search_freq, threshold=threshold
+    )
     after_preds = np.stack([refined.predict_delta(X[i], U[i]) for i in range(len(X))], axis=0)
     after_mae = float(np.mean(np.abs(after_preds - dY)))
 
@@ -161,7 +165,10 @@ def refine_hybrid_ode(
 
     before_preds = np.stack(
         [
-            base_model.predict_delta(Phi[i], int(modes[i]) if int(modes[i]) in base_model._W else next(iter(base_model._W)))
+            base_model.predict_delta(
+                Phi[i],
+                int(modes[i]) if int(modes[i]) in base_model._W else next(iter(base_model._W)),
+            )
             for i in range(len(Phi))
         ],
         axis=0,
@@ -192,7 +199,9 @@ def refine_hybrid_ode(
     )
     after_preds = np.stack(
         [
-            refined.predict_delta(Phi[i], int(modes[i]) if int(modes[i]) in refined._W else next(iter(refined._W)))
+            refined.predict_delta(
+                Phi[i], int(modes[i]) if int(modes[i]) in refined._W else next(iter(refined._W))
+            )
             for i in range(len(Phi))
         ],
         axis=0,
@@ -230,9 +239,9 @@ def run_lifelong_cycle(
     eval_after_fn: Callable[[object], dict],
 ) -> LifelongReport:
     """Execute one complete closed-loop lifelong refinement cycle:
-      1. Deploy frozen agent while ``monitor`` measures real-vs-platonic surprise.
-      2. If surprise triggers, refine Stage 1 world model & adapt Stage 2 inside it.
-      3. Re-deploy the adapted agent and report before/after performance.
+    1. Deploy frozen agent while ``monitor`` measures real-vs-platonic surprise.
+    2. If surprise triggers, refine Stage 1 world model & adapt Stage 2 inside it.
+    3. Re-deploy the adapted agent and report before/after performance.
     """
     before = eval_before_fn(monitor)
     triggered = monitor.triggered_step is not None
@@ -348,11 +357,22 @@ def refine_interaction_world(
                 matched = cl
                 break
         if matched is None:
-            clusters.append({"rgbs": [ev.rgb], "rgb": ev.rgb, "deaths": int(ev.died), "rewards": int(ev.reward > 0 and not ev.died)})
+            clusters.append(
+                {
+                    "rgbs": [ev.rgb],
+                    "rgb": ev.rgb,
+                    "deaths": int(ev.died),
+                    "rewards": int(ev.reward > 0 and not ev.died),
+                }
+            )
         else:
             matched["rgbs"].append(ev.rgb)
             arr = np.asarray(matched["rgbs"], dtype=np.float64)
-            matched["rgb"] = (float(arr[:, 0].mean()), float(arr[:, 1].mean()), float(arr[:, 2].mean()))
+            matched["rgb"] = (
+                float(arr[:, 0].mean()),
+                float(arr[:, 1].mean()),
+                float(arr[:, 2].mean()),
+            )
             matched["deaths"] += int(ev.died)
             matched["rewards"] += int(ev.reward > 0 and not ev.died)
 
@@ -408,3 +428,170 @@ def refine_interaction_world(
         "refine_ms": round((time.perf_counter() - t0) * 1000.0, 3),
     }
 
+
+class EdgeLifelongAdapter:
+    """Zero-PyTorch real-time surprise monitor & millisecond online dynamics
+    refiner for deployed hybrid-ODE robot controllers (``unitree_go2``,
+    ``franka_panda``, or any domain exposing ``model.hybrid`` & ``online.rls``).
+
+    Runs strictly in pure NumPy at every control step:
+      1. Computes 1-step dynamics prediction residual against ``ctrl.model``.
+      2. When a physical fault / regime shift triggers ``SurpriseMonitor``
+         (e.g., broken leg actuator, sudden heavy payload, torque droop):
+           - Refines ``ctrl.model.hybrid`` in milliseconds via ``refine_hybrid_ode``.
+           - Widens passive RLS bounds & boosts covariance for rapid gain recovery.
+           - Returns a tightened Layer-2 ``risk_scale`` (< 1.0) during recovery.
+    """
+
+    def __init__(
+        self,
+        model,
+        *,
+        act_dim: int,
+        baseline_err: Optional[float] = None,
+        threshold_ratio: float = 1.65,
+        window: int = 16,
+        min_buffer: int = 24,
+        warmup_steps: int = 20,
+        rls_fault_bounds: Tuple[float, float] = (0.42, 1.48),
+        prior_weight: float = 0.08,
+        cooldown_steps: int = 35,
+    ):
+        self.model = model
+        self.act_dim = int(act_dim)
+        self.auto_baseline = baseline_err is None
+        self.warmup_steps = int(warmup_steps)
+        self.rls_fault_bounds = (float(rls_fault_bounds[0]), float(rls_fault_bounds[1]))
+        self.prior_weight = float(prior_weight)
+        self.cooldown_steps = int(cooldown_steps)
+        self.monitor = SurpriseMonitor(
+            baseline_err=float(baseline_err) if baseline_err is not None else 0.05,
+            threshold_ratio=threshold_ratio,
+            window=window,
+            min_buffer=min_buffer,
+        )
+        self._warmup_errs: List[float] = []
+        self._prev_obs: Optional[np.ndarray] = None
+        self._prev_u: Optional[np.ndarray] = None
+        self._last_refine_step: int = -10_000
+        self.refinements: int = 0
+        self.last_refine_info: Optional[dict] = None
+        self.risk_scale: float = 1.0
+        self.fault_active: bool = False
+
+    def reset(self) -> None:
+        self._prev_obs = None
+        self._prev_u = None
+        self._warmup_errs.clear()
+        self.monitor._recent.clear()
+        self.monitor._buffer.clear()
+        self.monitor.total_steps = 0
+        self.monitor.triggered_step = None
+        self.monitor.peak_window_err = 0.0
+        self._last_refine_step = -10_000
+        self.refinements = 0
+        self.last_refine_info = None
+        self.risk_scale = 1.0
+        self.fault_active = False
+
+    def _boost_controller_rls(
+        self, ctrl, recent_trs: Optional[List[SurpriseTransition]] = None
+    ) -> None:
+        online = getattr(ctrl, "online", None)
+        rls = getattr(online, "rls", None) if online is not None else None
+        if rls is None or not hasattr(rls, "channels"):
+            return
+        lo, hi = self.rls_fault_bounds
+        # Delay-invariant per-joint efficiency ratio from recent surprising transitions
+        n_ch = len(rls.channels)
+        gain_est = np.ones(n_ch, dtype=np.float64)
+        if recent_trs and len(recent_trs) >= 8:
+            # Estimate observed vs nominal velocity-change energy (invariant to 20-40ms lag)
+            dy_t = np.stack([tr.dy for tr in recent_trs], axis=0)
+            dy_p = np.stack([self.model.step(tr.x, tr.u) - tr.x for tr in recent_trs], axis=0)
+            # Match actuator-velocity block if obs has [q(d), qd(d), ...] (e.g. Franka d=7)
+            if dy_t.shape[1] >= 2 * n_ch:
+                vt = np.mean(np.abs(dy_t[:, n_ch : 2 * n_ch]), axis=0)
+                vp = np.mean(np.abs(dy_p[:, n_ch : 2 * n_ch]), axis=0)
+                ratio = np.where(vp > 1e-3, vt / np.maximum(vp, 1e-4), 1.0)
+                gain_est = np.clip(ratio, lo, hi)
+        for j, ch in enumerate(rls.channels):
+            if hasattr(ch, "lo") and ch.lo is not None:
+                ch.lo = np.full_like(ch.lo, lo, dtype=np.float64)
+            if hasattr(ch, "hi") and ch.hi is not None:
+                ch.hi = np.full_like(ch.hi, hi, dtype=np.float64)
+            if hasattr(ch, "P"):
+                ch.P = np.maximum(ch.P, 0.25 * np.eye(ch.P.shape[0], dtype=np.float64))
+            if hasattr(ch, "theta") and gain_est[j] < 0.85:
+                ch.theta[0] = float(np.clip(min(float(ch.theta[0]), float(gain_est[j])), lo, hi))
+
+    def step(self, obs: np.ndarray, u: np.ndarray, ctrl=None) -> dict:
+        """Observe current ``obs`` and action ``u`` (call right after reading obs
+        and before/after applying action). Triggers live pure-NumPy refinement
+        when residual surprise exceeds threshold."""
+        obs_a = np.asarray(obs, dtype=np.float64).ravel()
+        u_a = np.asarray(u, dtype=np.float64).ravel()[: self.act_dim]
+        refined_now = False
+        step_err = 0.0
+
+        if self._prev_obs is not None and self._prev_u is not None:
+            pred_next = self.model.step(self._prev_obs, self._prev_u)
+            dy_true = obs_a - self._prev_obs
+            dy_pred = pred_next - self._prev_obs
+            mode = int(self.model.mode(self._prev_obs)) if hasattr(self.model, "mode") else 0
+
+            if self.auto_baseline and len(self._warmup_errs) < self.warmup_steps:
+                step_err = float(np.mean(np.abs(dy_true - dy_pred)))
+                self._warmup_errs.append(step_err)
+                if len(self._warmup_errs) == self.warmup_steps:
+                    # Set robust baseline from nominal initial operation
+                    self.monitor.baseline_err = float(
+                        max(1e-3, np.median(self._warmup_errs) * 1.15)
+                    )
+            else:
+                step_err, surprised = self.monitor.observe(
+                    self._prev_obs,
+                    self._prev_u,
+                    dy_true,
+                    dy_pred,
+                    mode=mode,
+                )
+                if surprised:
+                    self.fault_active = True
+                    self.risk_scale = 0.50
+                    if self.monitor.total_steps - self._last_refine_step >= self.cooldown_steps:
+                        recent_trs = self.monitor.buffer[-max(32, self.monitor.min_buffer) :]
+                        new_hybrid, info = refine_hybrid_ode(
+                            self.model.hybrid,
+                            recent_trs,
+                            prior_weight=self.prior_weight,
+                        )
+                        if ctrl is not None:
+                            # Keep ctrl.online anchored to nominal dynamics so RLS measures
+                            # true torque droop (b_scales < 1) and actively compensates it!
+                            self._boost_controller_rls(ctrl, recent_trs)
+                        self.model.hybrid = new_hybrid
+                        self.refinements += 1
+                        self._last_refine_step = self.monitor.total_steps
+                        self.last_refine_info = info
+                        self.monitor.clear_trigger(
+                            new_baseline=max(
+                                self.monitor.baseline_err, float(info["after_mae"]) * 1.25
+                            )
+                        )
+                        refined_now = True
+                elif self.fault_active:
+                    # Relax conservative risk scale smoothly once residuals settle
+                    self.risk_scale = min(1.0, self.risk_scale + 0.02)
+
+        self._prev_obs = obs_a.copy()
+        self._prev_u = u_a.copy()
+        return {
+            "step_err": round(step_err, 5),
+            "window_err": round(self.monitor.window_err, 5),
+            "baseline_err": round(self.monitor.baseline_err, 5),
+            "fault_active": self.fault_active,
+            "refined_now": refined_now,
+            "refinements": self.refinements,
+            "risk_scale": round(self.risk_scale, 3),
+        }

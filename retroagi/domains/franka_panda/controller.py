@@ -180,7 +180,7 @@ class Controller:
         qd = state.obs[7:14]
 
         if kind == "lift_over" and self._pick_exec is not None:
-            scales = np.array([max(0.65, s) for s in scales_tup[:ARM_DIM]], dtype=np.float64)
+            scales = np.array([max(0.42, s) for s in scales_tup[:ARM_DIM]], dtype=np.float64)
             u_raw = np.asarray(
                 self._pick_exec.act(franka_pick_features(state.obs, state.gripper)),
                 dtype=np.float64,
@@ -212,7 +212,7 @@ class Controller:
             ).reshape(ACT_DIM)
         else:
             obs = state.obs
-            scales = np.array([max(0.65, s) for s in scales_tup[:ARM_DIM]], dtype=np.float64)
+            scales = np.array([max(0.42, s) for s in scales_tup[:ARM_DIM]], dtype=np.float64)
             obs_query = obs
             u_grip = -1.0  # fingers open by default for clean pushing
             if kind == "route_left":
