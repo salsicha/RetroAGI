@@ -1,6 +1,7 @@
 """Fast plain-arithmetic 12-DOF Unitree Go2 quadruped controller (zero MuJoCo,
 zero deep-learning imports)."""
 
+import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -15,34 +16,36 @@ from .distilled_world import (
     OnlineGo2Dynamics,
 )
 
-KINDS = ("trot", "sprint", "brace", "recover")
+KINDS = (
+    "trot",
+    "sprint",
+    "high_step",
+    "sidestep_left",
+    "sidestep_right",
+    "brace",
+    "recover",
+)
 
 CHOICES = (
     ("trot", 12),
-    ("trot", 20),
     ("sprint", 14),
+    ("high_step", 14),
+    ("sidestep_left", 14),
+    ("sidestep_right", 14),
     ("brace", 12),
     ("recover", 10),
 )
 
 
 def go2_skill_features(state: Go2State, kind: str) -> np.ndarray:
-    """Compact 53-D pure-NumPy feature vector for Unitree Go2's unified 12-DOF
-    compiled fast skill (37-D IMU+joints+phase + 12-D RLS + 4-D gait mode)."""
+    """Compact 56-D pure-NumPy feature vector for Unitree Go2's unified 12-DOF
+    compiled fast skill (37-D IMU+joints+phase + 12-D RLS + 7-D gait mode)."""
     obs = state.obs
     return np.concatenate(
         [
             obs.astype(np.float32),
             np.asarray(state.b_scales, dtype=np.float32),
-            np.array(
-                [
-                    1.0 if kind == "trot" else 0.0,
-                    1.0 if kind == "sprint" else 0.0,
-                    1.0 if kind == "brace" else 0.0,
-                    1.0 if kind == "recover" else 0.0,
-                ],
-                dtype=np.float32,
-            ),
+            np.array([1.0 if kind == k else 0.0 for k in KINDS], dtype=np.float32),
         ]
     ).astype(np.float32)
 
@@ -130,10 +133,30 @@ class Controller:
                 stab[li * 3 + 0] = -0.35 * roll
                 stab[li * 3 + 1] = -0.25 * pitch
 
+            phi = math.atan2(float(obs[35]), float(obs[36]))
             if kind == "trot":
-                u = u_base / scales
+                u = (0.96 * u_base + 0.22 * stab) / scales
             elif kind == "sprint":
-                u = (1.10 * u_base) / scales
+                u = (1.06 * u_base + 0.18 * stab) / scales
+            elif kind == "high_step":
+                # Swing calf lift + stance extension to clear 2.4-3.2 cm curbs cleanly
+                u = 0.88 * u_base + 0.35 * stab
+                for li, ph in enumerate((phi, phi + math.pi, phi + math.pi, phi)):
+                    s_ph, c_ph = math.sin(ph), math.cos(ph)
+                    if s_ph > 0.0:
+                        u[li * 3 + 1] += 0.12 * c_ph
+                        u[li * 3 + 2] -= 0.12 * s_ph
+                    else:
+                        u[li * 3 + 2] += 0.15 * (-s_ph)
+                u = u / scales
+            elif kind in ("sidestep_left", "sidestep_right"):
+                # Coordinated hip abduction/adduction gait to sidestep tall crates
+                sgn = 1.0 if kind == "sidestep_left" else -1.0
+                u = 0.94 * u_base + 0.28 * stab
+                for li, ph in enumerate((phi, phi + math.pi, phi + math.pi, phi)):
+                    s_ph = math.sin(ph)
+                    u[li * 3 + 0] += sgn * (0.42 if s_ph > 0.0 else -0.20)
+                u = u / scales
             elif kind == "brace":
                 u = (0.85 * u_base + 0.35 * stab) / scales
             else:  # recover

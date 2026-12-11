@@ -11,7 +11,7 @@ from retroagi.framework.fast_skill import CompiledSkillPolicy
 
 from .choices import Go2Choices, ScriptedGo2Chooser
 from .controller import Controller
-from .distilled_world import ACT_DIM, BlockGo2World, DistilledGo2Model, Go2State
+from .distilled_world import ACT_DIM, BlockGo2World, DistilledGo2Model, Go2State, depth_to_terrain
 
 DEFAULT_WORLD = Path("artifacts/unitree_go2/distilled_world.json")
 DEFAULT_TROT_SKILL = Path("artifacts/unitree_go2/trot_skill.json")
@@ -36,7 +36,31 @@ class _TruthSource:
             obs[5:17] += self._rng.normal(0.0, 0.015, 12)
             obs[17:23] += self._rng.normal(0.0, 0.04, 6)
         b_scales = tuple(float(x) for x in getattr(world, "b_scales", np.ones(ACT_DIM)))
-        return Go2State(obs=obs, b_scales=b_scales, decidable=True)
+        terrain = tuple(float(x) for x in getattr(world, "terrain", (0.0, 0.0, 0.0, 2.0, 0.0)))
+        return Go2State(obs=obs, b_scales=b_scales, terrain=terrain, decidable=True)
+
+
+class _DepthVisionSource:
+    """Onboard forward depth-camera perception source (zero ground-truth obstacle coords)."""
+
+    def __init__(self, size: int = 64):
+        self.size = int(size)
+
+    def reset(self) -> None:
+        pass
+
+    def acted(self, action) -> None:
+        pass
+
+    def read(self, world) -> Go2State:
+        obs = np.asarray(world.obs, dtype=np.float64).copy()
+        b_scales = tuple(float(x) for x in getattr(world, "b_scales", np.ones(ACT_DIM)))
+        if hasattr(world, "render_front_depth"):
+            depth = world.render_front_depth(self.size)
+            terrain = depth_to_terrain(depth, trunk_z=float(obs[0]))
+        else:
+            terrain = tuple(float(x) for x in getattr(world, "terrain", (0.0, 0.0, 0.0, 2.0, 0.0)))
+        return Go2State(obs=obs, b_scales=b_scales, terrain=terrain, decidable=True)
 
 
 class UnitreeGo2:
@@ -46,9 +70,9 @@ class UnitreeGo2:
     ends = ("done", "unstable", "infeasible", "timeout", "died", "finished")
     longest = 24
     pace = 0.25
-    sources = ("memory", "noisy")
-    practices = ("level", "recover")
-    scene_kinds = ("recover",)
+    sources = ("memory", "noisy", "vision")
+    practices = ("level", "recover", "obstacles")
+    scene_kinds = ("recover", "obstacles")
     parts = {
         "sim": {"clean": lambda: False, "noisy": lambda: True},
         "controller": {"analytic": lambda: "analytic", "distilled": lambda: "distilled"},
@@ -102,6 +126,8 @@ class UnitreeGo2:
             return _TruthSource(noisy=False)
         if name == "noisy":
             return _TruthSource(noisy=True)
+        if name == "vision":
+            return _DepthVisionSource(size=64)
         raise ValueError(f"Unknown unitree_go2 source: {name}")
 
     def controller(self) -> Controller:

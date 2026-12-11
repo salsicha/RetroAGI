@@ -5,13 +5,14 @@ from typing import List, Tuple
 import numpy as np
 
 from retroagi.framework.interfaces import Candidate
-from retroagi.framework.outcome_network import ChoiceSpec, Kind, TokenGroup
+from retroagi.framework.spec import ChoiceSpec, Kind, TokenGroup
 
 from .controller import CHOICES, Choice
 from .distilled_world import Go2State
 
 TRUNK_WIDTH = 13
 LEG_WIDTH = 8
+TERRAIN_WIDTH = 5
 
 SPEC = ChoiceSpec(
     groups=(
@@ -23,13 +24,20 @@ SPEC = ChoiceSpec(
             scale=(1.0,) * TRUNK_WIDTH,
         ),
         TokenGroup(name="legs", slots=4, width=LEG_WIDTH, heads=1, scale=(1.0,) * LEG_WIDTH),
+        TokenGroup(
+            name="terrain",
+            slots=0,
+            width=TERRAIN_WIDTH,
+            heads=1,
+            scale=(1.0,) * TERRAIN_WIDTH,
+        ),
     ),
     kinds=(Kind(name="gait", group=0, first=0, modifiers=len(CHOICES)),),
 )
 
 
 class Go2Choices:
-    """5 macro quadruped gaits + torso IMU & 4-leg relational token groups."""
+    """7 macro quadruped gaits + torso IMU, 4-leg, and 5-D terrain height-strip tokens."""
 
     spec = SPEC
     new_ground = 6.0
@@ -66,7 +74,18 @@ class Go2Choices:
             qd3 = o[23 + li * 3 : 23 + (li + 1) * 3] / 6.0
             sc = float(np.mean(state.b_scales[li * 3 : (li + 1) * 3]))
             legs[li] = [q3[0], q3[1], q3[2], qd3[0], qd3[1], qd3[2], sc, float(li) / 3.0]
-        return [trunk, legs], {}
+        hl, hc, hr, d_obs, y_obs = state.terrain
+        terrain = np.array(
+            [
+                hl * 10.0,
+                hc * 10.0,
+                hr * 10.0,
+                float(np.clip(d_obs, 0.0, 2.0)) * 0.5,
+                float(np.clip(y_obs, -1.0, 1.0)),
+            ],
+            dtype=np.float32,
+        )
+        return [trunk, legs, terrain], {}
 
     def place(self, state: Go2State) -> Tuple[float, None]:
         return float(state.vx * 20.0 + (state.z - 0.20) * 30.0), None
@@ -85,7 +104,7 @@ class Go2Choices:
 
 
 class ScriptedGo2Chooser:
-    """Simple exploration chooser used only for Stage 2 practice sampling."""
+    """Exploration chooser used only for Stage 2 practice sampling."""
 
     def __init__(self):
         self._rng = np.random.default_rng(0)
@@ -99,4 +118,9 @@ class ScriptedGo2Chooser:
             return Choice(k, h)
         if state.z < 0.23 or abs(float(state.quat[0])) < 0.85:
             return Choice("recover", 10)
+        hl, hc, hr, d_obs, y_obs = state.terrain
+        if hc >= 0.08 and d_obs < 0.80:
+            return Choice("sidestep_right" if y_obs >= 0.05 else "sidestep_left", 14)
+        if max(hl, hc, hr) >= 0.015 and d_obs < 0.65:
+            return Choice("high_step", 14)
         return Choice("trot", 12)

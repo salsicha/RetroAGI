@@ -20,8 +20,10 @@ from .distilled_world import (
     GO2_Q_MIN,
     GO2_Q_STAND,
     OBS_DIM,
+    compute_ego_terrain,
     go2_is_fallen,
     go2_step_reward,
+    sample_go2_obstacles,
 )
 
 GO2_QD_MAX = np.full(ACT_DIM, 14.0, dtype=np.float64)
@@ -66,15 +68,22 @@ UNITREE_GO2_MJCF = f"""
     <material name="go2_white" rgba="0.92 0.93 0.95 1"/>
     <material name="go2_dark" rgba="0.18 0.20 0.24 1"/>
     <material name="go2_foot" rgba="0.12 0.12 0.14 1"/>
+    <material name="curb_mat" rgba="0.92 0.56 0.12 1"/>
+    <material name="block_mat" rgba="0.82 0.18 0.18 1"/>
   </asset>
   <worldbody>
     <light pos="0 0 3.0" dir="0 0 -1" diffuse="0.88 0.88 0.88"/>
     <geom name="floor" type="plane" pos="0 0 0" size="40 40 0.1" contype="1" conaffinity="1" material="floor_mat" friction="0.95 0.01 0.001"/>
+    <geom name="obs_0" type="box" pos="10 0 -5" size="0.08 0.2 0.05" contype="1" conaffinity="1" material="curb_mat" friction="0.95 0.01 0.001"/>
+    <geom name="obs_1" type="box" pos="10 0 -5" size="0.08 0.2 0.05" contype="1" conaffinity="1" material="block_mat" friction="0.95 0.01 0.001"/>
+    <geom name="obs_2" type="box" pos="10 0 -5" size="0.08 0.2 0.05" contype="1" conaffinity="1" material="curb_mat" friction="0.95 0.01 0.001"/>
+    <geom name="obs_3" type="box" pos="10 0 -5" size="0.08 0.2 0.05" contype="1" conaffinity="1" material="block_mat" friction="0.95 0.01 0.001"/>
     <body name="trunk" pos="0 0 0.34">
       <freejoint name="root"/>
       <inertial pos="0 0 0" mass="6.92" diaginertia="0.035 0.095 0.11"/>
       <geom name="trunk_box" type="box" size="0.19 0.095 0.055" contype="1" conaffinity="1" material="go2_white"/>
       <camera name="track_cam" mode="trackcom" pos="0.2 -1.25 0.45" xyaxes="1 0 0 0 0.30 0.95" fovy="45"/>
+      <camera name="front_cam" pos="0.21 0 0.02" xyaxes="0 -1 0 0.28 0 0.96" fovy="62"/>
       {_leg_xml("FL", 0.193, 0.055)}
       {_leg_xml("FR", 0.193, -0.055)}
       {_leg_xml("RL", -0.193, 0.055)}
@@ -164,12 +173,17 @@ class UnitreeGo2World:
         self.data = mujoco.MjData(self.model)
         self.trunk_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "trunk")
         self.floor_gid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "floor")
+        self.obs_gids = [
+            mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, f"obs_{i}") for i in range(4)
+        ]
 
         self.delay_steps = 0
         self.pd_kp = 55.0
         self.pd_kd = 1.8
         self.torque_droop = 1.0
         self.push_force = 0.0
+        self.obstacles: tuple = ()
+        self.terrain: tuple = (0.0, 0.0, 0.0, 2.0, 0.0)
 
         if level == "HardwareReal":
             self.delay_steps = 1  # 20 ms IMU + command transport latency at 50 Hz
@@ -185,10 +199,15 @@ class UnitreeGo2World:
             self.model.body_inertia[self.trunk_id] *= 1.25
             self.model.dof_damping[6:] *= 1.25
             mujoco.mj_setConst(self.model, self.data)
+        elif level == "ObstacleCourse":
+            self.delay_steps = 1  # 20 ms hardware latency
+            self.torque_droop = 0.94  # realistic actuator droop on uneven obstacle course
+            self.model.dof_damping[6:] *= 1.15
 
         self.shield = SafetyShield(make_go2_safety_limits()) if use_safety_shield else None
         self.latency_buf = LatencyActionBuffer(ACT_DIM, delay_steps=self.delay_steps)
         self._renderer: Optional[mujoco.Renderer] = None
+        self._front_renderer: Optional[mujoco.Renderer] = None
 
         self.obs = np.zeros(OBS_DIM, dtype=np.float64)
         self.steps = 0
@@ -226,10 +245,33 @@ class UnitreeGo2World:
         self._renderer.update_scene(self.data, camera="track_cam")
         return self._renderer.render().copy()
 
+    def render_front_depth(self, size: int = 64) -> np.ndarray:
+        """Render forward egocentric depth map (meters) from Go2's nose camera."""
+        if self._front_renderer is None:
+            self._front_renderer = mujoco.Renderer(self.model, height=size, width=size)
+            self._front_renderer.enable_depth_rendering()
+        self._front_renderer.update_scene(self.data, camera="front_cam")
+        return self._front_renderer.render().copy()
+
+    def _apply_obstacles(self) -> None:
+        for i, gid in enumerate(self.obs_gids):
+            if i < len(self.obstacles):
+                ox, oy, hx, hy, h = self.obstacles[i]
+                self.model.geom_pos[gid] = [ox, oy, 0.5 * h]
+                self.model.geom_size[gid] = [hx, hy, 0.5 * h]
+                self.model.geom_rgba[gid] = (
+                    [0.82, 0.18, 0.18, 1.0] if h >= 0.10 else [0.92, 0.56, 0.12, 1.0]
+                )
+            else:
+                self.model.geom_pos[gid] = [10.0, 0.0, -5.0]
+                self.model.geom_size[gid] = [0.05, 0.05, 0.05]
+
     def reset(self, seed: Optional[int] = None) -> np.ndarray:
         if seed is not None:
             self.seed = int(seed)
         self._rng = np.random.default_rng(self.seed)
+        self.obstacles = sample_go2_obstacles(self._rng) if self.level == "ObstacleCourse" else ()
+        self._apply_obstacles()
         mujoco.mj_resetData(self.model, self.data)
         self.data.qpos[:3] = [0.0, 0.0, 0.32]
         self.data.qpos[3:7] = [1.0, 0.0, 0.0, 0.0]
@@ -246,6 +288,9 @@ class UnitreeGo2World:
 
         self.steps = 0
         self.obs = self._read_obs()
+        self.terrain = compute_ego_terrain(
+            float(self.data.qpos[0]), float(self.data.qpos[1]), self.data.qpos[3:7], self.obstacles
+        )
         self.score = 0.0
         self.x_pos = 0.0
         self.progress = 0.0
@@ -286,6 +331,9 @@ class UnitreeGo2World:
 
         self.steps += 1
         self.obs = self._read_obs()
+        self.terrain = compute_ego_terrain(
+            float(self.data.qpos[0]), float(self.data.qpos[1]), self.data.qpos[3:7], self.obstacles
+        )
         r = go2_step_reward(self.obs, u_safe.astype(np.float64))
         self.score += r
         self.x_pos = float(self.data.qpos[0])
@@ -300,9 +348,11 @@ class UnitreeGo2World:
         return Step(self.over, self.died, self.finished)
 
     def close(self) -> None:
-        if self._renderer is not None:
-            try:
-                self._renderer.close()
-            except Exception:
-                pass
-            self._renderer = None
+        for r in (self._renderer, self._front_renderer):
+            if r is not None:
+                try:
+                    r.close()
+                except Exception:
+                    pass
+        self._renderer = None
+        self._front_renderer = None

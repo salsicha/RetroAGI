@@ -28,6 +28,7 @@ GO2_ACT_SCALE = 0.55  # normalized u in [-1, +1] -> delta joint target (rad)
 class Go2State:
     obs: np.ndarray  # shape (37,)
     b_scales: Tuple[float, ...] = (1.0,) * ACT_DIM
+    terrain: Tuple[float, ...] = (0.0, 0.0, 0.0, 2.0, 0.0)  # h_L, h_C, h_R, d_obs, y_obs
     decidable: bool = True
 
     @property
@@ -53,7 +54,135 @@ class Go2State:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Go2State):
             return False
-        return np.allclose(self.obs, other.obs, atol=1e-6) and self.b_scales == other.b_scales
+        return (
+            np.allclose(self.obs, other.obs, atol=1e-6)
+            and self.b_scales == other.b_scales
+            and np.allclose(self.terrain, other.terrain, atol=1e-4)
+        )
+
+
+def compute_ego_terrain(
+    x: float,
+    y: float,
+    quat: np.ndarray,
+    obstacles: Tuple[Tuple[float, float, float, float, float], ...],
+) -> Tuple[float, float, float, float, float]:
+    """Compute 5-D egocentric terrain height-strip & obstacle token:
+    ``(h_left, h_center, h_right, d_obs, y_obs)`` from box obstacles
+    ``(ox, oy, hx, hy, height)`` in world coordinates."""
+    if not obstacles:
+        return (0.0, 0.0, 0.0, 2.0, 0.0)
+    qw, qx, qy, qz = float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3])
+    yaw = math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
+    cy, sy = math.cos(yaw), math.sin(yaw)
+
+    h_l = 0.0
+    h_c = 0.0
+    h_r = 0.0
+    best_d = 2.0
+    best_y = 0.0
+    for ox, oy, hx, hy, h in obstacles:
+        rx = ox - x
+        ry = oy - y
+        dx = cy * rx + sy * ry
+        dy = -sy * rx + cy * ry
+        front_d = dx - hx
+        back_d = dx + hx
+        # Check if obstacle intersects forward ego strip [0.02, 0.85] m ahead
+        if back_d > 0.02 and front_d < 0.85:
+            if abs(dy - 0.20) <= hy + 0.09:
+                h_l = max(h_l, h)
+            if abs(dy) <= hy + 0.11:
+                h_c = max(h_c, h)
+            if abs(dy + 0.20) <= hy + 0.09:
+                h_r = max(h_r, h)
+        # Nearest upcoming obstacle within path corridor
+        if back_d > -0.05 and front_d < best_d and abs(dy) <= hy + 0.45:
+            best_d = max(0.0, front_d)
+            best_y = 0.0 if hy >= 0.45 else dy
+    return (
+        float(h_l),
+        float(h_c),
+        float(h_r),
+        float(np.clip(best_d, 0.0, 2.0)),
+        float(np.clip(best_y, -1.0, 1.0)),
+    )
+
+
+def depth_to_terrain(
+    depth: np.ndarray, trunk_z: float = 0.30, fovy_deg: float = 62.0
+) -> Tuple[float, float, float, float, float]:
+    """Color-free 3D pinhole projection from Go2's nose depth camera (front_cam)
+    into the 5-D egocentric terrain height-strip ``(h_L, h_C, h_R, d_obs, y_obs)``."""
+    h_px, w_px = depth.shape
+    f = 0.5 * h_px / math.tan(math.radians(fovy_deg) * 0.5)
+    v, u = np.mgrid[0:h_px, 0:w_px]
+    xc = ((u - (w_px - 1) * 0.5) / f) * depth
+    yc = (((h_px - 1) * 0.5 - v) / f) * depth
+    zc = -depth
+    # front_cam pose relative to trunk: pos=(0.21, 0, 0.02), xyaxes=(0,-1,0; 0.28,0,0.96)
+    x_ego = 0.21 + 0.28 * yc - 0.96 * zc
+    y_ego = -xc
+    z_ego = (trunk_z + 0.02) + 0.96 * yc + 0.28 * zc
+    mask = (
+        (depth > 0.10)
+        & (depth < 2.2)
+        & (x_ego > 0.15)
+        & (x_ego < 1.35)
+        & (z_ego > 0.012)
+        & (z_ego < 0.35)
+    )
+    if not np.any(mask):
+        return (0.0, 0.0, 0.0, 2.0, 0.0)
+    xe, ye, ze = x_ego[mask], y_ego[mask], z_ego[mask]
+    near = xe < 1.05
+
+    def _strip(y0: float, y1: float) -> float:
+        m = near & (ye >= y0) & (ye <= y1)
+        return float(np.percentile(ze[m], 90)) if np.count_nonzero(m) >= 3 else 0.0
+
+    h_l = _strip(0.10, 0.35)
+    h_c = _strip(-0.14, 0.14)
+    h_r = _strip(-0.35, -0.10)
+    corridor = np.abs(ye) < 0.45
+    if np.any(corridor):
+        d_obs = float(np.percentile(xe[corridor], 5))
+        close = corridor & (xe <= d_obs + 0.20)
+        y_span = (
+            float(np.max(ye[close]) - np.min(ye[close])) if np.count_nonzero(close) >= 3 else 0.0
+        )
+        y_obs = 0.0 if y_span > 0.55 else float(np.median(ye[close]))
+    else:
+        d_obs, y_obs = 2.0, 0.0
+    return (
+        float(h_l),
+        float(h_c),
+        float(h_r),
+        float(np.clip(d_obs, 0.0, 2.0)),
+        float(np.clip(y_obs, -1.0, 1.0)),
+    )
+
+
+def sample_go2_obstacles(
+    rng: np.random.Generator,
+) -> Tuple[Tuple[float, float, float, float, float], ...]:
+    """Generate a randomized course of alternating low curb steps (2.4-3.0 cm,
+    require high_step) and tall narrow crates (16-20 cm, require sidestep) along
+    x in [0.54, 2.0] m."""
+    obs_list = []
+    x_cur = float(rng.uniform(0.54, 0.66))
+    first_curb = bool(rng.integers(0, 2) == 0)
+    for i in range(3):
+        is_curb = (i % 2 == 0) if first_curb else (i % 2 == 1)
+        if is_curb:
+            h = float(rng.uniform(0.024, 0.030))
+            obs_list.append((x_cur, 0.0, 0.06, 0.85, h))
+        else:
+            h = float(rng.uniform(0.16, 0.20))
+            oy = float(rng.choice([-1.0, 1.0]) * rng.uniform(0.0, 0.08))
+            obs_list.append((x_cur, oy, 0.08, 0.14, h))
+        x_cur += float(rng.uniform(0.60, 0.72))
+    return tuple(obs_list)
 
 
 def go2_mode(obs: np.ndarray, z_thresh: float = 0.25) -> int:
@@ -225,6 +354,9 @@ class BlockGo2World:
         self.steps = 0
         self.score = 0.0
         self.x_pos = 0.0
+        self.y_pos = 0.0
+        self.obstacles: Tuple[Tuple[float, float, float, float, float], ...] = ()
+        self.terrain: Tuple[float, ...] = (0.0, 0.0, 0.0, 2.0, 0.0)
         self.progress = 0.0
         self.over = False
         self.died = False
@@ -266,6 +398,9 @@ class BlockGo2World:
         self.steps = 0
         self.score = 0.0
         self.x_pos = 0.0
+        self.y_pos = 0.0
+        self.obstacles = sample_go2_obstacles(self._rng) if self.kind == "obstacles" else ()
+        self.terrain = compute_ego_terrain(self.x_pos, self.y_pos, self.obs[1:5], self.obstacles)
         self.progress = 0.0
         self.over = False
         self.died = False
@@ -288,9 +423,44 @@ class BlockGo2World:
                 # Synthetic lateral push disturbance
                 self.obs[18] += float(self._rng.choice([-1.0, 1.0]) * 0.25)
 
+        # Lateral steering response from hip abduction commands (for sidestep obstacle avoidance)
+        hip_mean = float(np.mean(u_eff[0::3]))
+        if abs(hip_mean) > 0.06:
+            self.obs[18] = float(np.clip(self.obs[18] + 0.16 * hip_mean, -1.2, 1.2))
+
+        self.x_pos += float(self.obs[17]) * self.model.dt
+        self.y_pos += float(self.obs[18]) * self.model.dt
+
+        # Physical curb-trip & tall-box collision dynamics in BlockGo2World
+        if self.obstacles:
+            # High-step signature: stance calf extension + swing calf tuck spread
+            calf_spread = float(np.max(u_eff[2::3]) - np.min(u_eff[2::3]))
+            for ox, oy, hx, hy, h in self.obstacles:
+                dx = ox - self.x_pos
+                dy = oy - self.y_pos
+                if h >= 0.08:
+                    # Tall crate: colliding with front/side trunk stops robot and tips it
+                    if abs(dx) < hx + 0.21 and abs(dy) < hy + 0.15:
+                        self.obs[17] *= 0.08
+                        self.obs[0] -= 0.045
+                        self.obs[1] = max(0.55, self.obs[1] - 0.10)
+                        self.x_pos = min(self.x_pos, ox - hx - 0.19)
+                else:
+                    # Low 2.5 cm curb: cleared cleanly by high_step (calf_spread > 0.28), else stub!
+                    if -hx - 0.05 < dx < hx + 0.22 and abs(dy) < hy + 0.12:
+                        if calf_spread < 0.28:
+                            self.obs[17] *= 0.20
+                            self.obs[0] -= 0.025
+                            self.obs[1] = max(0.62, self.obs[1] - 0.06)
+                            self.x_pos = min(self.x_pos, ox - hx - 0.16)
+            self.terrain = compute_ego_terrain(
+                self.x_pos, self.y_pos, self.obs[1:5], self.obstacles
+            )
+        else:
+            self.terrain = (0.0, 0.0, 0.0, 2.0, 0.0)
+
         r = go2_step_reward(self.obs, u_eff)
         self.score += r
-        self.x_pos += float(self.obs[17]) * self.model.dt
         self.progress = max(self.progress, self.x_pos * 25.0)
         self.steps += 1
 
@@ -311,6 +481,9 @@ class BlockGo2World:
             self.steps,
             self.score,
             self.x_pos,
+            self.y_pos,
+            self.obstacles,
+            self.terrain,
             self.progress,
             self.over,
             self.died,
@@ -327,6 +500,9 @@ class BlockGo2World:
             self.steps,
             self.score,
             self.x_pos,
+            self.y_pos,
+            self.obstacles,
+            self.terrain,
             self.progress,
             self.over,
             self.died,
