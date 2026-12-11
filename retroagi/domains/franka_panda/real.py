@@ -18,6 +18,7 @@ from .distilled_world import (
     FRANKA_Q_MIN,
     OBS_DIM,
     FrankaState,
+    franka_fk,
     franka_step_reward,
 )
 
@@ -692,39 +693,81 @@ def triangulate_two_views(
     return np.linalg.solve(A + 1e-6 * eye3, b)
 
 
-def _color_centroid(img: np.ndarray, kind: str) -> Optional[Tuple[float, float]]:
-    """Find 2D pixel centroid (u, v) of orange TCP, blue puck, or green goal in RGB frame."""
+def ray_intersect_plane(
+    uv: Tuple[float, float],
+    cam: Tuple[np.ndarray, np.ndarray, np.ndarray],
+    z_plane: float = 0.032,
+) -> np.ndarray:
+    """Intersect a single calibrated camera pixel ray with horizontal tabletop plane ``z = z_plane``."""
+    K, pos, R = cam
+    x_c = (uv[0] - K[0, 2]) / K[0, 0]
+    y_c = -(uv[1] - K[1, 2]) / K[1, 1]
+    d_w = R @ np.array([x_c, y_c, -1.0], dtype=np.float64)
+    if abs(float(d_w[2])) < 1e-6:
+        return np.array([0.50, 0.0, z_plane], dtype=np.float64)
+    t = (z_plane - float(pos[2])) / float(d_w[2])
+    return pos + t * d_w
+
+
+def _color_centroid_with_area(
+    img: np.ndarray, kind: str, min_pixels: int = 3
+) -> Optional[Tuple[float, float, int]]:
+    """Find 2D pixel centroid ``(u, v, n_pixels)`` for TCP, puck, block, pads, or barrier."""
     r = img[:, :, 0].astype(np.float32)
     g = img[:, :, 1].astype(np.float32)
     b = img[:, :, 2].astype(np.float32)
-    if kind == "tcp":  # orange-red
-        mask = (r > 115) & (r - g > 40) & (r - b > 50)
-    elif kind == "puck":  # vivid blue
-        mask = (b > 140) & (b - r > 70) & (b - g > 40)
-    else:  # green goal pad
+    if kind == "tcp":  # warm orange-red (distinguished from crimson barrier by g - b > 15)
+        mask = (r > 125) & (r - g > 42) & (r - b > 70) & (g - b > 15)
+    elif kind == "obstacle":  # crimson red barrier wall
+        mask = (r > 100) & (r - g > 55) & (r - b > 55) & (g - b <= 14)
+    elif kind == "puck":  # vivid blue cylinder
+        mask = (b > 130) & (b - r > 65) & (b - g > 30)
+    elif kind == "block":  # amber-gold cube
+        mask = (r > 140) & (g > 90) & (r - b > 80) & (g - b > 45) & (r - g < 85)
+    elif kind == "purple":  # purple alt goal pad
+        mask = (r > 85) & (b > 125) & (b - g > 50) & (r - g > 30)
+    else:  # green primary goal pad ("green" / "goal")
         mask = (g > 130) & (g - r > 55) & (g - b > 45)
     ys, xs = np.nonzero(mask)
-    if len(xs) < 2:
+    if len(xs) < min_pixels:
         return None
-    return float(xs.mean()), float(ys.mean())
+    return float(xs.mean()), float(ys.mean()), int(len(xs))
+
+
+def _color_centroid(
+    img: np.ndarray, kind: str, min_pixels: int = 3
+) -> Optional[Tuple[float, float]]:
+    res = _color_centroid_with_area(img, kind, min_pixels=min_pixels)
+    return (res[0], res[1]) if res is not None else None
 
 
 class FrankaCameraSource:
-    """Dual-camera RGB perception StateSource (``--source pixels``): reads joint
-    encoders ``(q, qd)`` and triangulates 3D ``(ee, obj, goal)`` STRICTLY from
-    calibrated ``cam_front`` + ``cam_side`` RGB images (zero ground-truth object
-    or TCP simulator reads!)."""
+    """Dual-camera 3D RGB perception StateSource (``--source pixels``): reads ONLY
+    joint/gripper encoders ``(q, qd, gripper)`` and triangulates full 3D
+    ``(ee, puck, block, green_pad, purple_pad, obstacle)`` STRICTLY from
+    calibrated ``cam_front`` + ``cam_side`` RGB images with single-view ray-plane
+    fallback, partial-occlusion area gating, and kinematic belief tracking across
+    gripper occlusions (zero ground-truth object, pad, or obstacle simulator reads!)."""
 
     def __init__(self, online_ref=None):
         self._online_ref = online_ref
-        self._last_ee = np.array([0.42, 0.0, 0.075], dtype=np.float64)
-        self._last_obj = np.array([0.49, 0.0, 0.032], dtype=np.float64)
-        self._last_goal = np.array([0.63, 0.0, 0.032], dtype=np.float64)
+        self.reset()
 
     def reset(self) -> None:
         self._last_ee = np.array([0.42, 0.0, 0.075], dtype=np.float64)
-        self._last_obj = np.array([0.49, 0.0, 0.032], dtype=np.float64)
-        self._last_goal = np.array([0.63, 0.0, 0.032], dtype=np.float64)
+        self._belief_obj = {
+            "puck": np.array([0.46, 0.0, 0.032], dtype=np.float64),
+            "block": np.array([0.45, -0.10, 0.030], dtype=np.float64),
+        }
+        self._seen_obj = {"puck": False, "block": False}
+        self._peak_area = {"puck": 0, "block": 0}
+        self._belief_pad = {
+            "green": np.array([0.63, 0.0, 0.032], dtype=np.float64),
+            "purple": np.array([0.61, -0.10, 0.032], dtype=np.float64),
+        }
+        self._seen_pad = {"green": False, "purple": False}
+        self._obstacle: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+        self._holding_visual: Optional[str] = None
 
     def acted(self, action) -> None:
         pass
@@ -734,20 +777,138 @@ class FrankaCameraSource:
         cam_f = world.camera_matrices("cam_front")
         cam_s = world.camera_matrices("cam_side")
 
-        for kind, attr in (("tcp", "_last_ee"), ("puck", "_last_obj"), ("goal", "_last_goal")):
-            uv_f = _color_centroid(img_f, kind)
-            uv_s = _color_centroid(img_s, kind)
-            if uv_f is not None and uv_s is not None:
-                p3 = triangulate_two_views(uv_f, cam_f, uv_s, cam_s)
-                if kind in ("puck", "goal"):
-                    p3[2] = 0.032
-                setattr(self, attr, p3)
+        # 1. Exact analytical FK from joint encoders (matches real Franka FCI, zero simulator reads)
+        self._last_ee = franka_fk(world.qpos_arm)
+
+        # 2. Visual tabletop barrier detection (requires strong presence in both views)
+        obs_f = _color_centroid(img_f, "obstacle", min_pixels=12)
+        obs_s = _color_centroid(img_s, "obstacle", min_pixels=12)
+        if obs_f is not None and obs_s is not None:
+            p_obs = triangulate_two_views(obs_f, cam_f, obs_s, cam_s)
+            if 0.30 < float(p_obs[0]) < 0.75 and abs(float(p_obs[1])) < 0.30:
+                self._obstacle = (float(p_obs[0]), float(p_obs[1]), 0.048, 1.0)
+
+        # 3. Visual target pads (static on tabletop: update cleanly when unoccluded)
+        for pad_name in ("green", "purple"):
+            pf = _color_centroid_with_area(img_f, pad_name, min_pixels=8)
+            ps = _color_centroid_with_area(img_s, pad_name, min_pixels=8)
+            if pf is not None and ps is not None:
+                p3 = triangulate_two_views(pf[:2], cam_f, ps[:2], cam_s)
+                p3[2] = 0.032
+                p3 = np.clip(p3, [0.22, -0.40, 0.032], [0.85, 0.40, 0.032])
+                if not self._seen_pad[pad_name]:
+                    self._belief_pad[pad_name] = p3
+                    self._seen_pad[pad_name] = True
+                elif float(np.linalg.norm(p3[:2] - self._belief_pad[pad_name][:2])) < 0.035:
+                    self._belief_pad[pad_name] = 0.85 * self._belief_pad[pad_name] + 0.15 * p3
+            elif not self._seen_pad[pad_name]:
+                if pf is not None:
+                    self._belief_pad[pad_name] = np.clip(
+                        ray_intersect_plane(pf[:2], cam_f, 0.032),
+                        [0.22, -0.40, 0.032],
+                        [0.85, 0.40, 0.032],
+                    )
+                    self._seen_pad[pad_name] = True
+                elif ps is not None:
+                    self._belief_pad[pad_name] = np.clip(
+                        ray_intersect_plane(ps[:2], cam_s, 0.032),
+                        [0.22, -0.40, 0.032],
+                        [0.85, 0.40, 0.032],
+                    )
+                    self._seen_pad[pad_name] = True
+
+        # 4. Visual 3D object tracking with Layer-1 partial-occlusion rejection & grasp belief
+        grip = float(world.gripper)
+        grasp_anchor = self._last_ee - np.array([0.0, 0.0, 0.052], dtype=np.float64)
+        active_obj = getattr(world, "active_object", "puck")
+        active_pad = getattr(world, "active_pad", "green")
+        if grip >= 0.042:
+            self._holding_visual = None
+
+        for obj_name in ("puck", "block"):
+            of = _color_centroid_with_area(img_f, obj_name, min_pixels=4)
+            os_ = _color_centroid_with_area(img_s, obj_name, min_pixels=4)
+            prev = self._belief_obj[obj_name]
+            area_f = of[2] if of is not None else 0
+            area_s = os_[2] if os_ is not None else 0
+            tot_area = area_f + area_s
+            self._peak_area[obj_name] = max(self._peak_area[obj_name], tot_area)
+
+            # Check whether this object is currently grasped between closed fingers
+            if grip < 0.039 and (
+                self._holding_visual == obj_name
+                or (
+                    obj_name == active_obj
+                    and self._seen_obj[obj_name]
+                    and float(np.linalg.norm(prev - grasp_anchor)) < 0.075
+                )
+            ):
+                self._holding_visual = obj_name
+                # Fuse kinematic grasp anchor with clean 2-view stereo; detect missed/slipped grasp!
+                est = np.clip(grasp_anchor, [0.22, -0.42, 0.030], [0.85, 0.42, 0.35])
+                if of is not None and os_ is not None and area_f >= 10 and area_s >= 10:
+                    p3 = triangulate_two_views(of[:2], cam_f, os_[:2], cam_s)
+                    p3[2] = float(np.clip(p3[2] - 0.020, 0.030, 0.35))
+                    if float(np.linalg.norm(p3 - est)) > 0.085:
+                        # Visual grasp verification: object still sitting on table -> missed grasp!
+                        self._holding_visual = None
+                        self._belief_obj[obj_name] = np.clip(
+                            p3, [0.22, -0.42, 0.030], [0.85, 0.42, 0.35]
+                        )
+                        continue
+                    if float(np.linalg.norm(p3 - est)) < 0.055:
+                        est = 0.70 * est + 0.30 * p3
+                self._belief_obj[obj_name] = est
+                continue
+
+            # Not grasped: compute candidate visual pose (2-view stereo or 1-view tabletop plane)
+            cand: Optional[np.ndarray] = None
+            if of is not None and os_ is not None and min(area_f, area_s) >= 8:
+                p3 = triangulate_two_views(of[:2], cam_f, os_[:2], cam_s)
+                # Resting object on tabletop: clamp small top-face z offset cleanly
+                z_est = 0.032 if p3[2] < 0.078 else float(np.clip(p3[2] - 0.020, 0.030, 0.35))
+                cand = np.array([p3[0], p3[1], z_est], dtype=np.float64)
+            elif of is not None and area_f >= 12:
+                cand = ray_intersect_plane(of[:2], cam_f, 0.032)
+            elif os_ is not None and area_s >= 12:
+                cand = ray_intersect_plane(os_[:2], cam_s, 0.032)
+
+            if cand is not None:
+                cand = np.clip(cand, [0.22, -0.42, 0.030], [0.85, 0.42, 0.35])
+                if not self._seen_obj[obj_name]:
+                    self._belief_obj[obj_name] = cand
+                    self._seen_obj[obj_name] = True
+                else:
+                    # Reject partial-occlusion spikes when the arm hovers over an untouched object!
+                    arm_hovering = (
+                        float(np.linalg.norm(self._last_ee[:2] - prev[:2])) < 0.095
+                        and float(self._last_ee[2]) > 0.075
+                    )
+                    occluded_drop = tot_area < 0.55 * self._peak_area[obj_name]
+                    jump = float(np.linalg.norm(cand[:2] - prev[:2]))
+                    if (arm_hovering or occluded_drop) and jump > 0.022:
+                        continue  # hold clean pre-occlusion belief!
+                    if float(np.linalg.norm(self._last_ee - prev)) > 0.085 and jump > 0.045:
+                        continue  # physically impossible teleport while untouched!
+                    self._belief_obj[obj_name] = 0.50 * prev + 0.50 * cand
 
         obs = np.concatenate(
-            [world.qpos_arm, world.qvel_arm, self._last_ee, self._last_obj, self._last_goal]
+            [
+                world.qpos_arm,
+                world.qvel_arm,
+                self._last_ee,
+                self._belief_obj[active_obj],
+                self._belief_pad[active_pad],
+            ]
         ).astype(np.float64)
-        scales = self._online_ref() if self._online_ref is not None else (1.0,) * ACT_DIM
-        return FrankaState(obs=obs, b_scales=scales, decidable=True)
+        scales = self._online_ref() if self._online_ref is not None else (1.0,) * ARM_DIM
+        return FrankaState(
+            obs=obs,
+            b_scales=scales,
+            obstacle=self._obstacle,
+            gripper=grip,
+            decidable=True,
+        )
 
 
 class FrankaKeypointSource:

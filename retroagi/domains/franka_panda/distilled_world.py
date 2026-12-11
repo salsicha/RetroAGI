@@ -121,6 +121,32 @@ def franka_push_features(obs: np.ndarray) -> np.ndarray:
     return np.concatenate([o, d_eo, d_og, dir_og, d_eb]).astype(np.float32)
 
 
+def franka_fk(q: np.ndarray) -> np.ndarray:
+    """Pure-NumPy analytical 7-DOF Franka Emika Panda forward kinematics from joint
+    encoders ``q(7)`` -> 3D TCP site position ``ee(3)`` (zero MuJoCo reads)."""
+    q = np.asarray(q, dtype=np.float64).ravel()
+
+    def _rz(a: float) -> np.ndarray:
+        c, s = np.cos(a), np.sin(a)
+        return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+    def _ry(a: float) -> np.ndarray:
+        c, s = np.cos(a), np.sin(a)
+        return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]], dtype=np.float64)
+
+    p = np.array([0.0, 0.0, 0.333], dtype=np.float64)
+    R = _rz(q[0]) @ _ry(q[1])
+    p = p + R @ np.array([0.0, 0.0, 0.316], dtype=np.float64)
+    R = R @ _rz(q[2])
+    p = p + R @ np.array([0.0825, 0.0, 0.0], dtype=np.float64)
+    R = R @ _ry(-q[3])
+    p = p + R @ np.array([-0.0825, 0.0, 0.384], dtype=np.float64)
+    R = R @ _rz(q[4]) @ _ry(q[5])
+    p = p + R @ np.array([0.088, 0.0, 0.0], dtype=np.float64)
+    R = R @ _rz(q[6])
+    return p + R @ np.array([0.0, 0.0, 0.107], dtype=np.float64)
+
+
 def franka_pick_features(obs: np.ndarray, gripper: float = 0.054) -> np.ndarray:
     """Pure-NumPy 24-D workspace-invariant 3D pick-lift-over-barrier-place feature
     vector ``[q(7), qd(7), ee(3), clipped_d_phase(3), meta(4)]`` for Franka's
