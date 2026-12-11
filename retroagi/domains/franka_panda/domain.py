@@ -60,7 +60,7 @@ class FrankaPanda:
     ends = ("done", "reached", "infeasible", "timeout", "died", "finished")
     longest = 24
     pace = 0.25
-    sources = ("memory", "noisy", "pixels")
+    sources = ("memory", "noisy", "pixels", "vision_edge")
     practices = ("level", "close_push", "obstacle", "instructed", "instructed_dir")
     scene_kinds = ("close_push", "obstacle", "instructed", "instructed_dir")
     parts = {
@@ -126,6 +126,10 @@ class FrankaPanda:
             from .real import FrankaCameraSource
 
             return FrankaCameraSource()
+        if name == "vision_edge":
+            from .real import FrankaVisionEdgeSource
+
+            return FrankaVisionEdgeSource()
         raise ValueError(f"Unknown franka_panda source: {name}")
 
     def controller(self) -> Controller:

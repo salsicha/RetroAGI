@@ -132,6 +132,7 @@ artifacts/block_smb/full_curve_*
 !/artifacts/franka_panda/push_skill.json
 !/artifacts/franka_panda/pick_skill.json
 !/artifacts/franka_panda/fast_skill.json
+!/artifacts/franka_panda/vision_edge.npz
 /artifacts/block_unitree_go2/*
 /artifacts/unitree_go2/*
 !/artifacts/unitree_go2/distilled_world.json

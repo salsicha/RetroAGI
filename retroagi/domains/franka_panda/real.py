@@ -693,6 +693,70 @@ def triangulate_two_views(
     return np.linalg.solve(A + 1e-6 * eye3, b)
 
 
+def project_3d_to_uv(
+    p3: np.ndarray, cam: Tuple[np.ndarray, np.ndarray, np.ndarray]
+) -> Tuple[float, float]:
+    """Project a 3D world point ``p3`` into pixel coordinates ``(u, v)`` of a MuJoCo camera."""
+    K, pos, R = cam
+    rel = np.asarray(p3, dtype=np.float64) - pos
+    pc = R.T @ rel  # MuJoCo camera frame: [right, up, -forward]
+    z_fwd = max(-float(pc[2]), 1e-5)
+    u = float(K[0, 0] * (pc[0] / z_fwd) + K[0, 2])
+    v = float(-K[1, 1] * (pc[1] / z_fwd) + K[1, 2])
+    return u, v
+
+
+def apply_visual_shift_to_world(
+    world: "FrankaPandaWorld", rng: Optional[np.random.Generator] = None
+) -> None:
+    """Apply severe VisualShift appearance/lighting perturbation (recolored puck,
+    block, pads, barrier & TCP + shifted dimmed lighting) that breaks RGB masks."""
+    if rng is None:
+        # Canonical VisualShift palette (breaks every RGB threshold!)
+        pal = {
+            "puck_blue": [0.85, 0.65, 0.12, 1.0],
+            "block_amber": [0.18, 0.72, 0.78, 1.0],
+            "goal_green": [0.78, 0.18, 0.72, 0.95],
+            "goal_purple": [0.82, 0.42, 0.14, 0.95],
+            "obs_red": [0.22, 0.48, 0.62, 1.0],
+            "tcp_orange": [0.15, 0.78, 0.76, 1.0],
+        }
+        for name, rgba in pal.items():
+            mid = mujoco.mj_name2id(world.model, mujoco.mjtObj.mjOBJ_MATERIAL, name)
+            if mid >= 0:
+                world.model.mat_rgba[mid] = rgba
+        world.model.light_diffuse[0] = [0.62, 0.60, 0.68]
+        world.model.light_pos[0] = [0.35, -0.45, 1.45]
+    else:
+        for name in (
+            "puck_blue",
+            "block_amber",
+            "goal_green",
+            "goal_purple",
+            "obs_red",
+            "tcp_orange",
+        ):
+            mid = mujoco.mj_name2id(world.model, mujoco.mjtObj.mjOBJ_MATERIAL, name)
+            if mid >= 0:
+                world.model.mat_rgba[mid] = [
+                    float(rng.uniform(0.10, 0.95)),
+                    float(rng.uniform(0.10, 0.95)),
+                    float(rng.uniform(0.10, 0.95)),
+                    1.0,
+                ]
+        d = float(rng.uniform(0.50, 1.05))
+        world.model.light_diffuse[0] = [
+            d,
+            d * float(rng.uniform(0.9, 1.05)),
+            d * float(rng.uniform(0.9, 1.08)),
+        ]
+        world.model.light_pos[0] = [
+            float(rng.uniform(0.20, 0.95)),
+            float(rng.uniform(-0.55, 0.55)),
+            float(rng.uniform(1.25, 2.0)),
+        ]
+
+
 def ray_intersect_plane(
     uv: Tuple[float, float],
     cam: Tuple[np.ndarray, np.ndarray, np.ndarray],
@@ -891,6 +955,142 @@ class FrankaCameraSource:
                     if float(np.linalg.norm(self._last_ee - prev)) > 0.085 and jump > 0.045:
                         continue  # physically impossible teleport while untouched!
                     self._belief_obj[obj_name] = 0.50 * prev + 0.50 * cand
+
+        obs = np.concatenate(
+            [
+                world.qpos_arm,
+                world.qvel_arm,
+                self._last_ee,
+                self._belief_obj[active_obj],
+                self._belief_pad[active_pad],
+            ]
+        ).astype(np.float64)
+        scales = self._online_ref() if self._online_ref is not None else (1.0,) * ARM_DIM
+        return FrankaState(
+            obs=obs,
+            b_scales=scales,
+            obstacle=self._obstacle,
+            gripper=grip,
+            decidable=True,
+        )
+
+
+class FrankaVisionEdgeSource:
+    """Zero-PyTorch Color-Free 3D Visual StateSource (``--source vision_edge``):
+    uses ``DualViewVisionEdgeBundle`` (pure-NumPy Sobel+Luminance Spatial-Softmax
+    Conv2D, ZERO color thresholds, ZERO PyTorch imports!) + exact analytical FK
+    + Layer-1 belief & grasp verification to survive severe ``VisualShift``."""
+
+    TARGET_NAMES = ("puck", "block", "green", "purple", "obstacle")
+
+    def __init__(self, bundle_path="artifacts/franka_panda/vision_edge.npz", online_ref=None):
+        from retroagi.framework.vision_edge import DualViewVisionEdgeBundle
+
+        self.bundle = DualViewVisionEdgeBundle.load(bundle_path)
+        self._online_ref = online_ref
+        self.reset()
+
+    def reset(self) -> None:
+        self._last_ee = np.array([0.42, 0.0, 0.075], dtype=np.float64)
+        self._belief_obj = {
+            "puck": np.array([0.46, 0.0, 0.032], dtype=np.float64),
+            "block": np.array([0.45, -0.10, 0.030], dtype=np.float64),
+        }
+        self._seen_obj = {"puck": False, "block": False}
+        self._belief_pad = {
+            "green": np.array([0.63, 0.0, 0.032], dtype=np.float64),
+            "purple": np.array([0.61, -0.10, 0.032], dtype=np.float64),
+        }
+        self._seen_pad = {"green": False, "purple": False}
+        self._obstacle: Tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+        self._holding_visual: Optional[str] = None
+
+    def acted(self, action) -> None:
+        pass
+
+    def read(self, world: FrankaPandaWorld) -> FrankaState:
+        img_f, img_s = world.render_cameras()
+        cam_f = world.camera_matrices("cam_front")
+        cam_s = world.camera_matrices("cam_side")
+        uv_f, pr_f = self.bundle.front.predict(img_f)
+        uv_s, pr_s = self.bundle.side.predict(img_s)
+
+        self._last_ee = franka_fk(world.qpos_arm)
+
+        # Barrier (index 4)
+        if pr_f[4] > 0.55 and pr_s[4] > 0.55:
+            p_obs = triangulate_two_views(tuple(uv_f[4]), cam_f, tuple(uv_s[4]), cam_s)
+            if 0.30 < float(p_obs[0]) < 0.75 and abs(float(p_obs[1])) < 0.30:
+                self._obstacle = (float(p_obs[0]), float(p_obs[1]), 0.048, 1.0)
+
+        # Static pads: green (2), purple (3)
+        for idx, pad_name in ((2, "green"), (3, "purple")):
+            if pr_f[idx] > 0.50 and pr_s[idx] > 0.50:
+                p3 = triangulate_two_views(tuple(uv_f[idx]), cam_f, tuple(uv_s[idx]), cam_s)
+                p3[2] = 0.032
+                p3 = np.clip(p3, [0.22, -0.40, 0.032], [0.85, 0.40, 0.032])
+                if not self._seen_pad[pad_name]:
+                    self._belief_pad[pad_name] = p3
+                    self._seen_pad[pad_name] = True
+                elif float(np.linalg.norm(p3[:2] - self._belief_pad[pad_name][:2])) < 0.045:
+                    self._belief_pad[pad_name] = 0.85 * self._belief_pad[pad_name] + 0.15 * p3
+
+        # Dynamic objects: puck (0), block (1) with grasp belief & visual verification
+        grip = float(world.gripper)
+        grasp_anchor = self._last_ee - np.array([0.0, 0.0, 0.052], dtype=np.float64)
+        active_obj = getattr(world, "active_object", "puck")
+        active_pad = getattr(world, "active_pad", "green")
+        if grip >= 0.042:
+            self._holding_visual = None
+
+        for idx, obj_name in ((0, "puck"), (1, "block")):
+            prev = self._belief_obj[obj_name]
+            seen_both = pr_f[idx] > 0.50 and pr_s[idx] > 0.50
+
+            if grip < 0.039 and (
+                self._holding_visual == obj_name
+                or (
+                    obj_name == active_obj
+                    and self._seen_obj[obj_name]
+                    and float(np.linalg.norm(prev - grasp_anchor)) < 0.078
+                )
+            ):
+                self._holding_visual = obj_name
+                est = np.clip(grasp_anchor, [0.22, -0.42, 0.030], [0.85, 0.42, 0.35])
+                if seen_both:
+                    p3 = triangulate_two_views(tuple(uv_f[idx]), cam_f, tuple(uv_s[idx]), cam_s)
+                    p3 = np.clip(p3, [0.22, -0.42, 0.030], [0.85, 0.42, 0.35])
+                    if float(np.linalg.norm(p3 - est)) > 0.095:
+                        self._holding_visual = None
+                        self._belief_obj[obj_name] = p3
+                        continue
+                    if float(np.linalg.norm(p3 - est)) < 0.060:
+                        est = 0.72 * est + 0.28 * p3
+                self._belief_obj[obj_name] = est
+                continue
+
+            if seen_both:
+                p3 = triangulate_two_views(tuple(uv_f[idx]), cam_f, tuple(uv_s[idx]), cam_s)
+                z_est = 0.032 if p3[2] < 0.078 else float(np.clip(p3[2], 0.030, 0.35))
+                cand = np.clip(
+                    np.array([p3[0], p3[1], z_est], dtype=np.float64),
+                    [0.22, -0.42, 0.030],
+                    [0.85, 0.42, 0.35],
+                )
+                if not self._seen_obj[obj_name]:
+                    self._belief_obj[obj_name] = cand
+                    self._seen_obj[obj_name] = True
+                else:
+                    arm_hovering = (
+                        float(np.linalg.norm(self._last_ee[:2] - prev[:2])) < 0.095
+                        and float(self._last_ee[2]) > 0.075
+                    )
+                    jump = float(np.linalg.norm(cand[:2] - prev[:2]))
+                    if arm_hovering and jump > 0.025:
+                        continue
+                    if float(np.linalg.norm(self._last_ee - prev)) > 0.085 and jump > 0.050:
+                        continue
+                    self._belief_obj[obj_name] = 0.55 * prev + 0.45 * cand
 
         obs = np.concatenate(
             [
