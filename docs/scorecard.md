@@ -217,49 +217,49 @@
   },
   {
     "domain": "franka_panda",
-    "block_fps": 21898.9,
-    "realtime_x": 438.0,
-    "fast_skill_ms": 0.0185,
+    "block_fps": 19550.0,
+    "realtime_x": 391.0,
+    "fast_skill_ms": 0.0374,
     "real_default": {
       "runs": 3,
       "finished": 3,
-      "mean_score": 5.599309880852661,
+      "mean_score": 5.4278173536270105,
       "std_score": 8.881784197001252e-16,
-      "max_score": 5.59930988085266,
-      "mean_progress": 4.906527083499658,
-      "mean_frames": 18.0
+      "max_score": 5.427817353627011,
+      "mean_progress": 5.362263914008291,
+      "mean_frames": 19.0
     },
     "real_distilled_skill": {
       "runs": 3,
       "finished": 3,
-      "mean_score": 5.344803077023063,
+      "mean_score": 1.9454226358849773,
       "std_score": 0.0,
-      "max_score": 5.344803077023063,
-      "mean_progress": 5.106320553116843,
-      "mean_frames": 20.0
+      "max_score": 1.9454226358849773,
+      "mean_progress": 5.013675018828409,
+      "mean_frames": 34.0
     }
   },
   {
     "domain": "unitree_go2",
-    "block_fps": 31818.0,
-    "realtime_x": 636.4,
-    "fast_skill_ms": 0.0193,
+    "block_fps": 19411.3,
+    "realtime_x": 388.2,
+    "fast_skill_ms": 0.0264,
     "real_default": {
       "runs": 3,
       "finished": 3,
-      "mean_score": 210.61202428121416,
+      "mean_score": 244.4169969821295,
       "std_score": 0.0,
-      "max_score": 210.61202428121416,
-      "mean_progress": 15.313728520881526,
+      "max_score": 244.4169969821295,
+      "mean_progress": 16.990460446236984,
       "mean_frames": 250.0
     },
     "real_distilled_skill": {
       "runs": 3,
       "finished": 3,
-      "mean_score": 314.9649278770086,
+      "mean_score": 289.65373493605614,
       "std_score": 0.0,
-      "max_score": 314.9649278770086,
-      "mean_progress": 29.634076075099298,
+      "max_score": 289.65373493605614,
+      "mean_progress": 24.24510877862534,
       "mean_frames": 250.0
     }
   },

@@ -112,6 +112,7 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
         "retroagi/framework/hardware_adapters.py",
         "retroagi/framework/lifelong.py",
         "retroagi/framework/edge_runtime.py",
+        "retroagi/framework/export_c_edge.py",
         "retroagi/framework/spec.py",
         "retroagi/framework/language.py",
         "retroagi/framework/llm_adapter.py",

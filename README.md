@@ -350,6 +350,8 @@ retroagi/
     offline_distill.py           # 100% offline return-weighted AWAC-MOPO distiller (online_env_queries = 0 from .npz logs)
     robot_bridge.py, hardware_adapters.py  # pure-NumPy SafetyShield, Franka FCI / Unitree SDK2 adapters, HILFaultChannel & TCP bridge
     edge_runtime.py, export_edge.py  # zero-PyTorch pure-NumPy OutcomeNetwork edge inference & .npz exporter (<3e-5 parity)
+    export_c_edge.py, c_edge/    # 1000 Hz zero-GC C99/C++17 header-only runtime (retroagi_edge.h: 2.3–4.5 us L3, 125 us L2)
+    vision_edge.py               # zero-PyTorch color-free [lum, sobel_x, sobel_y] Spatial-Softmax 3D detector (1.83 ms/pair)
     language.py, llm_adapter.py  # Options 1–4 zero-PyTorch language conditioning, motor style, mission oracle & Gemini/OpenAI/Ollama adapter
     onboard.py                   # zero-code Stage 1 (+ Stage 2 AutoContinuousDomain via --train) onboarding CLI
     online_id.py                 # pure-NumPy RecursiveLeastSquares & MultiChannelRLS online system identification

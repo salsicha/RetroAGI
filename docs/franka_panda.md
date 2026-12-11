@@ -85,6 +85,9 @@ condition with `SafetyShield` active (`0` E-stops across every run):
 | **`PickPlace` v3 — Vision-Only (`--source pixels`, dual RGB + FK)** | — | — | **`10/10` (`100%`)** · **`18.9 cm` peak** · **`5.1 cm`** *(0 ground-truth obj/pad/barrier reads, 0-PyTorch!)* |
 | **`MultiObject` v3** (2-step language mission: blue puck → green pad, amber block → purple pad, 5 eps) | — | **`5/5` BOTH (`100%`)** · `156–186` steps | **`5/5` BOTH (`100%`)** · `puck 5/5`, `block 5/5` *(0-PyTorch Edge Mission)* |
 | **`MultiObject` v3 — Vision-Only (`--source pixels`, dual RGB + FK)** | — | — | **`5/5` BOTH (`100%`)** · `puck 5/5`, `block 5/5`, `fin=True` (`133–227f`, automatic visual re-grasp!) |
+| **`PickPlace` v3 — Color-Free VisionEdge (`--source vision_edge`, `131 KB`, `1.83 ms/pair`)** | — | — | **`10/10` (`100%`)** Nominal (`17.3 cm` / `5.7 cm`) · **`8/10` (`4×` over `2/10` RGB!)** under **`VisualShift`** *(0-PyTorch!)* |
+| **`MultiObject` v3 — Color-Free VisionEdge (`--source vision_edge`, `VisualShift`)** | — | — | **`3/5` BOTH (`4/5` puck, `4/5` block)** vs **`0/5`** (`0/5`, `0/5`) RGB color masks! |
+| **1000 Hz C99 Header-Only Runtime (`retroagi_edge.h`, zero Python/GC)** | — | — | **`10/10` (`100%`, `3.94 cm`)** · **`4.50 µs` L3** (`0/10k` misses at 1 kHz) · **`125 µs` L2** |
 | **Live TCP `robot_bridge_ros2.py --edge` (`HardwareReal`, 50 Hz, 0-PyTorch)** | — | **`fin=True` (22f)** · **`+4.55`** · **`0.73 ms` mean / `1.62 ms` max** · **`0` deadline misses** | **`fin=True`** · `+2.47` · **`0.72 ms` mean / `1.61 ms` max** · **`0` misses** |
 
 ## Color-Free 3D Multi-View Keypoints vs Color Thresholds under `VisualShift`
