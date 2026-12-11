@@ -159,7 +159,7 @@ flowchart LR
 | **State source** | `StateSource` | the world | the current platonic state (instant lookup in the block world; perception network + belief tracker in the real environment) |
 | **Choice space** | `ChoiceSpace` | platonic state | the open candidate macro-choices (with any controller care/margin variants) and compact numeric token groups for the network |
 | **Outcome network & Edge Runtime** | `framework/outcome_network.py`, `framework/edge_runtime.py`, `framework/export_edge.py` | state tokens and every candidate | in one forward pass, each candidate's predicted death risk, infeasibility, stuck probability, progress, duration, and (for ensembles) tail-risk uncertainty — exportable to bit-exact (`<3e-5`), zero-PyTorch pure-NumPy `.npz` edge bundles (`0.34–0.66 ms/pass`, `0` deadline misses) |
-| **Language Conditioning & Mission Oracle** | `framework/language.py` ([docs/language.md](docs/language.md)) | natural-language instructions & multi-step missions | Option 1 Layer-0 constraint/goal compiler (`InstructionCompiler` + `LanguageGuidedChooser` with safety veto), Option 2 16-D `instruction` token group inside `OutcomeNetwork` / `edge_runtime.py`, and Option 3 multi-step `MissionPlanner` + `MissionExecutor` grounded in Stage 2's learned physical risk oracle (zero PyTorch at runtime) |
+| **Language Conditioning, Motor Style & LLM Adapter** | `framework/language.py`, `framework/llm_adapter.py` ([docs/language.md](docs/language.md)) | natural-language instructions & multi-step missions | Option 1 Layer-0 constraint/goal/object compiler (`InstructionCompiler` + `LanguageGuidedChooser` with safety veto), Option 2 16-D `instruction` token group inside `OutcomeNetwork` / `edge_runtime.py`, Option 3 multi-step `MissionPlanner` + `MissionExecutor` grounded in Stage 2's physical risk oracle, Option 4 continuous 3-D motor style `(speed_gain, softness, clearance)` inside Layer 3 `fast_skill.json`, and zero-dependency Gemini/OpenAI/Ollama adapter (zero PyTorch at runtime) |
 | **Chooser** | `framework/chooser.py` | predictions for all candidates | one macro-choice selected by a continuous risk-vs-progress trade-off (`mean + k * std` risk penalty) |
 | **Controller & Fast Skills** | `Controller`, `framework/fast_skill.py` | active choice and state every step | one discrete or continuous low-level action every step in plain arithmetic or a tiny compiled pure-NumPy MLP (`< 0.01 ms/step`, zero deep learning) plus a completion event |
 | **World, Vision & Lifelong ID** | `framework/world_distill.py`, `framework/lifelong.py`, `framework/online_id.py`, `framework/observed_dynamics.py`, `framework/self_motion.py` | exploratory transitions, raw RGB screens, and entity tracks | generic Stage 1 SINDy & hybrid contact-switched ODE discovery, unified raw-RGB pixel & combat/interaction/scrolling worlds, camera-only continuous kinematics (`discover_visual_kinematics`), surprise-triggered online Stage 1 refinement (`SurpriseMonitor` + ODE refiners), and pure-NumPy RLS online ID |
@@ -233,6 +233,9 @@ boundaries in [scripts/tests/test_architecture.py](scripts/tests/test_architectu
 
 ![Hardware-grade 3-Layer Error Rejection Funnel: Franka Panda dual cameras + Unitree Go2 SlipperyPush + RLS & SafetyShield telemetry](docs/assets/robotics_funnel_showcase.png)
 *100%-offline hardware-grade robotics (`online_env_queries = 0`): 7-DOF Franka Panda (`HardwareReal`, dual RGB cameras) + 12-DOF Unitree Go2 (`SlipperyPush`, `22 N` kicks) + live `SafetyShield` & 7/12-ch RLS telemetry.*
+
+![Zero-PyTorch Language Mission Showcase: Franka v3 PickPlace lift-over-barrier, Franka v3 MultiObject, and Unitree Go2 depth-camera 3-step mission](docs/assets/language_mission_showcase.png)
+*Zero-PyTorch language missions (`"torch" not in sys.modules`, `scripts/dev/run_language_mission.py`): Franka v3 100%-offline 2-finger `PickPlace` lift over red barrier (`10/10`, `19.0 cm` peak, `3.9 cm`), Franka v3 2-step `MultiObject` (`5/5` BOTH blue→green & amber→purple), and Go2 live `64×64` depth-camera 3-step mission.*
 
 | Domain | Type | Stage 1: Distilled Block World | Compiled speed | Stage 2: Policy & zero-shot real transfer |
 |---|---|---|---|---|
@@ -346,6 +349,8 @@ retroagi/
     skill_distill.py             # probabilistic Gaussian ensemble + SAC MBPO -> pure-NumPy CompiledSkillPolicy distiller
     offline_distill.py           # 100% offline return-weighted AWAC-MOPO distiller (online_env_queries = 0 from .npz logs)
     robot_bridge.py              # pure-NumPy SafetyShield, LatencyActionBuffer, RealTimeWatchdog & TCP RobotBridgeServer/Client
+    edge_runtime.py, export_edge.py  # zero-PyTorch pure-NumPy OutcomeNetwork edge inference & .npz exporter (<3e-5 parity)
+    language.py, llm_adapter.py  # Options 1–4 zero-PyTorch language conditioning, motor style, mission oracle & Gemini/OpenAI/Ollama adapter
     onboard.py                   # zero-code Stage 1 (+ Stage 2 AutoContinuousDomain via --train) onboarding CLI
     online_id.py                 # pure-NumPy RecursiveLeastSquares & MultiChannelRLS online system identification
     fast_skill.py                # pure-NumPy compiled goal-conditioned fast skills (<0.035 ms/step, zero PyTorch)

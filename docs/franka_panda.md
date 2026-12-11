@@ -13,14 +13,20 @@ industrial manipulation pipeline:
    (**spawn-invariant `EpAdv` Implicit Q-Learning + 4-step Action Chunking**,
    `K=4`, executed in pure NumPy via `ActionChunkExecutor`) — **zero online RL
    queries to the target robot simulator**.
-2. **Actuated 2-Finger Parallel Gripper & Tabletop Barrier Avoidance (`ObstacleAvoid`):**
+2. **Actuated 2-Finger Parallel Gripper, 3D Pick-and-Lift-Over-Barrier (`PickPlace`) & Multi-Object Grounding (`MultiObject`):**
    Mounts an actuated 2-finger parallel gripper (`finger_left_j` + `finger_right_j`
-   high-friction slide pads, `ACT_DIM = 8`: 7 arm torques + 1 parallel gripper
-   command opening `54 mm → 28 mm`) alongside a solid colliding tabletop barrier
-   wall on `ObstacleAvoid`. Stage 2 `OutcomeNetwork` receives an obstacle/gripper
-   relational token group (`arm`, `task`, `obstacle`) and selects among 7 macros
-   (`push`, `route_left`, `route_right`, `grasp_carry`, `approach`, `fine`,
-   `hold`) to route cleanly around the barrier when straight pushes stall.
+   high-friction slide pads with compliant 2-finger pinch physics, `ACT_DIM = 8`:
+   7 arm torques + 1 parallel gripper command opening `54 mm → 28 mm`), a solid
+   colliding `8.4 cm` red tabletop barrier wall (`ObstacleAvoid`, `PickPlace`),
+   and dual tabletop objects + target pads (`puck` blue cylinder → `green` pad;
+   `block` amber cube → `purple` pad, bound semantically via `select_target()`
+   on `MultiObject`). Stage 2 `OutcomeNetwork` receives 4 token groups (`arm`,
+   `task`, `obstacle`, 16-D `instruction`) and selects among 8 macros (`push`,
+   `route_left`, `route_right`, `lift_over`, `grasp_carry`, `approach`, `fine`,
+   `hold`), executing a 100%-offline pure-NumPy 3D grasp-and-lift skill
+   (`pick_skill.json`, `online_env_queries = 0`, `0.0189 ms/step`) for
+   `lift_over` and Option 4 continuous motor-style modulation (`speed_gain`,
+   `softness`, `clearance`).
 3. **Zero-PyTorch Edge Runtime & Hardware Safety Deployment (`edge_runtime.py`, `robot_bridge.py`):**
    Authentic 7-DOF Franka Emika Panda kinematics, `40 ms` actuator transport
    latency (`LatencyActionBuffer`), heavy-payload perturbations (`+50%` puck
@@ -75,6 +81,8 @@ condition with `SafetyShield` active (`0` E-stops across every run):
 | **`HardwareReal`** (`40 ms` delay, `+50%` friction, `-10%` droop + 7-ch RLS) | `9/10` · `-13.7` · `6.3 cm` | **`10/10` (`100%`)** · **`-13.2`** · **`6.3 cm`** | `6/10` · `-27.5` · `8.9 cm` |
 | **`HeavyPayload`** (`+50%` puck / `+20%` arm mass, `+45%` damp, `40 ms` delay) | `9/10` · `-13.9` · `6.4 cm` | **`9/10` (`90%`)** · **`-14.5`** · **`6.7 cm`** | `4/10` · `-30.7` · `10.0 cm` |
 | **`ObstacleAvoid`** (`20 ms` delay + `9.6 cm` solid tabletop barrier wall) | **`1/10`** · `-97.3` · `15.9 cm` | **`4/10` (`4×` higher!)** · **`-96.9`** · **`14.2 cm`** | `0/10` · `-97.7` · `18.5 cm` |
+| **`PickPlace` v3** (`8.4 cm` solid red barrier, 2-finger 3D grasp-and-lift, `online_q=0`) | `1/10` (push) / `9/10` (standalone `pick_skill`) | **`10/10` (`100%`)** · **`19.0 cm` peak height** · **`3.9 cm`** | **`10/10` (`100%`)** · **`19.0 cm` peak** · **`3.9 cm`** *(0-PyTorch Edge Mission)* |
+| **`MultiObject` v3** (2-step language mission: blue puck → green pad, amber block → purple pad, 5 eps) | — | **`5/5` BOTH (`100%`)** · `156–186` steps | **`5/5` BOTH (`100%`)** · `puck 5/5`, `block 5/5` *(0-PyTorch Edge Mission)* |
 | **Live TCP `robot_bridge_ros2.py --edge` (`HardwareReal`, 50 Hz, 0-PyTorch)** | — | **`fin=True` (22f)** · **`+4.55`** · **`0.73 ms` mean / `1.62 ms` max** · **`0` deadline misses** | **`fin=True`** · `+2.47` · **`0.72 ms` mean / `1.61 ms` max** · **`0` misses** |
 
 ## Color-Free 3D Multi-View Keypoints vs Color Thresholds under `VisualShift`
