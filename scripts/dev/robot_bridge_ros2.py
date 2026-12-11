@@ -27,7 +27,7 @@ import numpy as np
 
 from retroagi.framework import registry
 from retroagi.framework.agent import Agent
-from retroagi.framework.chooser import network_choosers
+from retroagi.framework.edge_runtime import edge_choosers
 from retroagi.framework.robot_bridge import (
     RealTimeWatchdog,
     RobotBridgeClient,
@@ -65,6 +65,7 @@ def run_tcp_bridge(
     hz: float = 50.0,
     host: str = "127.0.0.1",
     port: int = 0,
+    edge_path: Optional[Path] = None,
     out_json: Optional[Path] = None,
 ) -> dict:
     """Run a full closed-loop hardware-in-the-loop episode over TCP sockets."""
@@ -72,8 +73,13 @@ def run_tcp_bridge(
     dom = registry.load(domain_name)
     if "controller" in dom.parts and controller in dom.parts["controller"]:
         dom = dom.using(controller=controller)
-    model_path = cfg["model"]
-    mc = network_choosers(dom, model_path) if Path(model_path).exists() else dom.behaviour
+    if edge_path is not None and Path(edge_path).exists():
+        mc = edge_choosers(dom, edge_path)
+    else:
+        from retroagi.framework.chooser import network_choosers
+
+        model_path = cfg["model"]
+        mc = network_choosers(dom, model_path) if Path(model_path).exists() else dom.behaviour
 
     act_dim = int(np.asarray(dom.idle).reshape(-1).shape[0])
     shield = SafetyShield(_default_safety_limits(domain_name, act_dim))
@@ -125,7 +131,13 @@ def run_tcp_bridge(
     return report
 
 
-def run_ros2_node(domain_name: str, *, controller: str = "distilled", hz: float = 50.0) -> int:
+def run_ros2_node(
+    domain_name: str,
+    *,
+    controller: str = "distilled",
+    hz: float = 50.0,
+    edge_path: Optional[Path] = None,
+) -> int:
     """ROS 2 ``rclpy`` real-time control node publishing SafetyShield-filtered commands."""
     try:
         import rclpy
@@ -141,7 +153,12 @@ def run_ros2_node(domain_name: str, *, controller: str = "distilled", hz: float 
     dom = registry.load(domain_name)
     if "controller" in dom.parts and controller in dom.parts["controller"]:
         dom = dom.using(controller=controller)
-    mc = network_choosers(dom, cfg["model"]) if Path(cfg["model"]).exists() else dom.behaviour
+    if edge_path is not None and Path(edge_path).exists():
+        mc = edge_choosers(dom, edge_path)
+    else:
+        from retroagi.framework.chooser import network_choosers
+
+        mc = network_choosers(dom, cfg["model"]) if Path(cfg["model"]).exists() else dom.behaviour
     act_dim = int(np.asarray(dom.idle).reshape(-1).shape[0])
     shield = SafetyShield(_default_safety_limits(domain_name, act_dim))
 
@@ -190,17 +207,23 @@ def main(argv=None) -> int:
     parser.add_argument("--mode", choices=("tcp", "ros2"), default="tcp")
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--hz", type=float, default=50.0)
+    parser.add_argument(
+        "--edge", type=Path, default=None, help="Zero-PyTorch .npz edge OutcomeNetwork"
+    )
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args(argv)
 
     if args.mode == "ros2":
-        return run_ros2_node(args.domain, controller=args.controller, hz=args.hz)
+        return run_ros2_node(
+            args.domain, controller=args.controller, hz=args.hz, edge_path=args.edge
+        )
     rep = run_tcp_bridge(
         args.domain,
         level=args.level,
         controller=args.controller,
         steps=args.steps,
         hz=args.hz,
+        edge_path=args.edge,
         out_json=args.out,
     )
     print(json.dumps(rep, indent=2))

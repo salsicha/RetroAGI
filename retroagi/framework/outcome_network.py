@@ -41,59 +41,33 @@ import numpy as np
 import torch
 from torch import nn
 
-PREDICTIONS = ("death", "infeasible", "finished", "stuck", "progress", "frames", "points", "reach", "lost")
-# The logits (chances) and the amounts, and the scale the amounts are
-# learned at (progress, frames, points, frames lost to the task's end).
-CHANCES, AMOUNTS = (0, 1, 2, 3, 7), (4, 5, 6, 8)
-AFTER = PREDICTIONS.index("lost")
-SCALES = (64.0, 64.0, 5.0, 512.0)
-# How many PREDICTIONS a network gave before "reach" and "lost" were added
-# (a saved network that does not say gives these).
-FIRST_PREDICTIONS = 7
-
-
-@dataclass(frozen=True)
-class TokenGroup:
-    """One group of the state's tokens: ``slots`` tokens of ``width``
-    numbers (slots 0: the agent's own single token), each with ``heads``
-    choices about it. ``scale``: what each number is divided by to bring it
-    to about one. ``present``: the (first, last) columns that are all zero
-    in an unused slot (None: never unused)."""
-
-    name: str
-    slots: int
-    width: int
-    heads: int
-    scale: tuple
-    present: Optional[tuple] = None
-
-
-@dataclass(frozen=True)
-class Kind:
-    """One kind of choice: about the things of token group ``group`` (an
-    index), its variants (``modifiers`` of them) on that group's heads from
-    ``first`` on."""
-
-    name: str
-    group: int
-    first: int
-    modifiers: int
-
-
-@dataclass(frozen=True)
-class ChoiceSpec:
-    groups: tuple
-    kinds: tuple
-
-    @staticmethod
-    def from_plain(plain: dict) -> "ChoiceSpec":
-        groups = tuple(TokenGroup(**{**g, "scale": tuple(g["scale"]),
-                                     "present": tuple(g["present"]) if g["present"] else None})
-                       for g in plain["groups"])
-        return ChoiceSpec(groups, tuple(Kind(**k) for k in plain["kinds"]))
-
-    def kind_names(self) -> tuple:
-        return tuple(k.name for k in self.kinds)
+from .spec import (
+    AFTER as AFTER,
+)
+from .spec import (
+    AMOUNTS as AMOUNTS,
+)
+from .spec import (
+    CHANCES as CHANCES,
+)
+from .spec import (
+    FIRST_PREDICTIONS as FIRST_PREDICTIONS,
+)
+from .spec import (
+    PREDICTIONS as PREDICTIONS,
+)
+from .spec import (
+    SCALES as SCALES,
+)
+from .spec import (
+    ChoiceSpec as ChoiceSpec,
+)
+from .spec import (
+    Kind as Kind,
+)
+from .spec import (
+    TokenGroup as TokenGroup,
+)
 
 
 @dataclass
@@ -124,16 +98,25 @@ class OutcomeNetwork(nn.Module):
         self.reads = tuple(config.reads) or tuple(g.width for g in spec.groups)
         self.inputs = nn.ModuleList(nn.Linear(read, w) for read in self.reads)
         self.kind = nn.Embedding(len(spec.groups), w)
-        layer = nn.TransformerEncoderLayer(w, config.heads, 4 * w, dropout=config.dropout, batch_first=True,
-                                           norm_first=config.norm_first)
+        layer = nn.TransformerEncoderLayer(
+            w,
+            config.heads,
+            4 * w,
+            dropout=config.dropout,
+            batch_first=True,
+            norm_first=config.norm_first,
+        )
         self.encoder = nn.TransformerEncoder(layer, config.layers)
         self.outputs = nn.ModuleList(nn.Linear(w, g.heads * n) for g in spec.groups)
         if n > AFTER:
             # the state's part of the frames lost after a choice (module notes)
             self.shared = nn.Linear(w, 1)
         for k, g in enumerate(spec.groups):
-            self.register_buffer(f"scale_{k}", torch.tensor(g.scale[: self.reads[k]], dtype=torch.float32),
-                                 persistent=False)
+            self.register_buffer(
+                f"scale_{k}",
+                torch.tensor(g.scale[: self.reads[k]], dtype=torch.float32),
+                persistent=False,
+            )
 
     def forward(self, *tokens):
         """One tensor per token group ([B, width] for the agent's, [B, slots,
@@ -156,7 +139,7 @@ class OutcomeNetwork(nn.Module):
         out, start, n = [], 0, self.n
         for k, group in enumerate(self.spec.groups):
             count = group.slots or 1
-            tokens_of = h[:, start:start + count] if group.slots else h[:, start]
+            tokens_of = h[:, start : start + count] if group.slots else h[:, start]
             out.append(self.outputs[k](tokens_of).view(b, count, group.heads, n))
             start += count
         if n > AFTER:
@@ -174,8 +157,17 @@ class OutcomeNetwork(nn.Module):
         total = sum((o[..., AFTER] * p[..., None]).sum((1, 2)) for o, p in zip(out, present))
         cells = sum(p.sum(1) * o.shape[2] for o, p in zip(out, present))
         mean = total / cells.clamp(min=1)
-        return [torch.cat([o[..., :AFTER], (state - mean)[:, None, None, None] + o[..., AFTER:AFTER + 1],
-                           o[..., AFTER + 1:]], dim=-1) for o in out]
+        return [
+            torch.cat(
+                [
+                    o[..., :AFTER],
+                    (state - mean)[:, None, None, None] + o[..., AFTER : AFTER + 1],
+                    o[..., AFTER + 1 :],
+                ],
+                dim=-1,
+            )
+            for o in out
+        ]
 
 
 def pick(spec: ChoiceSpec, outputs, kind, slot, modifier, owner=None):
@@ -237,7 +229,8 @@ def predict(model: OutcomeNetwork, tokens: Sequence, choices, device) -> np.ndar
         amounts = [(k, scale) for k, scale in zip(AMOUNTS, SCALES) if k < model.n]
         out[:, chances] = torch.sigmoid(p[:, chances])
         out[:, [k for k, _ in amounts]] = p[:, [k for k, _ in amounts]] * torch.tensor(
-            [scale for _, scale in amounts], device=device)
+            [scale for _, scale in amounts], device=device
+        )
     return out.cpu().numpy()
 
 
@@ -250,7 +243,10 @@ class NetworkPredictor:
 
     def predict(self, state, candidates) -> np.ndarray:
         tokens, slots = self.space.tokens(state)
-        rows = [(c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier) for c in candidates]
+        rows = [
+            (c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier)
+            for c in candidates
+        ]
         return predict(self.model, tokens, rows, self.device)
 
 
@@ -259,12 +255,22 @@ class EnsemblePredictor:
     predictions and, when ``risk_std > 0``, adds ``risk_std`` standard
     deviations across members to each choice's predicted chance of death."""
 
-    def __init__(self, models: Sequence[OutcomeNetwork], space, device="cpu", risk_std: float = 0.0):
-        self.models, self.space, self.device, self.risk_std = list(models), space, device, float(risk_std)
+    def __init__(
+        self, models: Sequence[OutcomeNetwork], space, device="cpu", risk_std: float = 0.0
+    ):
+        self.models, self.space, self.device, self.risk_std = (
+            list(models),
+            space,
+            device,
+            float(risk_std),
+        )
 
     def predict(self, state, candidates) -> np.ndarray:
         tokens, slots = self.space.tokens(state)
-        rows = [(c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier) for c in candidates]
+        rows = [
+            (c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier)
+            for c in candidates
+        ]
         preds = np.stack([predict(m, tokens, rows, self.device) for m in self.models], axis=0)
         mean = preds.mean(axis=0)
         if self.risk_std > 0.0 and len(self.models) > 1:
@@ -272,28 +278,56 @@ class EnsemblePredictor:
         return mean
 
 
-def save(model: OutcomeNetwork, path: str, log: Sequence = (), parts: Optional[dict] = None) -> None:
+def save(
+    model: OutcomeNetwork, path: str, log: Sequence = (), parts: Optional[dict] = None
+) -> None:
     """``model`` saved at ``path``, with its training ``log`` and the
     domain's ``parts`` it was made for (Domain.network_parts: part ->
     the alternative's name)."""
     config = {**asdict(model.config), "reads": list(model.reads), "outputs": model.n}
-    torch.save({"config": config, "spec": asdict(model.spec), "model": model.state_dict(), "log": list(log),
-                "parts": dict(parts or {})}, path)
+    torch.save(
+        {
+            "config": config,
+            "spec": asdict(model.spec),
+            "model": model.state_dict(),
+            "log": list(log),
+            "parts": dict(parts or {}),
+        },
+        path,
+    )
 
 
-def save_ensemble(models: Sequence[OutcomeNetwork], path: str, log: Sequence = (),
-                  parts: Optional[dict] = None, risk_std: float = 0.0) -> None:
+def save_ensemble(
+    models: Sequence[OutcomeNetwork],
+    path: str,
+    log: Sequence = (),
+    parts: Optional[dict] = None,
+    risk_std: float = 0.0,
+) -> None:
     """Save an ensemble of outcome networks sharing one choice space at ``path``."""
     first = models[0]
     configs = [{**asdict(m.config), "reads": list(m.reads), "outputs": m.n} for m in models]
     specs = [asdict(m.spec) for m in models]
-    torch.save({"configs": configs, "spec": asdict(first.spec), "specs": specs,
-                "models": [m.state_dict() for m in models],
-                "log": list(log), "parts": dict(parts or {}), "risk_std": float(risk_std)}, path)
+    torch.save(
+        {
+            "configs": configs,
+            "spec": asdict(first.spec),
+            "specs": specs,
+            "models": [m.state_dict() for m in models],
+            "log": list(log),
+            "parts": dict(parts or {}),
+            "risk_std": float(risk_std),
+        },
+        path,
+    )
 
 
-def _build_model(spec_dict: dict, cfg_dict: dict, state_dict: dict, parts: dict, device) -> OutcomeNetwork:
-    config = OutcomeConfig(**{"outputs": FIRST_PREDICTIONS, **cfg_dict, "reads": tuple(cfg_dict["reads"])})
+def _build_model(
+    spec_dict: dict, cfg_dict: dict, state_dict: dict, parts: dict, device
+) -> OutcomeNetwork:
+    config = OutcomeConfig(
+        **{"outputs": FIRST_PREDICTIONS, **cfg_dict, "reads": tuple(cfg_dict["reads"])}
+    )
     model = OutcomeNetwork(ChoiceSpec.from_plain(spec_dict), config).to(device)
     model.load_state_dict(state_dict)
     model.parts = parts
@@ -302,7 +336,9 @@ def _build_model(spec_dict: dict, cfg_dict: dict, state_dict: dict, parts: dict,
 
 def load_model(path: str, device="cpu") -> OutcomeNetwork:
     saved = torch.load(path, map_location=device)
-    return _build_model(saved["spec"], saved["config"], saved["model"], saved.get("parts", {}), device)
+    return _build_model(
+        saved["spec"], saved["config"], saved["model"], saved.get("parts", {}), device
+    )
 
 
 def load_models(path: str, device="cpu") -> tuple:
@@ -320,7 +356,9 @@ def load_models(path: str, device="cpu") -> tuple:
             for sp, cfg, sd in zip(specs, saved["configs"], saved["models"]):
                 models.append(_build_model(sp, cfg, sd, parts, device))
         else:
-            models.append(_build_model(saved["spec"], saved["config"], saved["model"], parts, device))
+            models.append(
+                _build_model(saved["spec"], saved["config"], saved["model"], parts, device)
+            )
     return models, risk_std
 
 
@@ -335,9 +373,15 @@ def check(model: OutcomeNetwork, spec: ChoiceSpec) -> None:
     same kinds of choice, and token groups of the same names, slots and
     heads, each at least as wide as the network reads."""
     mine, theirs = model.spec, spec
-    same = mine.kinds == theirs.kinds and len(mine.groups) == len(theirs.groups) and all(
-        (a.name, a.slots, a.heads) == (b.name, b.slots, b.heads) and read <= b.width
-        for a, b, read in zip(mine.groups, theirs.groups, model.reads)
+    same = (
+        mine.kinds == theirs.kinds
+        and len(mine.groups) == len(theirs.groups)
+        and all(
+            (a.name, a.slots, a.heads) == (b.name, b.slots, b.heads) and read <= b.width
+            for a, b, read in zip(mine.groups, theirs.groups, model.reads)
+        )
     )
     if not same:
-        raise ValueError("the outcome network was trained for another choice space than this domain's")
+        raise ValueError(
+            "the outcome network was trained for another choice space than this domain's"
+        )

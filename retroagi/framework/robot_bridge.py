@@ -298,6 +298,10 @@ class RobotBridgeServer:
                         "finished": False,
                         "score": float(getattr(world, "score", 0.0)),
                     }
+                    for attr in ("terrain", "obstacle", "gripper"):
+                        if hasattr(world, attr):
+                            val = getattr(world, attr)
+                            resp[attr] = list(val) if isinstance(val, (tuple, list)) else float(val)
                 elif cmd == "step":
                     u = np.asarray(req["action"], dtype=np.float32)
                     if (
@@ -306,7 +310,14 @@ class RobotBridgeServer:
                         and hasattr(world, "qvel_arm")
                     ):
                         ee = getattr(world, "ee_pos", None)
-                        u = self.shield.filter(u, world.qpos_arm, world.qvel_arm, ee_pos=ee)
+                        dof = self.shield.dof
+                        if len(u) > dof:
+                            u_arm = self.shield.filter(
+                                u[:dof], world.qpos_arm, world.qvel_arm, ee_pos=ee
+                            )
+                            u = np.concatenate([u_arm, np.clip(u[dof:], -1.0, 1.0)])
+                        else:
+                            u = self.shield.filter(u, world.qpos_arm, world.qvel_arm, ee_pos=ee)
                     step = world.step(u)
                     safety_dict = (
                         {
@@ -326,6 +337,10 @@ class RobotBridgeServer:
                         "score": float(getattr(world, "score", 0.0)),
                         "safety": safety_dict,
                     }
+                    for attr in ("terrain", "obstacle", "gripper"):
+                        if hasattr(world, attr):
+                            val = getattr(world, attr)
+                            resp[attr] = list(val) if isinstance(val, (tuple, list)) else float(val)
                 elif cmd == "close":
                     f_out.write(json.dumps({"ok": True}) + "\n")
                     f_out.flush()
@@ -365,10 +380,18 @@ class RobotBridgeClient:
             raise ConnectionError("RobotBridgeServer closed connection")
         return json.loads(line)
 
+    def _sync_extra(self, resp: dict) -> None:
+        for attr in ("terrain", "obstacle"):
+            if attr in resp:
+                setattr(self, attr, tuple(float(v) for v in resp[attr]))
+        if "gripper" in resp:
+            self.gripper = float(resp["gripper"])
+
     def reset(self) -> np.ndarray:
         resp = self._rpc({"cmd": "reset"})
         self.obs = np.asarray(resp["obs"], dtype=np.float32)
         self.score = float(resp.get("score", 0.0))
+        self._sync_extra(resp)
         return self.obs
 
     def step(self, action: np.ndarray) -> dict:
@@ -376,6 +399,7 @@ class RobotBridgeClient:
         self.obs = np.asarray(resp["obs"], dtype=np.float32)
         self.score = float(resp.get("score", 0.0))
         self.last_safety = resp.get("safety", {})
+        self._sync_extra(resp)
         return resp
 
     def close(self) -> None:

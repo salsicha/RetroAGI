@@ -60,7 +60,7 @@ from typing import Callable
 
 import numpy as np
 
-from .outcome_network import PREDICTIONS, EnsemblePredictor, NetworkPredictor, check, load_models
+from .spec import PREDICTIONS
 
 # The settings below were searched in Block SMB (seeds from 120000, the
 # 800 plays to confirm: docs/generalization.md, 2026-12-02): none of the
@@ -100,8 +100,9 @@ def best_ends(reach, lost, allowed, owner, groups: int, points=None, point_value
 
         lib, inf = torch, torch.tensor(float("inf"), device=reach.device)
         neg = lambda x: torch.where(allowed, x, -inf)  # noqa: E731
-        best = torch.full((groups,), -float("inf"), dtype=reach.dtype, device=reach.device).scatter_reduce(
-            0, owner, neg(reach), "amax")
+        best = torch.full(
+            (groups,), -float("inf"), dtype=reach.dtype, device=reach.device
+        ).scatter_reduce(0, owner, neg(reach), "amax")
     else:
         lib, inf = np, np.inf
         neg = lambda x: np.where(allowed, x, -inf)  # noqa: E731
@@ -111,11 +112,14 @@ def best_ends(reach, lost, allowed, owner, groups: int, points=None, point_value
     score = -lost / TIME_UNIT + (point_value * points if points is not None else 0.0)
     score = lib.where(kept, score, -inf)
     if torch_like:
-        top = torch.full((groups,), -float("inf"), dtype=reach.dtype, device=reach.device).scatter_reduce(0, owner, score, "amax")
+        top = torch.full(
+            (groups,), -float("inf"), dtype=reach.dtype, device=reach.device
+        ).scatter_reduce(0, owner, score, "amax")
         index = torch.arange(len(score), device=reach.device)
         hit = kept & (score >= top[owner])
         picked = torch.full((groups,), -1, dtype=torch.long, device=reach.device).scatter_reduce(
-            0, owner[hit], index[hit], "amax", include_self=True)
+            0, owner[hit], index[hit], "amax", include_self=True
+        )
     else:
         top = np.full(groups, -inf)
         np.maximum.at(top, owner, score)
@@ -127,7 +131,12 @@ def best_ends(reach, lost, allowed, owner, groups: int, points=None, point_value
 
 class OutcomeChooser:
     def __init__(self, predictor, space, point_value: float = 0.0, pace: float = 1.0):
-        self.predictor, self.space, self.point_value, self.pace = predictor, space, point_value, pace
+        self.predictor, self.space, self.point_value, self.pace = (
+            predictor,
+            space,
+            point_value,
+            pace,
+        )
         self.last = None  # (candidates, predictions, picked index): for inspection
         self.tried: dict = {}  # spot -> the choices taken from it
         self.refused: dict = {}  # spot -> the choices about still things found impossible there
@@ -150,23 +159,41 @@ class OutcomeChooser:
         self.furthest = max(self.furthest, progress)
         signatures = [space.signature(o, state) for o in options]
         waited_out = self.waits.get(spot, 0) >= MAX_WAITS
-        fresh = np.array([sig not in self.tried.get(spot, ()) and sig not in self.refused.get(spot, ())
-                          and not (waited_out and space.waits(o)) for sig, o in zip(signatures, options)])
+        fresh = np.array(
+            [
+                sig not in self.tried.get(spot, ())
+                and sig not in self.refused.get(spot, ())
+                and not (waited_out and space.waits(o))
+                for sig, o in zip(signatures, options)
+            ]
+        )
         if (feasible & fresh).any():
             feasible &= fresh
         if not feasible.any():
             feasible = np.ones(len(p), bool)
         if not np.isnan(p[:, REACH]).any():
             lost = frames_lost(p[:, FRAMES], p[:, PROGRESS], p[:, LOST], self.pace)
-            best = int(best_ends(p[:, REACH], lost, feasible, np.zeros(len(p), int), 1,
-                                 p[:, POINTS], self.point_value)[0])
+            best = int(
+                best_ends(
+                    p[:, REACH],
+                    lost,
+                    feasible,
+                    np.zeros(len(p), int),
+                    1,
+                    p[:, POINTS],
+                    self.point_value,
+                )[0]
+            )
         else:
             risk = np.where(feasible, p[:, DEATH], np.inf)
             allowed = risk <= max(SAFE, risk.min() + SLACK)
             if (allowed & (p[:, STUCK] < 0.5)).any():
                 allowed &= p[:, STUCK] < 0.5
-            value = (p[:, PROGRESS] / np.maximum(p[:, FRAMES], MIN_FRAMES)
-                     + self.point_value * p[:, POINTS] + (p[:, FINISHED] >= 0.5) * 100.0)
+            value = (
+                p[:, PROGRESS] / np.maximum(p[:, FRAMES], MIN_FRAMES)
+                + self.point_value * p[:, POINTS]
+                + (p[:, FINISHED] >= 0.5) * 100.0
+            )
             best = int(np.argmax(np.where(allowed, value, -np.inf)))
         self.last = (options, p, best)
         self.picked = (spot, signatures[best], options[best])
@@ -185,6 +212,7 @@ def network_choosers(domain, path: str, device=None, risk_std: float | None = No
     ensemble of networks) saved at ``path``: the domain's chooser on that
     predictor's outputs, with the parts the network was made for."""
     from .devices import select_device
+    from .outcome_network import EnsemblePredictor, NetworkPredictor, check, load_models
 
     device = device or select_device("auto")
     models, saved_risk_std = load_models(path, device)
@@ -196,6 +224,7 @@ def network_choosers(domain, path: str, device=None, risk_std: float | None = No
     if len(models) == 1:
         predictor = NetworkPredictor(models[0], domain.space, device)
     else:
-        predictor = EnsemblePredictor(models, domain.space, device,
-                                      risk_std=saved_risk_std if risk_std is None else risk_std)
+        predictor = EnsemblePredictor(
+            models, domain.space, device, risk_std=saved_risk_std if risk_std is None else risk_std
+        )
     return lambda mode: domain.chooser(predictor, mode)
