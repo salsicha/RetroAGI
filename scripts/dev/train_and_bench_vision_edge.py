@@ -22,6 +22,8 @@ import numpy as np
 
 from retroagi.domains.franka_panda.real import (
     FrankaPandaWorld,
+    apply_camera_jitter_to_world,
+    apply_clutter_to_world,
     apply_visual_shift_to_world,
     project_3d_to_uv,
 )
@@ -44,10 +46,24 @@ def collect_color_free_dataset(n_samples: int = 1800, img_size: int = 64, seed: 
 
     w_pp = FrankaPandaWorld("PickPlace", seed=seed, camera_size=img_size)
     w_mo = FrankaPandaWorld("MultiObject", seed=seed + 100, camera_size=img_size)
+    nom_pp = (
+        w_pp.model.mat_rgba.copy(),
+        w_pp.model.light_diffuse.copy(),
+        w_pp.model.light_pos.copy(),
+    )
+    nom_mo = (
+        w_mo.model.mat_rgba.copy(),
+        w_mo.model.light_diffuse.copy(),
+        w_mo.model.light_pos.copy(),
+    )
     try:
         for i in range(n_samples):
             use_mo = (i % 2) == 1
             w = w_mo if use_mo else w_pp
+            nom_rgba, nom_ld, nom_lp = nom_mo if use_mo else nom_pp
+            w.model.mat_rgba[:] = nom_rgba
+            w.model.light_diffuse[:] = nom_ld
+            w.model.light_pos[:] = nom_lp
             w.reset(seed=int(rng.integers(0, 100_000)))
 
             # Randomize arm joint pose + occasional lifted puck/block + random RGB/lighting DR
@@ -78,9 +94,13 @@ def collect_color_free_dataset(n_samples: int = 1800, img_size: int = 64, seed: 
 
             if i % 3 != 0:
                 apply_visual_shift_to_world(w, rng=rng)
+            if rng.random() < 0.50:
+                apply_clutter_to_world(w, rng=rng)
+            if rng.random() < 0.25:
+                apply_camera_jitter_to_world(w, rng=rng, pos_range=0.012, angle_deg=1.2)
             mujoco.mj_forward(w.model, w.data)
 
-            img_f, img_s = w.render_cameras()
+            img_f, dep_f, img_s, dep_s = w.render_cameras_rgbd()
             cam_f = w.camera_matrices("cam_front")
             cam_s = w.camera_matrices("cam_side")
 
@@ -106,8 +126,8 @@ def collect_color_free_dataset(n_samples: int = 1800, img_size: int = 64, seed: 
                     uv_f[k] = [uf / img_size, vf / img_size]
                     uv_s[k] = [us / img_size, vs / img_size]
 
-            Xf.append(extract_color_free_features(img_f, img_size=img_size))
-            Xs.append(extract_color_free_features(img_s, img_size=img_size))
+            Xf.append(extract_color_free_features(img_f, img_size=img_size, depth=dep_f))
+            Xs.append(extract_color_free_features(img_s, img_size=img_size, depth=dep_s))
             Yf.append(uv_f)
             Ys.append(uv_s)
             Pf.append(pres)
@@ -130,28 +150,52 @@ def collect_color_free_dataset(n_samples: int = 1800, img_size: int = 64, seed: 
 def run_zero_torch_eval(bundle_path: Path) -> dict:
     code = f"""
 import json, sys, time, numpy as np
-from retroagi.domains.franka_panda.real import apply_visual_shift_to_world
+from retroagi.domains.franka_panda.real import apply_clutter_to_world, apply_visual_shift_to_world
 from retroagi.framework import registry
 from retroagi.framework.edge_runtime import edge_choosers
+from retroagi.framework.export_c_edge import CVisionRunner
 from retroagi.framework.language import MissionExecutor
 from retroagi.framework.vision_edge import DualViewVisionEdgeBundle
 
-# Timing check for pure-NumPy dual-view inference
+# Timing + C99 parity check for 4-ch RGB-D dual-view inference
 b = DualViewVisionEdgeBundle.load({str(bundle_path)!r})
-dummy = np.random.default_rng(0).integers(0, 255, (64, 64, 3), dtype=np.uint8)
+rng = np.random.default_rng(0)
+dummy = rng.integers(0, 255, (64, 64, 3), dtype=np.uint8)
+dummy_d = rng.uniform(0.4, 1.4, (64, 64)).astype(np.float32)
+cf, cs = CVisionRunner(b.front), CVisionRunner(b.side)
+uv_np, pr_np = b.front.predict(dummy, dummy_d)
+uv_c, pr_c = cf.predict(dummy, dummy_d)
+c_uv_err = float(np.max(np.abs(uv_np - uv_c)))
+c_pr_err = float(np.max(np.abs(pr_np - pr_c)))
 for _ in range(10):
-    b.front.predict(dummy); b.side.predict(dummy)
+    b.front.predict(dummy, dummy_d); b.side.predict(dummy, dummy_d)
 t0 = time.perf_counter()
 for _ in range(200):
-    b.front.predict(dummy); b.side.predict(dummy)
+    b.front.predict(dummy, dummy_d); b.side.predict(dummy, dummy_d)
 ms_pair = (time.perf_counter() - t0) * 1000.0 / 200.0
+for _ in range(20):
+    cf.predict(dummy, dummy_d); cs.predict(dummy, dummy_d)
+t0 = time.perf_counter()
+for _ in range(400):
+    cf.predict(dummy, dummy_d); cs.predict(dummy, dummy_d)
+c_us_pair = (time.perf_counter() - t0) * 1e6 / 400.0
+cf.close(); cs.close()
 
 dom = registry.load("franka_panda").using(controller="distilled")
 ex = MissionExecutor(dom, edge_choosers(dom, "artifacts/franka_panda/outcome_edge.npz"))
-results = {{"ms_per_stereo_pair": round(ms_pair, 3)}}
+results = {{
+    "in_channels": b.front.in_channels,
+    "ms_per_stereo_pair_numpy": round(ms_pair, 3),
+    "us_per_stereo_pair_c99": round(c_us_pair, 1),
+    "c99_uv_max_err": c_uv_err,
+    "c99_pr_max_err": c_pr_err,
+}}
 
-for shift in (False, True):
-    tag = "VisualShift" if shift else "Nominal"
+for tag, shift, clutter in (
+    ("Nominal", False, False),
+    ("VisualShift", True, False),
+    ("VisualShift_Clutter", True, True),
+):
     for src_name in ("pixels", "vision_edge"):
         # PickPlace (10 eps)
         ok_pp = 0; pzs = []; mds = []
@@ -161,6 +205,8 @@ for shift in (False, True):
             w.reset(seed=s)
             if shift:
                 apply_visual_shift_to_world(w)
+            if clutter:
+                apply_clutter_to_world(w)
             pz = [0.0]; orig = w.step
             def _wrap(u):
                 r = orig(u); pz[0] = max(pz[0], float(w.obs[19])); return r
@@ -178,6 +224,8 @@ for shift in (False, True):
             w.reset(seed=s)
             if shift:
                 apply_visual_shift_to_world(w)
+            if clutter:
+                apply_clutter_to_world(w)
             ex.run(w, dom.source(src_name, "MultiObject"),
                    "First pick up the blue puck and place it on the green pad, then pick up the amber block and place it on the purple pad",
                    max_total_steps=260, default_step_budget=130)
@@ -207,11 +255,15 @@ print(json.dumps(results, indent=2))
 
 
 def main() -> int:
-    Xf, Yf, Pf, Xs, Ys, Ps, col_s = collect_color_free_dataset(n_samples=3600, img_size=64, seed=42)
-    print(f"Collected 3,600 color/lighting-DR stereo pairs in {col_s}s", flush=True)
+    Xf, Yf, Pf, Xs, Ys, Ps, col_s = collect_color_free_dataset(n_samples=6000, img_size=64, seed=42)
+    print(f"Collected 6,000 RGB-D DR+clutter+jitter stereo pairs in {col_s}s", flush=True)
     t0 = time.perf_counter()
-    det_f, st_f = train_color_free_vision_edge(Xf, Yf, Pf, TARGETS, img_size=64, steps=2800, seed=0)
-    det_s, st_s = train_color_free_vision_edge(Xs, Ys, Ps, TARGETS, img_size=64, steps=2800, seed=1)
+    det_f, st_f = train_color_free_vision_edge(
+        Xf, Yf, Pf, TARGETS, img_size=64, channels=(32, 48, 48), steps=4500, batch_size=96, seed=0
+    )
+    det_s, st_s = train_color_free_vision_edge(
+        Xs, Ys, Ps, TARGETS, img_size=64, channels=(32, 48, 48), steps=4500, batch_size=96, seed=1
+    )
     bundle = DualViewVisionEdgeBundle(det_f, det_s)
     bundle.save(OUT_BUNDLE)
     train_s = round(time.perf_counter() - t0, 2)

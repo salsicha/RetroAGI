@@ -17,20 +17,23 @@ from typing import Dict, Optional, Sequence, Tuple, Union
 import numpy as np
 
 
-def extract_color_free_features(rgb: np.ndarray, img_size: int = 64) -> np.ndarray:
-    """Convert an ``(H, W, 3)`` uint8/float RGB image into a 3-channel color-free
-    structural tensor ``(3, img_size, img_size)`` float32:
+def extract_color_free_features(
+    rgb: np.ndarray, img_size: int = 64, depth: Optional[np.ndarray] = None
+) -> np.ndarray:
+    """Convert an ``(H, W, 3)`` RGB image (plus optional ``(H, W)`` metric depth)
+    into a 3- or 4-channel color-free structural tensor ``(C, img_size, img_size)``:
       - ch 0: per-frame z-normalized grayscale luminance (lighting-invariant)
       - ch 1: horizontal Sobel gradient ``gx`` (normalized)
       - ch 2: vertical Sobel gradient ``gy`` (normalized)
+      - ch 3 (when ``depth`` is given): clipped ``[0.20, 1.80] m`` z-normalized depth
     """
     arr = np.asarray(rgb, dtype=np.float32)
     if arr.max() > 1.5:
         arr = arr / 255.0
     h, w = arr.shape[:2]
+    ys = np.linspace(0, h - 1, img_size).astype(np.int64)
+    xs = np.linspace(0, w - 1, img_size).astype(np.int64)
     if h != img_size or w != img_size:
-        ys = np.linspace(0, h - 1, img_size).astype(np.int64)
-        xs = np.linspace(0, w - 1, img_size).astype(np.int64)
         arr = arr[np.ix_(ys, xs)]
 
     # Standard Rec.601 luminance (100% color-hue free)
@@ -47,7 +50,19 @@ def extract_color_free_features(rgb: np.ndarray, img_size: int = 64) -> np.ndarr
         (p[2:, :-2] + 2.0 * p[2:, 1:-1] + p[2:, 2:])
         - (p[:-2, :-2] + 2.0 * p[:-2, 1:-1] + p[:-2, 2:])
     ) * 0.25
-    return np.stack([lum_n, gx, gy], axis=0).astype(np.float32)
+    if depth is None:
+        return np.stack([lum_n, gx, gy], axis=0).astype(np.float32)
+
+    dep = np.asarray(depth, dtype=np.float32)
+    dh, dw = dep.shape[:2]
+    if dh != img_size or dw != img_size:
+        dys = np.linspace(0, dh - 1, img_size).astype(np.int64)
+        dxs = np.linspace(0, dw - 1, img_size).astype(np.int64)
+        dep = dep[np.ix_(dys, dxs)]
+    dep = np.where(np.isfinite(dep), dep, 0.20)
+    dep = np.clip(dep, 0.20, 1.80)
+    dep_n = (dep - float(dep.mean())) / max(float(dep.std()), 1e-4)
+    return np.stack([lum_n, gx, gy, dep_n], axis=0).astype(np.float32)
 
 
 def _conv2d_numpy(
@@ -99,14 +114,26 @@ class NumPyVisionEdgeDetector:
         self.n_targets = int(meta["n_targets"])
         self.target_names = tuple(meta["target_names"])
         self.weights = {k: v.astype(np.float32, copy=False) for k, v in weights.items()}
+        self.in_channels = int(meta.get("in_channels", self.weights["c1_w"].shape[1]))
         gh = self.img_size // 4
         coords = np.linspace(0.5 / gh, 1.0 - 0.5 / gh, gh, dtype=np.float32)
         self._gx, self._gy = np.meshgrid(coords, coords)  # (gh, gh)
 
-    def predict(self, rgb: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """Predict ``(uv[K, 2], presence[K])`` strictly in pure NumPy from raw RGB."""
+    def predict(
+        self, rgb: np.ndarray, depth: Optional[np.ndarray] = None
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Predict ``(uv[K, 2], presence[K])`` strictly in pure NumPy from RGB (or RGB-D)."""
         orig_h, orig_w = rgb.shape[:2]
-        x = extract_color_free_features(rgb, img_size=self.img_size)
+        if self.in_channels == 4:
+            if depth is not None:
+                x = extract_color_free_features(rgb, img_size=self.img_size, depth=depth)
+            else:
+                x3 = extract_color_free_features(rgb, img_size=self.img_size)
+                x = np.concatenate(
+                    [x3, np.zeros((1, self.img_size, self.img_size), dtype=np.float32)], axis=0
+                )
+        else:
+            x = extract_color_free_features(rgb, img_size=self.img_size)
         w = self.weights
 
         h = np.maximum(0.0, _conv2d_numpy(x, w["c1_w"], w["c1_b"], stride=2, padding=1))
@@ -184,6 +211,7 @@ def train_color_free_vision_edge(
     target_names: Sequence[str],
     *,
     img_size: int = 64,
+    channels: Tuple[int, int, int] = (24, 32, 32),
     steps: int = 1200,
     batch_size: int = 64,
     lr: float = 2.5e-3,
@@ -200,23 +228,25 @@ def train_color_free_vision_edge(
     rng = np.random.default_rng(seed)
     dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
 
-    X = torch.from_numpy(np.asarray(feats, dtype=np.float32)).to(dev)  # (N, 3, H, W)
+    X = torch.from_numpy(np.asarray(feats, dtype=np.float32)).to(dev)  # (N, C, H, W)
     Y_uv = torch.from_numpy(np.asarray(uv_norm_targets, dtype=np.float32)).to(dev)  # (N, K, 2)
     Y_pr = torch.from_numpy(np.asarray(pres_targets, dtype=np.float32)).to(dev)  # (N, K)
-    n_samples, _, _, _ = X.shape
+    n_samples, in_channels, _, _ = X.shape
     k_n = len(target_names)
     gh = img_size // 4
     coords = torch.linspace(0.5 / gh, 1.0 - 0.5 / gh, gh, device=dev)
     gy, gx = torch.meshgrid(coords, coords, indexing="ij")
 
+    c1_n, c2_n, c3_n = (int(channels[0]), int(channels[1]), int(channels[2]))
+
     class _Net(nn.Module):
         def __init__(self):
             super().__init__()
-            self.c1 = nn.Conv2d(3, 24, kernel_size=3, stride=2, padding=1)
-            self.c2 = nn.Conv2d(24, 32, kernel_size=3, stride=2, padding=1)
-            self.c3 = nn.Conv2d(32, 32, kernel_size=3, stride=1, padding=1)
-            self.hm = nn.Conv2d(32, k_n, kernel_size=1, stride=1, padding=0)
-            self.pr = nn.Linear(64, k_n)
+            self.c1 = nn.Conv2d(in_channels, c1_n, kernel_size=3, stride=2, padding=1)
+            self.c2 = nn.Conv2d(c1_n, c2_n, kernel_size=3, stride=2, padding=1)
+            self.c3 = nn.Conv2d(c2_n, c3_n, kernel_size=3, stride=1, padding=1)
+            self.hm = nn.Conv2d(c3_n, k_n, kernel_size=1, stride=1, padding=0)
+            self.pr = nn.Linear(2 * c3_n, k_n)
 
         def forward(self, xb):
             h = F.relu(self.c1(xb))
@@ -241,8 +271,11 @@ def train_color_free_vision_edge(
         idx = torch.from_numpy(rng.integers(0, n_samples, size=bs)).to(dev)
         xb = X[idx]
         # Lighting / contrast / sensor noise augmentation in feature space
-        gain = torch.empty((bs, 1, 1, 1), device=dev).uniform_(0.78, 1.25)
-        noise = torch.randn_like(xb) * 0.05
+        # (use realistic low noise on metric depth channel 3 when in_channels == 4)
+        gain = torch.empty((bs, 1, 1, 1), device=dev).uniform_(0.80, 1.22)
+        noise = torch.randn_like(xb) * 0.045
+        if in_channels == 4:
+            noise[:, 3:4] *= 0.25
         xb_aug = xb * gain + noise
 
         uv_p, pr_p = net(xb_aug)
@@ -281,6 +314,7 @@ def train_color_free_vision_edge(
     }
     meta = {
         "img_size": int(img_size),
+        "in_channels": int(in_channels),
         "n_targets": int(k_n),
         "target_names": list(target_names),
     }

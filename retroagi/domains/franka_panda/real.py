@@ -53,6 +53,9 @@ FRANKA_PANDA_MJCF = """
     <material name="block_amber" rgba="0.95 0.65 0.10 1"/>
     <material name="obs_red" rgba="0.86 0.16 0.14 1"/>
     <material name="finger_mat" rgba="0.30 0.34 0.40 1"/>
+    <material name="clutter_mat_0" rgba="0.45 0.50 0.56 1"/>
+    <material name="clutter_mat_1" rgba="0.72 0.52 0.36 1"/>
+    <material name="clutter_mat_2" rgba="0.30 0.62 0.58 1"/>
   </asset>
   <worldbody>
     <light pos="0.55 0.0 1.8" dir="0 0 -1" diffuse="0.88 0.88 0.88" specular="0.15 0.15 0.15"/>
@@ -61,6 +64,9 @@ FRANKA_PANDA_MJCF = """
     <camera name="cam_side" pos="0.50 -0.68 0.52" xyaxes="1.0 0.0 0.0 0.0 0.5603 0.8283" fovy="45"/>
     <geom name="table" type="plane" pos="0.5 0 0" size="1.5 1.5 0.05" contype="1" conaffinity="1" material="table_mat"/>
     <geom name="obstacle_geom" type="box" pos="0.55 0.0 -2.0" size="0.016 0.048 0.042" contype="1" conaffinity="1" material="obs_red" friction="0.4 0.01 0.001"/>
+    <geom name="clutter_0" type="box" pos="5.0 5.0 -2.0" size="0.028 0.022 0.018" contype="0" conaffinity="0" material="clutter_mat_0"/>
+    <geom name="clutter_1" type="cylinder" pos="5.0 5.0 -2.0" size="0.024 0.022" contype="0" conaffinity="0" material="clutter_mat_1"/>
+    <geom name="clutter_2" type="sphere" pos="5.0 5.0 -2.0" size="0.022" contype="0" conaffinity="0" material="clutter_mat_2"/>
     <body name="goal_pad" pos="0.62 0.06 0.003">
       <geom name="goal_geom" type="cylinder" size="0.055 0.003" contype="0" conaffinity="0" material="goal_green"/>
     </body>
@@ -379,6 +385,12 @@ class FrankaPandaWorld:
         self.shield = SafetyShield(make_franka_safety_limits()) if use_safety_shield else None
         self.latency_buf = LatencyActionBuffer(ACT_DIM, delay_steps=self.delay_steps)
         self._renderer: Optional[mujoco.Renderer] = None
+        self._clutter_geom_ids = [
+            mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, f"clutter_{i}")
+            for i in range(3)
+        ]
+        self._cam_pos_nom = self.model.cam_pos.copy()
+        self._cam_quat_nom = self.model.cam_quat.copy()
         self._q_ready = _solve_ik_pose(
             self.model, self.data, self.ee_id, np.array([0.42, 0.0, 0.075], dtype=np.float64)
         )
@@ -452,11 +464,33 @@ class FrankaPandaWorld:
             self._renderer = mujoco.Renderer(
                 self.model, height=self.camera_size, width=self.camera_size
             )
+        self._renderer.disable_depth_rendering()
         self._renderer.update_scene(self.data, camera="cam_front")
         img_f = self._renderer.render().copy()
         self._renderer.update_scene(self.data, camera="cam_side")
         img_s = self._renderer.render().copy()
         return img_f, img_s
+
+    def render_cameras_rgbd(
+        self,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Render calibrated dual RGB-D views ``(rgb_f, depth_f, rgb_s, depth_s)``."""
+        if self._renderer is None:
+            self._renderer = mujoco.Renderer(
+                self.model, height=self.camera_size, width=self.camera_size
+            )
+        self._renderer.disable_depth_rendering()
+        self._renderer.update_scene(self.data, camera="cam_front")
+        img_f = self._renderer.render().copy()
+        self._renderer.update_scene(self.data, camera="cam_side")
+        img_s = self._renderer.render().copy()
+        self._renderer.enable_depth_rendering()
+        self._renderer.update_scene(self.data, camera="cam_front")
+        dep_f = self._renderer.render().astype(np.float32, copy=True)
+        self._renderer.update_scene(self.data, camera="cam_side")
+        dep_s = self._renderer.render().astype(np.float32, copy=True)
+        self._renderer.disable_depth_rendering()
+        return img_f, dep_f, img_s, dep_s
 
     def camera_matrices(self, cam_name: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return calibrated pinhole intrinsics ``K`` (3x3), camera position ``cam_pos`` (3,),
@@ -476,6 +510,11 @@ class FrankaPandaWorld:
             self.seed = int(seed)
         self._rng = np.random.default_rng(self.seed)
         mujoco.mj_resetData(self.model, self.data)
+        self.model.cam_pos[:] = self._cam_pos_nom
+        self.model.cam_quat[:] = self._cam_quat_nom
+        for gid in self._clutter_geom_ids:
+            if gid >= 0:
+                self.model.geom_pos[gid] = [5.0, 5.0, -2.0]
 
         # Spawn puck, optional second block, goal pad(s), and optional tabletop obstacle barrier
         self.active_object = "puck"
@@ -757,6 +796,84 @@ def apply_visual_shift_to_world(
         ]
 
 
+def apply_clutter_to_world(
+    world: "FrankaPandaWorld", rng: Optional[np.random.Generator] = None
+) -> None:
+    """Place 3 visual tabletop clutter distractors around the workspace (avoiding
+    active objects/pads by >= 9 cm) with randomized shapes/albedos."""
+    r = rng if rng is not None else np.random.default_rng(12345 + int(world.seed))
+    avoid = [
+        world.data.qpos[:2].copy(),
+        world._primary_goal_xyz[:2].copy(),
+        world.data.qpos[16:18].copy(),
+        world.alt_goal_xyz[:2].copy(),
+    ]
+    if world.obstacle[3] > 0.5:
+        avoid.append(np.array([world.obstacle[0], world.obstacle[1]], dtype=np.float64))
+    z_heights = (0.018, 0.022, 0.022)
+    for i, gid in enumerate(world._clutter_geom_ids):
+        if gid < 0:
+            continue
+        placed = False
+        for _ in range(40):
+            cx = float(r.uniform(0.32, 0.78))
+            cy = float(r.uniform(-0.24, 0.24))
+            pt = np.array([cx, cy], dtype=np.float64)
+            if all(float(np.linalg.norm(pt - a)) > 0.095 for a in avoid):
+                world.model.geom_pos[gid] = [cx, cy, z_heights[i]]
+                avoid.append(pt)
+                placed = True
+                break
+        if not placed:
+            world.model.geom_pos[gid] = [0.34, 0.22 * (1 if i % 2 == 0 else -1), z_heights[i]]
+        mid = mujoco.mj_name2id(world.model, mujoco.mjtObj.mjOBJ_MATERIAL, f"clutter_mat_{i}")
+        if mid >= 0:
+            world.model.mat_rgba[mid] = [
+                float(r.uniform(0.15, 0.92)),
+                float(r.uniform(0.15, 0.92)),
+                float(r.uniform(0.15, 0.92)),
+                1.0,
+            ]
+    mujoco.mj_forward(world.model, world.data)
+
+
+def apply_camera_jitter_to_world(
+    world: "FrankaPandaWorld",
+    rng: Optional[np.random.Generator] = None,
+    pos_range: float = 0.018,
+    angle_deg: float = 1.8,
+) -> None:
+    """Apply bounded camera-extrinsic mount jitter (±pos_range m, ±angle_deg°)
+    to ``cam_front`` and ``cam_side`` for sim-to-real calibration robustness."""
+    r = rng if rng is not None else np.random.default_rng(777 + int(world.seed))
+    for cname in ("cam_front", "cam_side"):
+        cid = mujoco.mj_name2id(world.model, mujoco.mjtObj.mjOBJ_CAMERA, cname)
+        if cid < 0:
+            continue
+        dp = r.uniform(-pos_range, pos_range, 3)
+        world.model.cam_pos[cid] = world._cam_pos_nom[cid] + dp
+        axis = r.normal(0.0, 1.0, 3)
+        axis /= max(float(np.linalg.norm(axis)), 1e-9)
+        ang = np.deg2rad(float(r.uniform(-angle_deg, angle_deg)))
+        dq = np.array([np.cos(0.5 * ang), *(np.sin(0.5 * ang) * axis)], dtype=np.float64)
+        q0 = world._cam_quat_nom[cid]
+        # Quaternion multiplication dq * q0
+        w1, x1, y1, z1 = dq
+        w2, x2, y2, z2 = q0
+        q_new = np.array(
+            [
+                w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+                w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+                w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+                w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+            ],
+            dtype=np.float64,
+        )
+        q_new /= max(float(np.linalg.norm(q_new)), 1e-9)
+        world.model.cam_quat[cid] = q_new
+    mujoco.mj_forward(world.model, world.data)
+
+
 def ray_intersect_plane(
     uv: Tuple[float, float],
     cam: Tuple[np.ndarray, np.ndarray, np.ndarray],
@@ -1009,11 +1126,16 @@ class FrankaVisionEdgeSource:
         pass
 
     def read(self, world: FrankaPandaWorld) -> FrankaState:
-        img_f, img_s = world.render_cameras()
         cam_f = world.camera_matrices("cam_front")
         cam_s = world.camera_matrices("cam_side")
-        uv_f, pr_f = self.bundle.front.predict(img_f)
-        uv_s, pr_s = self.bundle.side.predict(img_s)
+        if self.bundle.front.in_channels == 4:
+            img_f, dep_f, img_s, dep_s = world.render_cameras_rgbd()
+            uv_f, pr_f = self.bundle.front.predict(img_f, dep_f)
+            uv_s, pr_s = self.bundle.side.predict(img_s, dep_s)
+        else:
+            img_f, img_s = world.render_cameras()
+            uv_f, pr_f = self.bundle.front.predict(img_f)
+            uv_s, pr_s = self.bundle.side.predict(img_s)
 
         self._last_ee = franka_fk(world.qpos_arm)
 
