@@ -200,6 +200,22 @@ class RealTimeWatchdog:
     _consecutive: int = 0
     _t0: Optional[float] = None
 
+    def reset(self) -> None:
+        self.step_times_ms.clear()
+        self.deadline_misses = 0
+        self._consecutive = 0
+        self._t0 = None
+
+    def record_drop(self) -> bool:
+        """Record a missed/dropped transport packet; returns True when fail-safe threshold hits."""
+        self.deadline_misses += 1
+        self._consecutive += 1
+        return self._consecutive >= self.max_consecutive_misses
+
+    def record_receive(self) -> None:
+        """Record a valid packet arrival, clearing the consecutive-drop counter."""
+        self._consecutive = 0
+
     def tick_start(self) -> None:
         self._t0 = time.perf_counter()
 
