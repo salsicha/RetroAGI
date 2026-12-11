@@ -35,7 +35,9 @@ class _Humanoid45Wrapper:
         self.env.close()
 
 
-def distill_humanoid_stride_skill(rounds: int = 75, seed: int = 42) -> Tuple[CompiledSkillPolicy, dict]:
+def distill_humanoid_stride_skill(
+    rounds: int = 80, seed: int = 42
+) -> Tuple[CompiledSkillPolicy, dict]:
     def humanoid_done(obs):
         return ((obs[:, 0] < 1.00) | (obs[:, 0] > 2.00)).float().unsqueeze(-1)
 
@@ -48,15 +50,15 @@ def distill_humanoid_stride_skill(rounds: int = 75, seed: int = 42) -> Tuple[Com
         init_steps=4000,
         rounds=rounds,
         steps_per_round=1000,
-        episode_len=500,
+        episode_len=1000,
         world_hidden=256,
         n_models=7,
         n_elites=5,
         actor_hidden=128,
-        critic_hidden=256,
-        max_horizon=5,
-        sac_updates=1000,
-        real_ratio=0.25,
+        critic_hidden=384,
+        max_horizon=3,
+        sac_updates=1200,
+        real_ratio=0.35,
         seed=seed,
     )
 
@@ -82,7 +84,11 @@ def distill_humanoid_world(
         use_skill = stride_skill is not None and (ep % 2 == 0)
         for _ in range(steps_per_ep):
             if use_skill:
-                u = np.clip(stride_skill.act(obs.astype(np.float32)) + rng.normal(0.0, 0.08, ACT_DIM), -u_max, u_max).astype(np.float32)
+                u = np.clip(
+                    stride_skill.act(obs.astype(np.float32)) + rng.normal(0.0, 0.08, ACT_DIM),
+                    -u_max,
+                    u_max,
+                ).astype(np.float32)
             else:
                 u = rng.uniform(-u_max * 0.8, u_max * 0.8, size=(ACT_DIM,)).astype(np.float32)
             nobs_full, _, term, trunc, _ = env.step(u)
@@ -189,7 +195,9 @@ def main(argv=None) -> int:
     import argparse
     from pathlib import Path
 
-    parser = argparse.ArgumentParser(description="Distill 17-DOF 3D MuJoCo Humanoid-v5 SAC-MBPO skill, hybrid world & fast skill")
+    parser = argparse.ArgumentParser(
+        description="Distill 17-DOF 3D MuJoCo Humanoid-v5 SAC-MBPO skill, hybrid world & fast skill"
+    )
     parser.add_argument("--rounds", type=int, default=45)
     parser.add_argument("--skip-mbpo", action="store_true")
     parser.add_argument("--output", default="artifacts/humanoid/distilled_world.json")
@@ -210,7 +218,9 @@ def main(argv=None) -> int:
         )
 
     t0 = time.perf_counter()
-    model = distill_humanoid_world(episodes=80, steps_per_ep=80, seed=args.seed, stride_skill=stride_skill)
+    model = distill_humanoid_world(
+        episodes=80, steps_per_ep=80, seed=args.seed, stride_skill=stride_skill
+    )
     model.save(args.output)
     dt = time.perf_counter() - t0
     st = model.random_situation(0, "level")
@@ -221,11 +231,15 @@ def main(argv=None) -> int:
         if died:
             st = model.random_situation(i + 1, "level")
     fps = 40_000 / max(time.perf_counter() - t1, 1e-9)
-    print(f"Distilled 17-DOF Block Humanoid ({dt:.2f}s) -> {args.output} | modes={sorted(model.hybrid._W)} | {fps:,.0f} fps ({fps / 66.7:,.0f}x)")
+    print(
+        f"Distilled 17-DOF Block Humanoid ({dt:.2f}s) -> {args.output} | modes={sorted(model.hybrid._W)} | {fps:,.0f} fps ({fps / 66.7:,.0f}x)"
+    )
 
     fast_skill, sstats = distill_humanoid_fast_skill(model, stride_skill, seed=args.seed)
     fast_skill.save(args.fast_skill_output)
-    print(f"Distilled 17-DOF Humanoid Fast Skill ({sstats['train_s']:.2f}s) -> {args.fast_skill_output} | MAE={sstats['mae']:.4f} | {sstats['ms_per_step']:.4f} ms/step")
+    print(
+        f"Distilled 17-DOF Humanoid Fast Skill ({sstats['train_s']:.2f}s) -> {args.fast_skill_output} | MAE={sstats['mae']:.4f} | {sstats['ms_per_step']:.4f} ms/step"
+    )
     return 0
 
 

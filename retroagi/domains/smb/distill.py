@@ -8,10 +8,9 @@ Compiles the discovered rules into ``DistilledSMBModel`` (distilled_world.py),
 saved as ``artifacts/smb/distilled_world.json`` for ``--domain smb --use world=distilled``.
 """
 
+import time
 from collections import Counter
 from dataclasses import asdict
-from pathlib import Path
-import time
 from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
@@ -120,7 +119,9 @@ def _extract_motifs_from_observations(
     # Mark columns that have ground vs non-ground features or enemies.
     has_ground = [False] * n_cols
     col_solids: List[List[Tuple[float, float, float, float, str]]] = [[] for _ in range(n_cols)]
-    col_enemies: List[List[Tuple[float, float, float, float, float, str, bool]]] = [[] for _ in range(n_cols)]
+    col_enemies: List[List[Tuple[float, float, float, float, float, str, bool]]] = [
+        [] for _ in range(n_cols)
+    ]
 
     for x0, top, x1, bottom, kind in solid_rects:
         c0 = max(0, int((x0 - min_x) // ts))
@@ -138,8 +139,7 @@ def _extract_motifs_from_observations(
 
     # A column is "interesting" if it lacks ground (pit) or carries any above-ground solid or enemy.
     interesting = [
-        (not has_ground[c]) or bool(col_solids[c]) or bool(col_enemies[c])
-        for c in range(n_cols)
+        (not has_ground[c]) or bool(col_solids[c]) or bool(col_enemies[c]) for c in range(n_cols)
     ]
 
     # Segment contiguous interesting spans (merging 1-tile flat gaps inside a motif).
@@ -207,9 +207,15 @@ def _extract_motifs_from_observations(
             tags: List[str] = []
             if has_pit:
                 tags.append("pit")
-            if any(s.kind == "pipe" or (s.bottom >= floor_y - 2 and (s.bottom - s.top) >= 2 * ts) for s in m_solids):
+            if any(
+                s.kind == "pipe" or (s.bottom >= floor_y - 2 and (s.bottom - s.top) >= 2 * ts)
+                for s in m_solids
+            ):
                 tags.append("pipe")
-            if any(s.kind in ("block", "question", "used") and s.bottom < floor_y - ts for s in m_solids):
+            if any(
+                s.kind in ("block", "question", "used") and s.bottom < floor_y - ts
+                for s in m_solids
+            ):
                 tags.append("blocks")
             if len({s.top for s in m_solids if s.bottom >= floor_y - 2}) >= 2:
                 tags.append("stairs")
@@ -224,7 +230,10 @@ def _extract_motifs_from_observations(
                 has_pit,
                 pit_x0,
                 pit_x1,
-                tuple((s.x0, s.top, s.x1, s.bottom, s.kind) for s in sorted(m_solids, key=lambda s: (s.x0, s.top))),
+                tuple(
+                    (s.x0, s.top, s.x1, s.bottom, s.kind)
+                    for s in sorted(m_solids, key=lambda s: (s.x0, s.top))
+                ),
                 len(m_enemies),
             )
             if sig not in seen_sigs and (has_pit or m_solids or m_enemies):
@@ -257,7 +266,14 @@ def _explore_building_levels(
     from retroagi.domains.smb.domain import DOMAIN
     from retroagi.framework.agent import Agent
 
-    dyn = ObservedDynamics(gravity=0.20, fastest=3.25, reach=8.0, wall_depth=2.0, ignored=("edge",), uncertainty_pad=True)
+    dyn = ObservedDynamics(
+        gravity=0.20,
+        fastest=3.25,
+        reach=8.0,
+        wall_depth=2.0,
+        ignored=("edge",),
+        uncertainty_pad=True,
+    )
     all_motifs: List[SMBMotif] = []
     all_gaps: List[int] = []
 
@@ -280,16 +296,36 @@ def _explore_building_levels(
                 for s in st.solids:
                     if s.kind == "edge":
                         continue
-                    key = (round(s.x0 / 4.0), round(s.top / 4.0), round(s.x1 / 4.0), round(s.bottom / 4.0), s.kind)
+                    key = (
+                        round(s.x0 / 4.0),
+                        round(s.top / 4.0),
+                        round(s.x1 / 4.0),
+                        round(s.bottom / 4.0),
+                        s.kind,
+                    )
                     if key not in seen_solids:
-                        seen_solids[key] = (float(s.x0), float(s.top), float(s.x1), float(s.bottom), str(s.kind))
+                        seen_solids[key] = (
+                            float(s.x0),
+                            float(s.top),
+                            float(s.x1),
+                            float(s.bottom),
+                            str(s.kind),
+                        )
                 for e in st.enemies:
                     if e.ref not in seen_enemies:
                         w = max(8.0, float(e.box[2] - e.box[0]))
                         h = max(8.0, float(e.box[3] - e.box[1]))
                         vx = float(e.vx) if abs(e.vx) >= 0.1 else -0.5
                         etype = str(e.type)
-                        seen_enemies[e.ref] = (float(e.box[0]), float(e.box[1]), w, h, vx, etype, bool(e.stompable))
+                        seen_enemies[e.ref] = (
+                            float(e.box[0]),
+                            float(e.box[1]),
+                            w,
+                            h,
+                            vx,
+                            etype,
+                            bool(e.stompable),
+                        )
             step = world.step(agent.step(st))
             if step.over:
                 break
@@ -329,9 +365,15 @@ def distill_smb_world(
     entity_dynamics = {str(k): asdict(v) for k, v in dyn.seen.items()}
     # Ensure a generic walker fallback exists for enemy spawns.
     if "walker" not in entity_dynamics:
-        entity_dynamics["walker"] = asdict(
-            next(iter(dyn.seen.values())) if dyn.seen else ObservedDynamics().seen.setdefault("walker", None)
-        ) if dyn.seen else {"gravity": 0.20, "fastest": 3.25, "feet": 4.0}
+        entity_dynamics["walker"] = (
+            asdict(
+                next(iter(dyn.seen.values()))
+                if dyn.seen
+                else ObservedDynamics().seen.setdefault("walker", None)
+            )
+            if dyn.seen
+            else {"gravity": 0.20, "fastest": 3.25, "feet": 4.0}
+        )
 
     return DistilledSMBModel(
         tile_size=int(geom["tile_size"]),
@@ -366,7 +408,16 @@ def verify_distilled_smb(model: DistilledSMBModel, level: str = "Level2-1") -> d
         if st is None:
             world.step(0)
             continue
-        real_states.append((st.body[0], st.body[1], bool(st.grounded), st.motion.x_speed / 16.0, st.motion.y_speed + st.motion.y_force / 256.0, act))
+        real_states.append(
+            (
+                st.body[0],
+                st.body[1],
+                bool(st.grounded),
+                st.motion.x_speed / 16.0,
+                st.motion.y_speed + st.motion.y_force / 256.0,
+                act,
+            )
+        )
         step = world.step(act)
         source.acted(act)
         if step.over:
@@ -420,6 +471,7 @@ def distill_smb_fast_skill(
     hidden: int = 128,
     steps: int = 5500,
     seed: int = 7,
+    vision_dr: bool = False,
 ) -> tuple:
     """Distill SMB's search-based jump planner (``planner.py``) purely inside
     Block SMB (with an on-policy DAgger round on states visited by the compiled
@@ -466,13 +518,26 @@ def distill_smb_fast_skill(
                 cands = dom.space.candidates(state)
                 jump_cands = [c.choice for c in cands if c.choice.verb == "jump"]
                 if jump_cands:
-                    sample_idx = rng.choice(len(jump_cands), size=min(8, len(jump_cands)), replace=False)
+                    sample_idx = rng.choice(
+                        len(jump_cands), size=min(8, len(jump_cands)), replace=False
+                    )
                     for j_i in sample_idx:
                         jc = jump_cands[int(j_i)]
                         probe = Controller()
                         probe.start(jc, state)
-                        X_rows.append(smb_skill_features(state, jc, 0))
-                        Y_rows.append(_encode_plan(probe.plan))
+                        feat = smb_skill_features(state, jc, 0)
+                        tgt = _encode_plan(probe.plan)
+                        X_rows.append(feat)
+                        Y_rows.append(tgt)
+                        if vision_dr:
+                            # Synthetic vision-DR copy: box jitter (~±2 px), velocity jitter,
+                            # and occasional transient enemy feature dropout so fast_skill generalizes to --source vision!
+                            noisy = feat.copy()
+                            noisy += rng.normal(0.0, 0.035, size=feat.shape).astype(np.float32)
+                            if rng.random() < 0.12:
+                                noisy[16:22] = 0.0
+                            X_rows.append(noisy)
+                            Y_rows.append(tgt)
 
                 choice = chooser.decide(state, ctrl.event, ctrl.choice)
                 if choice is None:
@@ -522,8 +587,16 @@ def distill_smb_fast_skill(
     pred = policy.forward(X)
     feas_acc = float(np.mean((pred[:, 0] >= -0.10) == (Y[:, 0] >= 0.0)))
     feas_mask = Y[:, 0] > 0.0
-    pre_mae = float(np.mean(np.abs((pred[feas_mask, 1] - Y[feas_mask, 1]) * 14.0))) if feas_mask.any() else 0.0
-    hold_mae = float(np.mean(np.abs((pred[feas_mask, 2] - Y[feas_mask, 2]) * 11.0))) if feas_mask.any() else 0.0
+    pre_mae = (
+        float(np.mean(np.abs((pred[feas_mask, 1] - Y[feas_mask, 1]) * 14.0)))
+        if feas_mask.any()
+        else 0.0
+    )
+    hold_mae = (
+        float(np.mean(np.abs((pred[feas_mask, 2] - Y[feas_mask, 2]) * 11.0)))
+        if feas_mask.any()
+        else 0.0
+    )
     sample = X[0]
     t1 = time.perf_counter()
     n_bench = 20_000
@@ -543,7 +616,9 @@ def distill_smb_fast_skill(
 def main(argv=None) -> int:
     import argparse
 
-    parser = argparse.ArgumentParser(description="Distill a fast Block SMB world from bounded interaction on building levels")
+    parser = argparse.ArgumentParser(
+        description="Distill a fast Block SMB world from bounded interaction on building levels"
+    )
     parser.add_argument("--levels", nargs="+", default=list(BUILDING_LEVELS))
     parser.add_argument("--frames", type=int, default=2400)
     parser.add_argument("--output", default="artifacts/smb/distilled_world.json")
@@ -556,20 +631,28 @@ def main(argv=None) -> int:
 
     sm = model.self_motion
     print(f"Distilled Block SMB ({args.levels}, {dt:.1f}s) -> {args.output}")
-    print(f"  Geometry: tile={model.tile_size} floor_y={model.floor_y} body=({model.body_width}x{model.body_height})")
+    print(
+        f"  Geometry: tile={model.tile_size} floor_y={model.floor_y} body=({model.body_width}x{model.body_height})"
+    )
     print(
         f"  Self-motion: max_walk={sm.max_walk:.2f} max_run={sm.max_run:.2f} "
         f"accel_run={sm.accel_run:.4f} max_fall={sm.max_fall:.2f} regimes={len(sm.jump_regimes)}"
     )
-    print(f"  Entity dynamics identified: {len(model.entity_dynamics)} types ({sorted(model.entity_dynamics)})")
-    print(f"  Extracted procedural motifs: {len(model.motifs)} local motifs, gap_tiles={sorted(set(model.gap_tiles))}")
+    print(
+        f"  Entity dynamics identified: {len(model.entity_dynamics)} types ({sorted(model.entity_dynamics)})"
+    )
+    print(
+        f"  Extracted procedural motifs: {len(model.motifs)} local motifs, gap_tiles={sorted(set(model.gap_tiles))}"
+    )
 
     stats = verify_distilled_smb(model, level=args.levels[0])
     print(
         f"  16-frame real-NES rollout verification ({stats['rollouts']} windows): "
         f"mean_err={stats['err16_mean_px']:.2f} px, within_4px={stats['err16_within_4px']*100:.1f}%"
     )
-    print(f"  Compiled Distilled Block SMB speed: {stats['fps']:,.0f} fps ({stats['realtime_x']:,.0f}x real-time)")
+    print(
+        f"  Compiled Distilled Block SMB speed: {stats['fps']:,.0f} fps ({stats['realtime_x']:,.0f}x real-time)"
+    )
     return 0
 
 

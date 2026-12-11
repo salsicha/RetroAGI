@@ -97,7 +97,9 @@ class Controller:
         u_max = self.model.u_max
 
         if self.fast_skill is not None:
-            u = np.asarray(self.fast_skill.act(humanoid_skill_features(state, kind)), dtype=np.float64).reshape(ACT_DIM)
+            u = np.asarray(
+                self.fast_skill.act(humanoid_skill_features(state, kind)), dtype=np.float64
+            ).reshape(ACT_DIM)
         else:
             obs = state.obs
             scales = np.array([max(0.65, s) for s in state.b_scales], dtype=np.float64)
@@ -109,16 +111,20 @@ class Controller:
             if kind == "stride":
                 u = u_base / scales
             elif kind == "balance":
-                u = (0.85 * u_base - 0.08 * obs[5:22] - 0.02 * obs[28:45]) / scales
+                u = (0.94 * u_base - 0.05 * obs[5:22] - 0.015 * obs[28:45]) / scales
             elif kind == "recover":
-                u_pd = -0.35 * obs[5:22] - 0.06 * obs[28:45]
-                u = (0.60 * u_base + 0.40 * u_pd) / scales
+                u_pd = -0.25 * obs[5:22] - 0.04 * obs[28:45]
+                u = (0.85 * u_base + 0.15 * u_pd) / scales
             else:  # brake
-                u = (0.40 * u_base - 0.25 * obs[5:22] - 0.05 * obs[28:45]) / scales
+                u = (0.80 * u_base - 0.12 * obs[5:22] - 0.03 * obs[28:45]) / scales
 
         u = np.clip(u, -u_max, u_max).astype(np.float32)
 
-        if kind != "recover" and (float(state.obs[0]) < 1.12 or abs(float(state.obs[1])) < 0.78) and self.frame >= 4:
+        if (
+            kind != "recover"
+            and (float(state.obs[0]) < 1.12 or abs(float(state.obs[1])) < 0.78)
+            and self.frame >= 4
+        ):
             self.event = "unstable"
         elif self.frame >= hold:
             self.event = "done"
