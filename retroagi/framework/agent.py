@@ -22,7 +22,12 @@ TRIES = 8
 
 class Agent:
     def __init__(self, source, make_chooser: Callable, make_controller: Callable, idle: Any = 0):
-        self.source, self.make_chooser, self.make_controller, self.idle = source, make_chooser, make_controller, idle
+        self.source, self.make_chooser, self.make_controller, self.idle = (
+            source,
+            make_chooser,
+            make_controller,
+            idle,
+        )
         self.chooser, self.controller = None, make_controller()
         self.last_event, self.last_choice = None, None
 
@@ -80,7 +85,10 @@ def play(world, agent: Agent, frames: int, wait: int = 0) -> dict:
     for frame in range(frames):
         step = world.step(agent.act(world))
         if step.over:
-            return {"end": "died" if step.died else "finished" if step.finished else "timeout", "frames": frame + 1}
+            return {
+                "end": "died" if step.died else "finished" if step.finished else "timeout",
+                "frames": frame + 1,
+            }
         if getattr(world, "passed", False):
             return {"end": "passed", "frames": frame + 1}
     return {"end": "timeout", "frames": frames}

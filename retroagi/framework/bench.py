@@ -71,8 +71,14 @@ def attempts(world, player, seed: int, mode: str, obstacles: Sequence[dict]) -> 
     return [r or {"end": "stalled", "frames": frame, "furthest": furthest} for r in results]
 
 
-def run_bench(bench: Path, make_world: Callable, make_player: Callable, modes: Sequence[str], runs: int = 4,
-              only: Sequence[str] = ()) -> dict:
+def run_bench(
+    bench: Path,
+    make_world: Callable,
+    make_player: Callable,
+    modes: Sequence[str],
+    runs: int = 4,
+    only: Sequence[str] = (),
+) -> dict:
     """Every obstacle of ``bench`` tried ``runs`` times in each mode (seeds 0
     to runs - 1); ``only``: obstacle names to try (all when empty).
     ``make_world(level, saved state)`` gives the world a start is played in."""
@@ -94,23 +100,41 @@ def run_bench(bench: Path, make_world: Callable, make_player: Callable, modes: S
         finally:
             world.close()
         for obstacle in group:
-            ends = Counter(t["end"] for mode_tries in tries[obstacle["name"]].values() for t in mode_tries)
+            ends = Counter(
+                t["end"] for mode_tries in tries[obstacle["name"]].values() for t in mode_tries
+            )
             total = sum(ends.values())
-            scored[obstacle["name"]] = {**obstacle, "passed": ends["passed"] / max(1, total), "ends": dict(ends),
-                                        "tries": tries[obstacle["name"]]}
-            print(f"{obstacle['name']:24} passed {ends['passed']:2}/{total}  died {ends['died']:2}  "
-                  f"stalled {ends['stalled']:2}", flush=True)
-        by_start.append(scored[group[-1]["name"]]["passed"])  # the farthest obstacle: the whole play
+            scored[obstacle["name"]] = {
+                **obstacle,
+                "passed": ends["passed"] / max(1, total),
+                "ends": dict(ends),
+                "tries": tries[obstacle["name"]],
+            }
+            print(
+                f"{obstacle['name']:24} passed {ends['passed']:2}/{total}  died {ends['died']:2}  "
+                f"stalled {ends['stalled']:2}",
+                flush=True,
+            )
+        by_start.append(
+            scored[group[-1]["name"]]["passed"]
+        )  # the farthest obstacle: the whole play
     obstacles = [scored[o["name"]] for o in wanted]
     passed = [o["passed"] for o in obstacles]
-    return {"level": index["level"], "runs": runs, "obstacles": obstacles,
-            "passed": sum(passed) / max(1, len(passed)),
-            "starts": len(by_start), "passed_by_start": sum(by_start) / max(1, len(by_start))}
+    return {
+        "level": index["level"],
+        "runs": runs,
+        "obstacles": obstacles,
+        "passed": sum(passed) / max(1, len(passed)),
+        "starts": len(by_start),
+        "passed_by_start": sum(by_start) / max(1, len(by_start)),
+    }
 
 
 def report(results: dict, output) -> None:
-    print(f"obstacles passed on average: {results['passed']:.2f}"
-          f" (the plays from {results['starts']} distinct starts: {results['passed_by_start']:.2f})")
+    print(
+        f"obstacles passed on average: {results['passed']:.2f}"
+        f" (the plays from {results['starts']} distinct starts: {results['passed_by_start']:.2f})"
+    )
     if output:
         Path(output).write_text(json.dumps(results, indent=1) + "\n")
 
@@ -121,8 +145,12 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     registry.arguments(parser)
     parser.add_argument("--bench", type=Path, required=True)
-    parser.add_argument("--source", default=None, help="where the state comes from (the domain's first by default)")
-    parser.add_argument("--model", help="an outcome network: choose by the fixed priorities on its predictions")
+    parser.add_argument(
+        "--source", default=None, help="where the state comes from (the domain's first by default)"
+    )
+    parser.add_argument(
+        "--model", help="an outcome network: choose by the fixed priorities on its predictions"
+    )
     parser.add_argument("--runs", type=int, default=4)
     parser.add_argument("--only", nargs="*", default=())
     parser.add_argument("--output", type=Path)
@@ -131,9 +159,14 @@ def main(argv=None) -> int:
     level = json.loads((args.bench / "index.json").read_text())["level"]
     make_chooser = network_choosers(domain, args.model) if args.model else domain.behaviour
     source = domain.source(args.source or domain.sources[0], level)
-    results = run_bench(args.bench, domain.real_world,
-                        lambda: Agent(source, make_chooser, domain.controller, domain.idle), domain.modes,
-                        args.runs, only=args.only)
+    results = run_bench(
+        args.bench,
+        domain.real_world,
+        lambda: Agent(source, make_chooser, domain.controller, domain.idle),
+        domain.modes,
+        args.runs,
+        only=args.only,
+    )
     report(results, args.output)
     return 0
 

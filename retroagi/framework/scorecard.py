@@ -110,6 +110,22 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "model": "artifacts/block_unitree_go2/outcome_go2_1_2/outcome.pt",
         "fast_skill": "artifacts/unitree_go2/fast_skill.json",
     },
+    "bimanual_franka": {
+        "hz": 50.0,
+        "level": "Handover",
+        "source": "memory",
+        "frames": 400,
+        "model": "artifacts/block_bimanual_franka/outcome_bimanual_2_2/outcome.pt",
+        "fast_skill": "artifacts/bimanual_franka/pick_skill.json",
+    },
+    "mobile_manipulator": {
+        "hz": 50.0,
+        "level": "FetchDeliver",
+        "source": "memory",
+        "frames": 440,
+        "model": "artifacts/block_mobile_manipulator/outcome_mobmanip_5_2/outcome.pt",
+        "fast_skill": "artifacts/bimanual_franka/pick_skill.json",
+    },
     "breakout": {
         "hz": 30.0,
         "level": "Start",

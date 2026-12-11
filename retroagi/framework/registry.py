@@ -20,8 +20,13 @@ def load(name: str, use: Sequence[str] = ()):
 def arguments(parser) -> None:
     """The command-line options that name a domain."""
     parser.add_argument("--domain", default="smb")
-    parser.add_argument("--use", nargs="*", default=(), metavar="PART=NAME",
-                        help="alternatives for the domain's parts, e.g. dynamics=observed")
+    parser.add_argument(
+        "--use",
+        nargs="*",
+        default=(),
+        metavar="PART=NAME",
+        help="alternatives for the domain's parts, e.g. dynamics=observed",
+    )
 
 
 def chosen(args):

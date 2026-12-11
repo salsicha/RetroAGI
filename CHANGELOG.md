@@ -2,6 +2,22 @@
 
 All notable releases of **RetroAGI** are documented in this file.
 
+## [1.7.0] - 2026-12-11
+
+### Added
+- **Bimanual Dual-Franka v2 — Vision-Only RGB-D (`--source vision_edge`), Language Missions & Web Console:**
+  - Added calibrated stereo RGB-D (`cam_overview` + `cam_top`) `BimanualVisionEdgeSource` (`artifacts/bimanual_franka/vision_edge.npz`, `269.7 KB`, `0.169/0.220 px` train MAE, `5.72e-6 px` C99 parity, exact dual-arm analytical FK + forearm-occlusion belief gating).
+  - Wired `bimanual_franka` (and `mobile_manipulator`) into `InstructionCompiler` / `MissionExecutor` (`5/5` handovers, `3/5` full vision-only deliveries under gentle Option 4 motor style, `0/5` deaths, `"torch" not in sys.modules`) and the zero-dependency live operator web console ([mission_console.py](scripts/dev/mission_console.py)).
+- **Pure-C99 Online Lifelong Ridge-ODE Refiner (`ragi_lifelong_t`) & Closed-Loop 3-Robot C99 Suite:**
+  - Added zero-malloc C99 Cholesky ridge-ODE adaptation (`ragi_lifelong_t` / `CLifelongAdapter`) to [retroagi_edge.h](retroagi/framework/c_edge/retroagi_edge.h) & [export_c_edge.py](retroagi/framework/export_c_edge.py): **`2.36e-16` parity vs NumPy `np.linalg.solve`**, **`9.9 µs` (`0.0099 ms`) per refit (`60–90×` faster than Python!)**.
+  - Added standalone zero-warning [examples/c99_bimanual_node.c](examples/c99_bimanual_node.c) and expanded [bench_c_edge.py](scripts/dev/bench_c_edge.py) to **closed-loop native C99 real MuJoCo benchmarks across all 3 robots**: Franka `PickPlace` **`10/10`** (`3.94 cm`), Unitree Go2 `HardwareReal` **`5/5`** (`268.2`) & `SlipperyPush` **`5/5`** (`192.4`), and Bimanual `Handover` **`5/5`** (`0/5` died) — `0/10,000` 1 kHz misses across all three!
+- **21st Registered Domain — 100%-Offline 11-DOF Mobile Manipulator (`mobile_manipulator`):**
+  - Whole-body 3-DOF holonomic base + mounted 7-DOF Franka Panda arm + 2-finger gripper navigating around a solid crimson floor pillar to fetch a blue puck and deliver it to a remote green pad ([docs/mobile_manipulator.md](docs/mobile_manipulator.md), [mobile_manipulator_showcase.png](docs/assets/mobile_manipulator_showcase.png)).
+  - Pure-NumPy `BlockMobileManipWorld` (`29,842–44,147 fps`, `online_env_queries = 0`), zero-PyTorch real MuJoCo `HardwareReal` (`4/5` picks, `3/5` deliveries, `0/5` collisions) & `FetchDeliver` (`8/10` picks, `3/10` deliveries, `0/10` collisions), and C99 L2 parity `2.48e-5` (`61.9 µs`).
+- **21-Domain Scorecard, Repo-Wide Framework Formatting & Wheel Verification:**
+  - Formatted all 34 files in `retroagi/framework/` so BOTH `black --check retroagi/framework` and `ruff check retroagi/framework` pass with **0 issues**.
+  - Refreshed [docs/scorecard.md](docs/scorecard.md) & [scorecard.py](retroagi/framework/scorecard.py) to 21 domains and verified `retroagi-1.7.0-py3-none-any.whl` bundles `retroagi/framework/c_edge/retroagi_edge.h` and all 21 domain packages.
+
 ## [1.6.0] - 2026-12-11
 
 ### Added

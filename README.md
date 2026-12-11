@@ -12,10 +12,10 @@ declared interfaces ([the framework](docs/framework.md)). Any environment plugs
 in as a domain module (`--domain NAME`, with swappable components via
 `--use PART=NAME`) or auto-onboarded with zero domain code via
 `framework/onboard.py --train [--camera]`. It is currently proven end-to-end across
-**twenty registered domains** ([technical report](docs/paper.md),
+**twenty-one registered domains** ([technical report](docs/paper.md),
 [unified scorecard](docs/scorecard.md),
 [empirical synthesis](docs/results.md)) plus **seven unseen zero-code
-auto-onboarded environments** (27 total — `Swimmer-v5`, `InvertedDoublePendulum-v5`,
+auto-onboarded environments** (28 total — `Swimmer-v5`, `InvertedDoublePendulum-v5`,
 `ALE/DemonAttack-v5`, `ALE/Phoenix-v5`, `ALE/Galaxian-v5`, camera-only
 `CartPole-v1`, camera-only `Pendulum-v1` — zero files under
 `retroagi/domains/`), **camera-only continuous control** (`--source pixels` on
@@ -52,11 +52,17 @@ zero-PyTorch TCP/ROS 2 edge bridge (`franka_panda`,
 (`unitree_go2`, [docs/unitree_go2.md](docs/unitree_go2.md)), and **16-DOF
 Bimanual Dual-Franka Cooperative Handover** (`bimanual_franka`,
 [docs/bimanual_franka.md](docs/bimanual_franka.md)) with 100%-offline
-bidirectional pick-and-handover skill (`online_env_queries = 0`), dual
-`SafetyShield`, `9/10` `Handover` & `5/5` `HardwareReal` zero-PyTorch
-real-MuJoCo deliveries, and standalone zero-Python C99 robot firmware nodes
-([examples/c99_franka_node.c](examples/c99_franka_node.c),
-[examples/c99_go2_node.c](examples/c99_go2_node.c)).
+bidirectional pick-and-handover skill (`online_env_queries = 0`), RGB-D
+`--source vision_edge` + language missions, dual `SafetyShield`, `9/10`
+`Handover` / `5/5` `HardwareReal` / `5/5` closed-loop C99 deliveries, and
+**11-DOF Mobile Manipulator** (`mobile_manipulator`,
+[docs/mobile_manipulator.md](docs/mobile_manipulator.md)) uniting holonomic
+obstacle-avoiding base navigation + mounted 7-DOF Franka arm whole-body
+fetch-and-deliver (`online_env_queries = 0`), plus standalone zero-Python C99
+robot firmware nodes ([examples/c99_franka_node.c](examples/c99_franka_node.c),
+[examples/c99_go2_node.c](examples/c99_go2_node.c),
+[examples/c99_bimanual_node.c](examples/c99_bimanual_node.c)) with `9.9 µs`
+C99 online lifelong ODE refitting.
 
 **What the project must be** is in
 [docs/requirements.md](docs/requirements.md), in the project owner's words.
@@ -391,11 +397,13 @@ retroagi/
     pusher/                      # 3D MuJoCo Pusher-v5 (3D 7-DOF tabletop manipulation, contact-switched ODE, 7-ch RLS)
     franka_panda/                # 8-DOF Franka Emika Panda (100% offline IQL-Chunk, SafetyShield, 40ms latency, 4-ch RGB-D VisionEdge)
     unitree_go2/                 # 12-DOF Unitree Go2 quadruped (100% offline IQL-Chunk, 12-ch RLS, 20ms latency, 22 N push recovery)
-    bimanual_franka/             # 16-DOF Bimanual Dual-Franka cooperative handover (100% offline bidirectional pick, dual SafetyShield)
+    bimanual_franka/             # 16-DOF Bimanual Dual-Franka cooperative handover (100% offline, RGB-D vision_edge, dual SafetyShield)
+    mobile_manipulator/          # 11-DOF Mobile Manipulator whole-body fetch-and-deliver (holonomic base + 7-DOF arm, online_q=0)
   legacy/                        # retired code, kept isolated; nothing above imports it
 examples/
   c99_franka_node.c              # standalone Python-free 1000 Hz C99 Franka firmware (VisionEdge + FK + L2 + L3 + Shield + RLS)
   c99_go2_node.c                 # standalone Python-free 1000 Hz C99 Unitree Go2 firmware (L2 + 12-DOF L3 + Shield + 12-ch RLS)
+  c99_bimanual_node.c            # standalone Python-free 1000 Hz C99 16-DOF Bimanual firmware (+ 9.9 us C99 lifelong ODE refiner)
 scripts/
   tests/                         # unit tests, architecture boundary guards, and doc verification
   vit/, vision/                  # perception network training & evaluation tools
@@ -426,10 +434,11 @@ docs/
   pusher.md                      # 3D MuJoCo Pusher-v5 7-DOF 3D tabletop manipulation results
   franka_panda.md                # 8-DOF Franka Emika Panda 100%-offline IQL-Chunk, 4-ch RGB-D VisionEdge, PickPlace/MultiObject & SafetyShield
   unitree_go2.md                 # 12-DOF Unitree Go2 quadruped 100%-offline IQL-Chunk, DepthCam, 12-ch RLS & SlipperyPush recovery
-  bimanual_franka.md             # 16-DOF Bimanual Dual-Franka cooperative handover (100%-offline bidirectional skill, zero-PyTorch/C99)
+  bimanual_franka.md             # 16-DOF Bimanual Dual-Franka cooperative handover (RGB-D vision_edge, language, closed-loop C99)
+  mobile_manipulator.md          # 11-DOF Mobile Manipulator whole-body fetch-and-deliver (holonomic base + 7-DOF arm, online_q=0)
   language.md                    # Options 1–4 zero-PyTorch language conditioning, motor style, LLM adapter & operator console
   hardware_readiness.md          # Drop-in Franka FCI / Unitree SDK2 adapters, Python-free C99 firmware, HIL stress & bring-up checklist
-CHANGELOG.md                     # Release history from v1.0.0 through v1.6.0
+CHANGELOG.md                     # Release history from v1.0.0 through v1.7.0
 ```
 
 ## Supported platforms
@@ -440,6 +449,6 @@ Apple Metal when present (CPU-only execution is fully supported). See the
 NES/Pong emulator domains require ROMs imported into `stable-retro`
 ([docs/full-smb-content.md](docs/full-smb-content.md)); `mountain_car` and
 `pendulum` run out of the box with `gymnasium`, `reacher`, `hopper`, and
-`half_cheetah`, `walker2d`, `ant`, `humanoid`, `pusher`, `franka_panda`, `unitree_go2`, and `bimanual_franka` use `mujoco`, and `breakout`,
+`half_cheetah`, `walker2d`, `ant`, `humanoid`, `pusher`, `franka_panda`, `unitree_go2`, `bimanual_franka`, and `mobile_manipulator` use `mujoco`, and `breakout`,
 `freeway`, `space_invaders`, `ms_pacman`, `asterix`, and `riverraid` use
 `ale-py`.

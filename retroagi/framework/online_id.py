@@ -43,7 +43,9 @@ class RecursiveLeastSquares:
             P = np.diag(np.asarray(init_cov, dtype=np.float64).reshape(d))
         lo = np.asarray(bounds[0], dtype=np.float64).reshape(d) if bounds is not None else None
         hi = np.asarray(bounds[1], dtype=np.float64).reshape(d) if bounds is not None else None
-        return cls(theta=th, P=P, lam=float(lam), lo=lo, hi=hi, min_excitation=float(min_excitation))
+        return cls(
+            theta=th, P=P, lam=float(lam), lo=lo, hi=hi, min_excitation=float(min_excitation)
+        )
 
     def update(self, phi: Sequence[float], y: float) -> float:
         """Apply one passive RLS update and return the pre-update residual."""

@@ -62,9 +62,13 @@ def distill_mbpo_skill(
             in_d = obs_dim + act_dim
             self.w1 = nn.Parameter(torch.randn(E, in_d, world_hidden) * (1.0 / np.sqrt(in_d)))
             self.b1 = nn.Parameter(torch.zeros(E, 1, world_hidden))
-            self.w2 = nn.Parameter(torch.randn(E, world_hidden, world_hidden) * (1.0 / np.sqrt(world_hidden)))
+            self.w2 = nn.Parameter(
+                torch.randn(E, world_hidden, world_hidden) * (1.0 / np.sqrt(world_hidden))
+            )
             self.b2 = nn.Parameter(torch.zeros(E, 1, world_hidden))
-            self.w3 = nn.Parameter(torch.randn(E, world_hidden, out_dim * 2) * (0.5 / np.sqrt(world_hidden)))
+            self.w3 = nn.Parameter(
+                torch.randn(E, world_hidden, out_dim * 2) * (0.5 / np.sqrt(world_hidden))
+            )
             self.b3 = nn.Parameter(torch.zeros(E, 1, out_dim * 2))
             self.max_logvar = nn.Parameter(torch.full((1, 1, out_dim), 0.5))
             self.min_logvar = nn.Parameter(torch.full((1, 1, out_dim), -10.0))
@@ -111,7 +115,9 @@ def distill_mbpo_skill(
             u = mu + std * eps
             a = torch.tanh(u) * act_scale
             # Squashed Gaussian log-prob with numerically stable Jacobian correction.
-            log_prob = (-0.5 * (eps.pow(2) + 2.0 * log_std + np.log(2.0 * np.pi))).sum(dim=-1, keepdim=True)
+            log_prob = (-0.5 * (eps.pow(2) + 2.0 * log_std + np.log(2.0 * np.pi))).sum(
+                dim=-1, keepdim=True
+            )
             log_prob -= (2.0 * (np.log(2.0) - u - F.softplus(-2.0 * u))).sum(dim=-1, keepdim=True)
             return a, log_prob
 
@@ -146,7 +152,9 @@ def distill_mbpo_skill(
             obs, _ = env.reset(seed=int(rng.integers(0, 100_000)))
             obs = np.asarray(obs, dtype=np.float32)
             for _ in range(episode_len):
-                u = np.clip(policy_fn(obs) + rng.normal(0.0, noise, act_dim), -act_scale, act_scale).astype(np.float32)
+                u = np.clip(
+                    policy_fn(obs) + rng.normal(0.0, noise, act_dim), -act_scale, act_scale
+                ).astype(np.float32)
                 nobs, r, term, trunc, _ = env.step(u)
                 nobs = np.asarray(nobs, dtype=np.float32)
                 R_s.append(obs.copy())

@@ -88,15 +88,31 @@ STALLED = 900
 # network that does not learn how the task ends (--then 0): the play-on is
 # then half the cost of sampling, for nothing.
 THEN = 8
-OUTCOME_FIELDS = ("died", "died_after", "frames", "progress", "points", "finished", "stuck", "end", "falling",
-                  "then_choices", "then_frames", "then_progress", "then_died", "then_finished")
+OUTCOME_FIELDS = (
+    "died",
+    "died_after",
+    "frames",
+    "progress",
+    "points",
+    "finished",
+    "stuck",
+    "end",
+    "falling",
+    "then_choices",
+    "then_frames",
+    "then_progress",
+    "then_died",
+    "then_finished",
+)
 END = OUTCOME_FIELDS.index("end")
 # A choice whose shard was sampled before the states choices leave the
 # agent in were kept (its "choice_next"; -1 is none kept).
 UNRECORDED = -2
 
 
-def outcome(world, source, domain, choice, probe: bool = True, controller=None, rest: Optional[dict] = None) -> tuple:
+def outcome(
+    world, source, domain, choice, probe: bool = True, controller=None, rest: Optional[dict] = None
+) -> tuple:
     """``choice`` played by ``controller`` (a new one of the domain's if not
     given: one that has learned nothing) from the practice world's present
     state, then WINDOW frames settled: the OUTCOME_FIELDS (stuck only when
@@ -149,11 +165,22 @@ def outcome(world, source, domain, choice, probe: bool = True, controller=None, 
             died, finished = step.died, step.finished
             end = "died" if died else "finished" if finished else end
     ended = world.snapshot() if probe else None  # where the probes start, the agent's speed kept
-    key = _alike(ended, controller) if probe and rest is not None and not (died or finished) else None
+    key = (
+        _alike(ended, controller) if probe and rest is not None and not (died or finished) else None
+    )
     if key in (rest or {}):
         died_after, finished, stuck, scored = rest[key]
-        return (0.0, float(died_after), float(frames), float(progress), float(world.score + scored - points),
-                float(finished), float(stuck), float(ends.index(end)), float(falling))
+        return (
+            0.0,
+            float(died_after),
+            float(frames),
+            float(progress),
+            float(world.score + scored - points),
+            float(finished),
+            float(stuck),
+            float(ends.index(end)),
+            float(falling),
+        )
     at_end = world.score
     died_after = False
     if not (died or finished):
@@ -191,8 +218,17 @@ def outcome(world, source, domain, choice, probe: bool = True, controller=None, 
             died_after = False
     if key is not None:
         rest[key] = (died_after, finished, stuck, world.score - at_end)
-    return (float(died), float(died_after), float(frames), float(progress), float(world.score - points),
-            float(finished), float(stuck), float(ends.index(end)), float(falling))
+    return (
+        float(died),
+        float(died_after),
+        float(frames),
+        float(progress),
+        float(world.score - points),
+        float(finished),
+        float(stuck),
+        float(ends.index(end)),
+        float(falling),
+    )
 
 
 def _alike(saved, controller) -> bytes:
@@ -201,7 +237,9 @@ def _alike(saved, controller) -> bytes:
     import hashlib
     import pickle
 
-    return hashlib.blake2b(pickle.dumps((saved, controller.another()), protocol=5), digest_size=16).digest()
+    return hashlib.blake2b(
+        pickle.dumps((saved, controller.another()), protocol=5), digest_size=16
+    ).digest()
 
 
 class _Stop(Exception):
@@ -234,9 +272,24 @@ class Sampler:
     a controller that knows what the playing ``agent``'s has learned so far
     (set by sample: a controller's model may adapt to what it sees)."""
 
-    def __init__(self, domain, world, source, mode: str, rng: random.Random, explore: float = EXPLORE,
-                 driver: Optional[Callable] = None, then: int = THEN):
-        self.domain, self.world, self.source, self.rng, self.explore = domain, world, source, rng, explore
+    def __init__(
+        self,
+        domain,
+        world,
+        source,
+        mode: str,
+        rng: random.Random,
+        explore: float = EXPLORE,
+        driver: Optional[Callable] = None,
+        then: int = THEN,
+    ):
+        self.domain, self.world, self.source, self.rng, self.explore = (
+            domain,
+            world,
+            source,
+            rng,
+            explore,
+        )
         self.then_choices = then
         self.agent = None
         self.behaviour = (driver or domain.behaviour)(mode)
@@ -257,15 +310,25 @@ class Sampler:
             kept.append(token)
         rest = {}  # what follows a choice refused where the agent stands, found once
         for c in options:
-            r = outcome(world, self.source, domain, c.choice, controller=self.agent.controller.another(), rest=rest)
+            r = outcome(
+                world,
+                self.source,
+                domain,
+                c.choice,
+                controller=self.agent.controller.another(),
+                rest=rest,
+            )
             then, left = (0.0,) * 5, -1
-            if self.then_choices and not (r[0] or r[1] or r[5] or r[2] == 0
-                                          or domain.ends[int(r[END])] == "infeasible"):
+            if self.then_choices and not (
+                r[0] or r[1] or r[5] or r[2] == 0 or domain.ends[int(r[END])] == "infeasible"
+            ):
                 *then, at_decision, taken = self.then(self.then_choices)
                 if at_decision:
                     left = self._left_in(taken)
             self.outcomes.append(tuple(r) + tuple(float(v) for v in then))
-            self.rows.append((index, c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier))
+            self.rows.append(
+                (index, c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier)
+            )
             self.choice_next.append(left)
             world.restore(saved)
         explored = domain.explore(state, options, self.rng)
@@ -289,8 +352,13 @@ class Sampler:
         None). The world is left where it stopped."""
         world = self.world
         shared = getattr(self.behaviour, "predictor", None)
-        chooser = _Counted(copy.deepcopy(self.behaviour, {id(shared): shared} if shared is not None else None), choices)
-        agent = Agent(self.source, lambda _: chooser, self.agent.controller.another, self.domain.idle)
+        chooser = _Counted(
+            copy.deepcopy(self.behaviour, {id(shared): shared} if shared is not None else None),
+            choices,
+        )
+        agent = Agent(
+            self.source, lambda _: chooser, self.agent.controller.another, self.domain.idle
+        )
         agent.chooser, agent.controller = chooser, self.agent.controller.another()
         start, frames = world.progress, choices * LONGEST
         for frame in range(frames):
@@ -298,10 +366,26 @@ class Sampler:
             try:
                 action = agent.act(world)
             except _Stop:
-                return chooser.calls, frame, world.progress - start, False, False, True, chooser.taken
+                return (
+                    chooser.calls,
+                    frame,
+                    world.progress - start,
+                    False,
+                    False,
+                    True,
+                    chooser.taken,
+                )
             step = world.step(action)
             if step.over:
-                return chooser.calls, frame + 1, world.progress - start, step.died, step.finished, False, None
+                return (
+                    chooser.calls,
+                    frame + 1,
+                    world.progress - start,
+                    step.died,
+                    step.finished,
+                    False,
+                    None,
+                )
         return chooser.calls, frames, world.progress - start, False, False, False, None
 
     def _left_in(self, taken=None) -> int:
@@ -323,7 +407,9 @@ class Sampler:
             self.next_slots[g].extend(used)
             self.next_counts[g].append(len(used))
         options = space.candidates(state)
-        rows = [(c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier) for c in options]
+        rows = [
+            (c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier) for c in options
+        ]
         cells = np.zeros(cell_count(spec), bool)
         taken_at = -1
         if rows:
@@ -336,9 +422,18 @@ class Sampler:
         return index
 
 
-def sample(domain, seed: int, mode: str, *, kind: str = "level", driver: Optional[Callable] = None,
-           explore: float = EXPLORE, rng: Optional[random.Random] = None, stalled: int = STALLED,
-           then: int = THEN) -> dict:
+def sample(
+    domain,
+    seed: int,
+    mode: str,
+    *,
+    kind: str = "level",
+    driver: Optional[Callable] = None,
+    explore: float = EXPLORE,
+    rng: Optional[random.Random] = None,
+    stalled: int = STALLED,
+    then: int = THEN,
+) -> dict:
     """Play the domain's practice world of ``kind`` and ``seed`` in ``mode``
     (a whole level, or a skill scene until it is passed), sampling every
     candidate's outcome at every decision point: a shard of arrays (see
@@ -351,7 +446,9 @@ def sample(domain, seed: int, mode: str, *, kind: str = "level", driver: Optiona
     world = domain.practice(seed, kind)
     world.reset()
     source = domain.truth_source()
-    sampler = Sampler(domain, world, source, mode, rng or random.Random(seed), explore, driver, then)
+    sampler = Sampler(
+        domain, world, source, mode, rng or random.Random(seed), explore, driver, then
+    )
     agent = Agent(source, lambda _: sampler, domain.controller, domain.idle)
     agent.reset(seed, mode)
     sampler.agent = agent
@@ -366,17 +463,25 @@ def sample(domain, seed: int, mode: str, *, kind: str = "level", driver: Optiona
     groups = domain.space.spec.groups
     states = len(sampler.tokens[0])
     shard = {
-        g.name: np.array(kept, np.float32).reshape((-1, g.slots, g.width) if g.slots else (-1, g.width))
+        g.name: np.array(kept, np.float32).reshape(
+            (-1, g.slots, g.width) if g.slots else (-1, g.width)
+        )
         for g, kept in zip(groups, sampler.tokens)
     }
-    shard["choices"] = np.array(sampler.rows, np.int32).reshape(-1, 4)  # state, kind, slot, modifier
+    shard["choices"] = np.array(sampler.rows, np.int32).reshape(
+        -1, 4
+    )  # state, kind, slot, modifier
     shard["outcomes"] = np.array(sampler.outcomes, np.float32).reshape(-1, len(OUTCOME_FIELDS))
-    for g, kept, at, count in zip(groups, sampler.next_tokens, sampler.next_slots, sampler.next_counts):
+    for g, kept, at, count in zip(
+        groups, sampler.next_tokens, sampler.next_slots, sampler.next_counts
+    ):
         shard[f"next_{g.name}"] = np.array(kept, np.float16).reshape(-1, g.width)
         if g.slots:
             shard[f"next_{g.name}_slot"] = np.array(at, np.uint8)
             shard[f"next_{g.name}_count"] = np.array(count, np.uint8)
-    shard["next_cells"] = np.array(sampler.next_cells, np.uint8).reshape(-1, (cell_count(domain.space.spec) + 7) // 8)
+    shard["next_cells"] = np.array(sampler.next_cells, np.uint8).reshape(
+        -1, (cell_count(domain.space.spec) + 7) // 8
+    )
     shard["next_taken"] = np.array(sampler.next_taken, np.int32)
     shard["choice_next"] = np.array(sampler.choice_next, np.int32)
     shard["seed"] = np.full(states, seed, np.int32)
@@ -412,13 +517,23 @@ def _driver(domain, driver: Optional[str]):
 def _sample_one(job: tuple) -> tuple:
     name, use, kind, seed, mode, folder, driver, explore, then = job
     domain = registry.load(name, use)
-    shard = sample(domain, seed, mode, kind=kind, driver=_driver(domain, driver), explore=explore, then=then)
+    shard = sample(
+        domain, seed, mode, kind=kind, driver=_driver(domain, driver), explore=explore, then=then
+    )
     np.savez_compressed(f"{folder}/{kind}_{seed:06d}_{mode}.npz", **shard)
     return seed, mode, len(shard["seed"]), len(shard["choices"])
 
 
-def collect(domain, seeds, folder: str, workers: int = 8, scenes: Sequence[int] = (), driver: Optional[str] = None,
-            explore: float = EXPLORE, then: int = THEN) -> list:
+def collect(
+    domain,
+    seeds,
+    folder: str,
+    workers: int = 8,
+    scenes: Sequence[int] = (),
+    driver: Optional[str] = None,
+    explore: float = EXPLORE,
+    then: int = THEN,
+) -> list:
     """sample on ``workers`` processes, one shard file each in ``folder``:
     a whole level for every seed of ``seeds`` in every mode, and a skill
     scene of every kind for every seed of ``scenes`` (in one mode, by
@@ -431,9 +546,27 @@ def collect(domain, seeds, folder: str, workers: int = 8, scenes: Sequence[int] 
 
     Path(folder).mkdir(parents=True, exist_ok=True)
     used, modes = registry.used(domain), domain.modes
-    jobs = [(domain.name, used, "level", seed, mode, folder, driver, explore, then) for seed in seeds for mode in modes]
-    jobs += [(domain.name, used, kind, seed, modes[(seed + k) % len(modes)], folder, driver, explore, then)
-             for seed in scenes for k, kind in enumerate(domain.practices) if kind != "level"]
+    jobs = [
+        (domain.name, used, "level", seed, mode, folder, driver, explore, then)
+        for seed in seeds
+        for mode in modes
+    ]
+    jobs += [
+        (
+            domain.name,
+            used,
+            kind,
+            seed,
+            modes[(seed + k) % len(modes)],
+            folder,
+            driver,
+            explore,
+            then,
+        )
+        for seed in scenes
+        for k, kind in enumerate(domain.practices)
+        if kind != "level"
+    ]
     with multiprocessing.get_context("spawn").Pool(workers) as pool:
         return list(pool.imap_unordered(_sample_one, jobs, chunksize=4))
 
@@ -502,8 +635,12 @@ def pack(folder: str, parts: int = 8) -> None:
             continue
         joined = _joined([dict(np.load(p)) for p in group])
         if len(joined["kinds"]) != 1:
-            raise ValueError(f"shards in {folder} were sampled for different kinds of choice: {joined['kinds']}")
-        np.savez_compressed(Path(folder) / f"part_{k:02d}.npz", **{**joined, "kinds": np.array(joined["kinds"])})
+            raise ValueError(
+                f"shards in {folder} were sampled for different kinds of choice: {joined['kinds']}"
+            )
+        np.savez_compressed(
+            Path(folder) / f"part_{k:02d}.npz", **{**joined, "kinds": np.array(joined["kinds"])}
+        )
         for p in group:
             p.unlink()
 
@@ -512,16 +649,31 @@ def main(argv=None) -> int:
     import argparse
     import time
 
-    parser = argparse.ArgumentParser(description="Sample every candidate choice's outcome in practice worlds")
+    parser = argparse.ArgumentParser(
+        description="Sample every candidate choice's outcome in practice worlds"
+    )
     registry.arguments(parser)
-    parser.add_argument("--levels", type=int, default=100, help="whole levels (seeds from --first-seed)")
-    parser.add_argument("--scenes", type=int, default=0, help="skill scenes of each kind (seeds from --first-seed)")
+    parser.add_argument(
+        "--levels", type=int, default=100, help="whole levels (seeds from --first-seed)"
+    )
+    parser.add_argument(
+        "--scenes", type=int, default=0, help="skill scenes of each kind (seeds from --first-seed)"
+    )
     parser.add_argument("--first-seed", type=int, default=0)
-    parser.add_argument("--driver", help="an outcome network whose play visits the states "
-                                         "(the domain's behaviour chooser if not given)")
-    parser.add_argument("--explore", type=float, default=EXPLORE, help="the share of decisions made at random")
-    parser.add_argument("--then", type=int, default=THEN,
-                        help="choices played on after each sampled one, for how the task ends (0: none)")
+    parser.add_argument(
+        "--driver",
+        help="an outcome network whose play visits the states "
+        "(the domain's behaviour chooser if not given)",
+    )
+    parser.add_argument(
+        "--explore", type=float, default=EXPLORE, help="the share of decisions made at random"
+    )
+    parser.add_argument(
+        "--then",
+        type=int,
+        default=THEN,
+        help="choices played on after each sampled one, for how the task ends (0: none)",
+    )
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--output", required=True, help="folder for the shard files")
     args = parser.parse_args(argv)
@@ -531,17 +683,28 @@ def main(argv=None) -> int:
 
         wrong = {p: n for p, n in parts_of(args.driver).items() if domain.chosen.get(p) != n}
         if wrong:  # its choices would not be the ones recorded
-            parser.error(f"the driver was made for {wrong}: sample with --use "
-                         + " ".join(f"{p}={n}" for p, n in wrong.items()))
+            parser.error(
+                f"the driver was made for {wrong}: sample with --use "
+                + " ".join(f"{p}={n}" for p, n in wrong.items())
+            )
     start = time.time()
-    rows = collect(domain, range(args.first_seed, args.first_seed + args.levels), args.output,
-                   args.workers, scenes=range(args.first_seed, args.first_seed + args.scenes), driver=args.driver,
-                   explore=args.explore, then=args.then)
+    rows = collect(
+        domain,
+        range(args.first_seed, args.first_seed + args.levels),
+        args.output,
+        args.workers,
+        scenes=range(args.first_seed, args.first_seed + args.scenes),
+        driver=args.driver,
+        explore=args.explore,
+        then=args.then,
+    )
     pack(args.output)
     seconds = time.time() - start
     states, choices = sum(r[2] for r in rows), sum(r[3] for r in rows)
-    print(f"{len(rows)} plays: {states} states, {choices} choices in {seconds:.0f} s"
-          f" ({choices / seconds * 3600 / 1e6:.2f} million choices an hour)")
+    print(
+        f"{len(rows)} plays: {states} states, {choices} choices in {seconds:.0f} s"
+        f" ({choices / seconds * 3600 / 1e6:.2f} million choices an hour)"
+    )
     return 0
 
 

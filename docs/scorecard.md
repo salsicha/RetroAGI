@@ -264,6 +264,54 @@
     }
   },
   {
+    "domain": "bimanual_franka",
+    "block_fps": 61382.0,
+    "realtime_x": 1227.6,
+    "fast_skill_ms": 0.0256,
+    "real_default": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": -64.88559327433727,
+      "std_score": 0.0,
+      "max_score": -64.88559327433727,
+      "mean_progress": 36.39776941661348,
+      "mean_frames": 332.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": -64.88559327433727,
+      "std_score": 0.0,
+      "max_score": -64.88559327433727,
+      "mean_progress": 36.39776941661348,
+      "mean_frames": 332.0
+    }
+  },
+  {
+    "domain": "mobile_manipulator",
+    "block_fps": 29841.9,
+    "realtime_x": 596.8,
+    "fast_skill_ms": 0.0194,
+    "real_default": {
+      "runs": 3,
+      "finished": 0,
+      "mean_score": -670.854153121647,
+      "std_score": 0.0,
+      "max_score": -670.854153121647,
+      "mean_progress": 40.429381912975145,
+      "mean_frames": 440.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 0,
+      "mean_score": -670.854153121647,
+      "std_score": 0.0,
+      "max_score": -670.854153121647,
+      "mean_progress": 40.429381912975145,
+      "mean_frames": 440.0
+    }
+  },
+  {
     "domain": "breakout",
     "block_fps": 207663.8,
     "realtime_x": 6922.1,

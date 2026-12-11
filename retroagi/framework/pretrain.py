@@ -170,7 +170,9 @@ def benchmark_few_shot_transfer(
         torch.manual_seed(seed)
         np.random.seed(seed)
         rng = np.random.default_rng(seed + 101)
-        sub_idx = torch.as_tensor(rng.choice(len(full_train), size=n_sub, replace=False), dtype=torch.long, device=device)
+        sub_idx = torch.as_tensor(
+            rng.choice(len(full_train), size=n_sub, replace=False), dtype=torch.long, device=device
+        )
 
         m = OutcomeNetwork(dom.space.spec, cfg).to(device)
         if use_trunk:
@@ -209,19 +211,27 @@ def benchmark_few_shot_transfer(
         "seeds": list(seeds),
         "from_scratch": s_agg,
         "pretrained_trunk": t_agg,
-        "chances_bce_delta": round(t_agg.get("chances_bce", 0.0) - s_agg.get("chances_bce", 0.0), 4),
-        "death_auc_delta": round(t_agg.get("death_auc", 0.0) - s_agg.get("death_auc", 0.0), 4)
-        if ("death_auc" in t_agg and "death_auc" in s_agg)
-        else None,
+        "chances_bce_delta": round(
+            t_agg.get("chances_bce", 0.0) - s_agg.get("chances_bce", 0.0), 4
+        ),
+        "death_auc_delta": (
+            round(t_agg.get("death_auc", 0.0) - s_agg.get("death_auc", 0.0), 4)
+            if ("death_auc" in t_agg and "death_auc" in s_agg)
+            else None
+        ),
     }
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Multi-world OutcomeNetwork pretraining & few-shot transfer")
+    parser = argparse.ArgumentParser(
+        description="Multi-world OutcomeNetwork pretraining & few-shot transfer"
+    )
     parser.add_argument("--sources", nargs="+", required=True, help="Pairs of domain=dataset_dir")
     parser.add_argument("--target", required=True, help="Held-out target domain name")
     parser.add_argument("--target-data", required=True, help="Target domain train dataset folder")
-    parser.add_argument("--target-fresh", required=True, help="Target domain fresh validation dataset folder")
+    parser.add_argument(
+        "--target-fresh", required=True, help="Target domain fresh validation dataset folder"
+    )
     parser.add_argument("--out", type=Path, default=Path("artifacts/pretrain/shared_trunk.pt"))
     parser.add_argument("--pretrain-steps", type=int, default=2000)
     parser.add_argument("--transfer-steps", type=int, default=350)

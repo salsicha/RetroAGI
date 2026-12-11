@@ -301,7 +301,10 @@ def discover_pixel_layout(
         prev_y = None
         score, n = 0.0, 0
         for t, scr in enumerate(screens):
-            diff = np.any(np.abs(scr[play_y_min:play_y_max, x0:x1].astype(np.int16) - bg_play[:, x0:x1]) > 10, axis=2)
+            diff = np.any(
+                np.abs(scr[play_y_min:play_y_max, x0:x1].astype(np.int16) - bg_play[:, x0:x1]) > 10,
+                axis=2,
+            )
             ys = np.where(diff.any(axis=1))[0]
             if len(ys) < 6:
                 prev_y = None
@@ -362,7 +365,10 @@ def extract_pixel_entities(
     other_ys = [p for p, _ in other_infos]
 
     mover_mask = diff.copy()
-    for band, (py, brgb) in [(layout.agent_x_band, (agent_y, agent_rgb)), *zip(layout.other_x_bands, other_infos)]:
+    for band, (py, brgb) in [
+        (layout.agent_x_band, (agent_y, agent_rgb)),
+        *zip(layout.other_x_bands, other_infos),
+    ]:
         if py is not None and brgb is not None:
             x0, x1 = max(0, band[0]), min(w, band[1] + 1)
             ry0 = max(0, py - y0 - 1)
@@ -402,7 +408,9 @@ class HybridODEModel:
     def to_dict(self) -> dict:
         return {
             "default_mode": int(self.default_mode),
-            "mode_coefs": {str(k): [[float(x) for x in row] for row in W.tolist()] for k, W in self._W.items()},
+            "mode_coefs": {
+                str(k): [[float(x) for x in row] for row in W.tolist()] for k, W in self._W.items()
+            },
         }
 
     @classmethod
@@ -468,7 +476,9 @@ def distill_hybrid_ode(
         else:
             W_m = W_global
         mode_coefs[m] = W_m.tolist()
-    return HybridODEModel(mode_coefs=mode_coefs, default_mode=unique_modes[0] if unique_modes else 0)
+    return HybridODEModel(
+        mode_coefs=mode_coefs, default_mode=unique_modes[0] if unique_modes else 0
+    )
 
 
 # ── 4. Unsupervised raw-RGB discovery for horizontal-paddle + brick-grid games ─
@@ -520,7 +530,9 @@ def discover_grid_layout(
     band_top = bg[:, play_x_min:play_x_max]
     row_mean_int = band_top.mean(axis=(1, 2))
     row_std = band_top.std(axis=1).mean(axis=1)
-    row_sat_bg = (band_top.max(axis=2).astype(np.float32) - band_top.min(axis=2).astype(np.float32)).mean(axis=1)
+    row_sat_bg = (
+        band_top.max(axis=2).astype(np.float32) - band_top.min(axis=2).astype(np.float32)
+    ).mean(axis=1)
     top_walls = np.where(
         (row_std < 8.0) & (row_mean_int > 60.0) & (row_sat_bg < 15.0) & (np.arange(h) < h // 3)
     )[0]
@@ -573,7 +585,9 @@ def discover_grid_layout(
 
     # 4. Discover destructible brick grid: colored static bands between play_y_min and 0.6*h.
     first_rgb = screens[0][play_y_min : int(0.60 * h), play_x_min:play_x_max]
-    row_sat = (first_rgb.max(axis=2).astype(np.float32) - first_rgb.min(axis=2).astype(np.float32)).mean(axis=1)
+    row_sat = (
+        first_rgb.max(axis=2).astype(np.float32) - first_rgb.min(axis=2).astype(np.float32)
+    ).mean(axis=1)
     brick_rows = np.where(row_sat > 20.0)[0] + play_y_min
     if len(brick_rows) >= 6:
         grid_y_min = int(brick_rows.min())
@@ -646,7 +660,11 @@ def extract_grid_entities(
                 mask[ry0:ry1, cx0:cx1] = False
 
     bys, bxs = np.where(mask)
-    if 1 <= len(bys) <= layout.mover_area_max and int(bxs.max() - bxs.min()) <= 6 and int(bys.max() - bys.min()) <= 8:
+    if (
+        1 <= len(bys) <= layout.mover_area_max
+        and int(bxs.max() - bxs.min()) <= 6
+        and int(bys.max() - bys.min()) <= 8
+    ):
         ball_x = float(bxs.mean() + x0)
         ball_y = float(bys.mean() + y0)
     else:
@@ -1023,7 +1041,9 @@ def extract_combat_entities(
             y_splits = np.where(np.diff(ys) > 4)[0] + 1
             for y_seg in np.split(ys, y_splits):
                 if 2 <= len(y_seg) <= 14:
-                    projectiles.append((float(0.5 * (x0c + x1c)), float(0.5 * (y_seg[0] + y_seg[-1]) + y0)))
+                    projectiles.append(
+                        (float(0.5 * (x0c + x1c)), float(0.5 * (y_seg[0] + y_seg[-1]) + y0))
+                    )
 
     return player_x, aliens, projectiles
 
@@ -1081,7 +1101,11 @@ def discover_maze_layout(
     vals_b, cnts_b = np.unique(q_bg.reshape(-1, 3), axis=0, return_counts=True)
     ord_b = np.argsort(-cnts_b)
     bg_c = vals_b[ord_b[0]].astype(np.float32) + 8.0
-    wall_c = (vals_b[ord_b[1]].astype(np.float32) + 8.0) if len(ord_b) > 1 else np.array([224.0, 96.0, 96.0])
+    wall_c = (
+        (vals_b[ord_b[1]].astype(np.float32) + 8.0)
+        if len(ord_b) > 1
+        else np.array([224.0, 96.0, 96.0])
+    )
     # Refine exact RGBs from actual pixels matching those quantized bins.
     bg_mask = np.abs(bg_play.astype(np.float32) - bg_c).mean(axis=2) < 20.0
     wall_mask = np.abs(bg_play.astype(np.float32) - wall_c).mean(axis=2) < 20.0
@@ -1091,9 +1115,14 @@ def discover_maze_layout(
         wall_c = np.median(bg_play[wall_mask], axis=0).astype(np.float32)
 
     # 3. Cluster moving foreground RGB colors (excluding corridor bg & static walls/pellets).
-    diff = np.any(np.abs(arr[:, play_y_min:play_y_max].astype(np.int16) - bg_play.astype(np.int16)) > 15, axis=3)
+    diff = np.any(
+        np.abs(arr[:, play_y_min:play_y_max].astype(np.int16) - bg_play.astype(np.int16)) > 15,
+        axis=3,
+    )
     fg_pix = arr[:, play_y_min:play_y_max][diff].astype(np.float32)
-    keep = (np.abs(fg_pix - bg_c).mean(axis=1) > 25.0) & (np.abs(fg_pix - wall_c).mean(axis=1) > 22.0)
+    keep = (np.abs(fg_pix - bg_c).mean(axis=1) > 25.0) & (
+        np.abs(fg_pix - wall_c).mean(axis=1) > 22.0
+    )
     sprite_pix = fg_pix[keep]
     cand_rgbs: List[np.ndarray] = []
     if len(sprite_pix):
@@ -1104,7 +1133,9 @@ def discover_maze_layout(
                 break
             c_approx = u_vals[idx].astype(np.float32) + 12.0
             near = np.abs(sprite_pix - c_approx).mean(axis=1) < 24.0
-            c_med = np.median(sprite_pix[near], axis=0).astype(np.float32) if near.any() else c_approx
+            c_med = (
+                np.median(sprite_pix[near], axis=0).astype(np.float32) if near.any() else c_approx
+            )
             # Deduplicate close RGB clusters.
             if all(np.abs(c_med - prev).mean() > 26.0 for prev in cand_rgbs):
                 cand_rgbs.append(c_med)
@@ -1122,7 +1153,11 @@ def discover_maze_layout(
             patch = arr[t, play_y_min:play_y_max, play_x_min:play_x_max].astype(np.float32)
             m = np.abs(patch - rgb_c).mean(axis=2) < 24.0
             ys, xs = np.where(m)
-            pos = (float(xs.mean() + play_x_min), float(ys.mean() + play_y_min)) if 4 <= len(ys) <= 220 else None
+            pos = (
+                (float(xs.mean() + play_x_min), float(ys.mean() + play_y_min))
+                if 4 <= len(ys) <= 220
+                else None
+            )
             if prev is not None and pos is not None and t > 0:
                 dx, dy = pos[0] - prev[0], pos[1] - prev[1]
                 if abs(dx) <= 14.0 and abs(dy) <= 14.0:
@@ -1160,7 +1195,7 @@ def discover_maze_layout(
     # 5. Downsample static corridor walkability mask onto [grid_h, grid_w].
     walk = np.zeros((grid_h, grid_w), dtype=np.uint8)
     ph, pw = play_y_max - play_y_min, play_x_max - play_x_min
-    is_corridor = (np.abs(bg_play.astype(np.float32) - bg_c).mean(axis=2) < 25.0)
+    is_corridor = np.abs(bg_play.astype(np.float32) - bg_c).mean(axis=2) < 25.0
     for r in range(grid_h):
         r0, r1 = int(r * ph / grid_h), max(int(r * ph / grid_h) + 1, int((r + 1) * ph / grid_h))
         for c in range(grid_w):
@@ -1275,24 +1310,37 @@ def discover_pixel_world(
         n_bands = int(np.sum(np.diff(wide_rows) > 3) + 1) if len(wide_rows) >= 8 else 0
         if n_bands >= 4:
             layout = discover_lane_layout(
-                screens, actions, up_action=up_a[0] if up_a else 1, down_action=down_a[0] if down_a else 2
+                screens,
+                actions,
+                up_action=up_a[0] if up_a else 1,
+                down_action=down_a[0] if down_a else 2,
             )
             return PixelWorldSpec(topology="traffic_lanes", agent_dof="1d_y", layout=layout)
         layout = discover_pixel_layout(
-            screens, actions, up_action=up_a[0] if up_a else 1, down_action=down_a[0] if down_a else 2
+            screens,
+            actions,
+            up_action=up_a[0] if up_a else 1,
+            down_action=down_a[0] if down_a else 2,
         )
         return PixelWorldSpec(topology="paddle_ball", agent_dof="1d_y", layout=layout)
 
     # 3. Horizontal 1D movement -> static destructible brick grid (Breakout) vs marching combat swarm (Space Invaders).
     upper_bg = bg[int(0.20 * h) : int(0.55 * h), int(0.10 * w) : int(0.90 * w)]
-    upper_sat = (upper_bg.max(axis=2).astype(np.float32) - upper_bg.min(axis=2).astype(np.float32)).mean(axis=1)
+    upper_sat = (
+        upper_bg.max(axis=2).astype(np.float32) - upper_bg.min(axis=2).astype(np.float32)
+    ).mean(axis=1)
     upper_motion = diff[:, int(0.15 * h) : int(0.65 * h), int(0.10 * w) : int(0.90 * w)].mean()
     if int((upper_sat > 20.0).sum()) >= 10 and upper_motion < 0.04:
         layout = discover_grid_layout(
-            screens, actions, right_action=right_a[0] if right_a else 2, left_action=left_a[0] if left_a else 3
+            screens,
+            actions,
+            right_action=right_a[0] if right_a else 2,
+            left_action=left_a[0] if left_a else 3,
         )
         return PixelWorldSpec(topology="brick_grid", agent_dof="1d_x", layout=layout)
-    layout = discover_combat_layout(screens, actions, right_actions=right_a or (2, 4), left_actions=left_a or (3, 5))
+    layout = discover_combat_layout(
+        screens, actions, right_actions=right_a or (2, 4), left_actions=left_a or (3, 5)
+    )
     return PixelWorldSpec(topology="combat_formation", agent_dof="1d_x", layout=layout)
 
 
@@ -1355,7 +1403,9 @@ class InteractionRuleSpec:
         }
 
     @classmethod
-    def from_dict(cls, data: dict, background: Optional[np.ndarray] = None) -> "InteractionRuleSpec":
+    def from_dict(
+        cls, data: dict, background: Optional[np.ndarray] = None
+    ) -> "InteractionRuleSpec":
         bg = background if background is not None else np.zeros((210, 160, 3), dtype=np.uint8)
         return cls(
             background=bg,
@@ -1366,7 +1416,9 @@ class InteractionRuleSpec:
             agent_rgb=tuple(float(c) for c in data["agent_rgb"]),
             agent_speed_x=float(data.get("agent_speed_x", 4.0)),
             hazard_rgbs=[tuple(float(c) for c in rgb) for rgb in data.get("hazard_rgbs", [])],
-            collectible_rgbs=[tuple(float(c) for c in rgb) for rgb in data.get("collectible_rgbs", [])],
+            collectible_rgbs=[
+                tuple(float(c) for c in rgb) for rgb in data.get("collectible_rgbs", [])
+            ],
             reward_value=float(data.get("reward_value", 50.0)),
             object_width=float(data.get("object_width", 10.0)),
         )
@@ -1427,7 +1479,12 @@ def discover_pixel_interactions(
     if not cand_rgbs:
         cand_rgbs = [(180.0, 180.0, 60.0)]
 
-    up_s, dn_s, rt_s, lt_s = set(up_actions), set(down_actions), set(right_actions), set(left_actions)
+    up_s, dn_s, rt_s, lt_s = (
+        set(up_actions),
+        set(down_actions),
+        set(right_actions),
+        set(left_actions),
+    )
 
     # 3. Identify the controlled 2D agent RGB via signed 2D action-displacement correlation.
     best_agent = cand_rgbs[0]
@@ -1438,7 +1495,9 @@ def discover_pixel_interactions(
         traj: List[Optional[Tuple[float, float]]] = []
         score = 0.0
         for t in range(T):
-            m = diff[t, y_top:y_bot, :] & (np.abs(arr[t, y_top:y_bot, :].astype(np.float32) - c_arr).mean(axis=2) < 34.0)
+            m = diff[t, y_top:y_bot, :] & (
+                np.abs(arr[t, y_top:y_bot, :].astype(np.float32) - c_arr).mean(axis=2) < 34.0
+            )
             ys, xs = np.where(m)
             if 4 <= len(xs) <= 180 and (xs.max() - xs.min()) <= 26 and (ys.max() - ys.min()) <= 22:
                 pos = (float(xs.mean()), float(y_top + ys.mean()))
@@ -1638,7 +1697,9 @@ def extract_interaction_entities(
 class InteractionState:
     agent_x: float
     agent_lane: int
-    lane_objs: Tuple[Tuple[Tuple[float, int], ...], ...]  # per lane: ((x, kind), ...), kind in {-1, +1}
+    lane_objs: Tuple[
+        Tuple[Tuple[float, int], ...], ...
+    ]  # per lane: ((x, kind), ...), kind in {-1, +1}
     score: float = 0.0
     step_count: int = 0
     decidable: bool = True
@@ -1682,11 +1743,19 @@ class CompiledInteractionWorld:
                 if kind == "dodge" and li == al and k == 0:
                     # Place an incoming hazard near the agent in dodge skill scenes!
                     spd = self.spec.lane_speeds[li]
-                    ox = float(np.clip(ax - np.sign(spd or 1.0) * rng.uniform(16.0, 26.0), self.spec.play_x_min, self.spec.play_x_max))
+                    ox = float(
+                        np.clip(
+                            ax - np.sign(spd or 1.0) * rng.uniform(16.0, 26.0),
+                            self.spec.play_x_min,
+                            self.spec.play_x_max,
+                        )
+                    )
                     okind = -1
                 objs.append((ox, okind))
             lanes.append(tuple(objs))
-        return InteractionState(agent_x=ax, agent_lane=al, lane_objs=tuple(lanes), score=0.0, step_count=0)
+        return InteractionState(
+            agent_x=ax, agent_lane=al, lane_objs=tuple(lanes), score=0.0, step_count=0
+        )
 
     def step(self, state: InteractionState, action: int) -> Tuple[bool, float]:
         """Step ``state`` with 4-way discrete action (0=NOOP, 1=UP, 2=RIGHT, 3=LEFT, 4=DOWN)."""
@@ -1723,7 +1792,9 @@ class CompiledInteractionWorld:
                     else:
                         gained += s.reward_value
                         # Respawn collected item at far side.
-                        resp_x = float(s.play_x_min + 4.0) if spd >= 0 else float(s.play_x_max - 4.0)
+                        resp_x = (
+                            float(s.play_x_min + 4.0) if spd >= 0 else float(s.play_x_max - 4.0)
+                        )
                         kept.append((resp_x, 1))
                 else:
                     kept.append((nx, okind))
@@ -1824,7 +1895,9 @@ def discover_scrolling_world(
     if len(top2) >= 2:
         c0, c1 = top2[0], top2[1]
         # Whichever color appears more on the left/right edges (x<20 or x>w-20) is the wall!
-        edge_pix = np.concatenate([sub[:, :, :20, :], sub[:, :, w - 20 :, :]], axis=2).astype(np.float32)
+        edge_pix = np.concatenate([sub[:, :, :20, :], sub[:, :, w - 20 :, :]], axis=2).astype(
+            np.float32
+        )
         m0 = (np.abs(edge_pix - c0).mean(axis=3) < 32.0).mean()
         m1 = (np.abs(edge_pix - c1).mean(axis=3) < 32.0).mean()
         if m0 >= m1:
@@ -1851,7 +1924,9 @@ def discover_scrolling_world(
     # 3. Discover controlled horizontal agent RGB & y-band in lower 20% of playfield.
     ay0, ay1 = max(play_y_min, play_y_max - 22), play_y_max - 2
     band = arr[:, ay0:ay1, :, :].astype(np.float32)
-    is_bg = (np.abs(band - wall_arr).mean(axis=3) < 36.0) | (np.abs(band - corr_arr).mean(axis=3) < 38.0)
+    is_bg = (np.abs(band - wall_arr).mean(axis=3) < 36.0) | (
+        np.abs(band - corr_arr).mean(axis=3) < 38.0
+    )
     fg = band[~is_bg]
     if len(fg) > 0:
         qf = (fg.astype(np.uint8) // 24) * 24 + 12
@@ -1900,7 +1975,9 @@ def discover_scrolling_world(
     fuel_arr = np.array([204.0, 84.0, 84.0], dtype=np.float32)
     if mid_fg.any():
         pix = mid_band[mid_fg]
-        red_mask = (pix[:, 0] > 150.0) & (pix[:, 0] - pix[:, 1] > 60.0) & (pix[:, 0] - pix[:, 2] > 60.0)
+        red_mask = (
+            (pix[:, 0] > 150.0) & (pix[:, 0] - pix[:, 1] > 60.0) & (pix[:, 0] - pix[:, 2] > 60.0)
+        )
         if red_mask.sum() >= 30:
             fuel_arr = np.median(pix[red_mask], axis=0).astype(np.float32)
 
@@ -1965,7 +2042,9 @@ def extract_scrolling_entities(
 
     # 3. Extract objects inside the corridor (above agent_y_band) tagged fuel (+1) vs enemy (-1).
     play = scr[spec.play_y_min : ay0 - 2]
-    is_bg = (np.abs(play - wall_arr).mean(axis=2) < 38.0) | (np.abs(play - corr_arr).mean(axis=2) < 42.0)
+    is_bg = (np.abs(play - wall_arr).mean(axis=2) < 38.0) | (
+        np.abs(play - corr_arr).mean(axis=2) < 42.0
+    )
     fg = ~is_bg
     objs: List[Tuple[float, float, int]] = []
     # Scan horizontal bands of height 12 px for compact object blobs.
@@ -1995,7 +2074,9 @@ def extract_scrolling_entities(
 @dataclass
 class ScrollingState:
     agent_x: float
-    corridor: Tuple[Tuple[float, float], ...]  # 4 lookahead slices [(left_x, right_x), ...] near->far
+    corridor: Tuple[
+        Tuple[float, float], ...
+    ]  # 4 lookahead slices [(left_x, right_x), ...] near->far
     objects: Tuple[Tuple[float, float, int], ...]  # [(x, y, kind), ...] kind=+1 fuel, -1 enemy
     bullet: Optional[Tuple[float, float]] = None
     fuel: float = 1.0
@@ -2042,7 +2123,15 @@ class CompiledScrollingWorld:
         objs = []
         for k in range(rng.choice([3, 4, 5])):
             oy = rng.uniform(self.spec.play_y_min + 6.0, self.agent_y - 26.0)
-            si = min(3, max(0, int((self.agent_y - oy) / max(1.0, (self.agent_y - self.spec.play_y_min) / 4.0))))
+            si = min(
+                3,
+                max(
+                    0,
+                    int(
+                        (self.agent_y - oy) / max(1.0, (self.agent_y - self.spec.play_y_min) / 4.0)
+                    ),
+                ),
+            )
             ls, rs = slices[si]
             ox = rng.uniform(ls + 6.0, rs - 6.0)
             okind = 1 if (k == 0 or rng.random() < 0.28) else -1
@@ -2112,12 +2201,18 @@ class CompiledScrollingWorld:
                 nx += 0.8 if ((idx + state.step_count // 18) % 2 == 0) else -0.8
                 nx = float(np.clip(nx, l0 + 8.0, r0 - 8.0))
             # Bullet hit check!
-            if state.bullet is not None and abs(state.bullet[0] - nx) <= 9.0 and abs(state.bullet[1] - ny) <= 10.0:
+            if (
+                state.bullet is not None
+                and abs(state.bullet[0] - nx) <= 9.0
+                and abs(state.bullet[1] - ny) <= 10.0
+            ):
                 gained += s.reward_value
                 state.bullet = None
                 # Respawn new target near top of river.
                 fl, fr = state.corridor[3]
-                kept.append((0.5 * (fl + fr) + ((idx * 17) % 23 - 11), float(s.play_y_min + 4.0), okind))
+                kept.append(
+                    (0.5 * (fl + fr) + ((idx * 17) % 23 - 11), float(s.play_y_min + 4.0), okind)
+                )
                 continue
             # Agent contact check!
             if abs(nx - state.agent_x) <= 9.0 and abs(ny - self.agent_y) <= 10.0:
@@ -2130,7 +2225,13 @@ class CompiledScrollingWorld:
                 kept.append((nx, ny, okind))
             else:
                 fl, fr = state.corridor[3]
-                kept.append((0.5 * (fl + fr) + (((idx + state.step_count) * 19) % 27 - 13), float(s.play_y_min + 4.0), okind))
+                kept.append(
+                    (
+                        0.5 * (fl + fr) + (((idx + state.step_count) * 19) % 27 - 13),
+                        float(s.play_y_min + 4.0),
+                        okind,
+                    )
+                )
         state.objects = tuple(kept)
         state.fuel = max(0.0, state.fuel - 0.0025)
         if state.fuel <= 0.0:
@@ -2269,11 +2370,18 @@ class CompiledCombatWorld:
         enemies = []
         for _ in range(n_en):
             ex = float(rng.uniform(self.x_min + 8.0, self.x_max - 8.0))
-            ey = float(rng.uniform(self.layout.alien_y_min + 6.0, max(self.layout.alien_y_min + 40.0, self.player_y - 55.0)))
+            ey = float(
+                rng.uniform(
+                    self.layout.alien_y_min + 6.0,
+                    max(self.layout.alien_y_min + 40.0, self.player_y - 55.0),
+                )
+            )
             enemies.append((ex, ey))
         projs = []
         if kind == "dodge":
-            projs.append((ax + float(rng.uniform(-5.0, 5.0)), self.player_y - float(rng.uniform(16.0, 32.0))))
+            projs.append(
+                (ax + float(rng.uniform(-5.0, 5.0)), self.player_y - float(rng.uniform(16.0, 32.0)))
+            )
         for _ in range(int(rng.integers(1, 3))):
             ex, ey = enemies[int(rng.integers(0, len(enemies)))]
             projs.append((ex, ey + float(rng.uniform(10.0, 45.0))))
@@ -2308,7 +2416,11 @@ class CompiledCombatWorld:
             nx = ex + 1.1 * state.march_dir
             if nx <= self.x_min + 4.0 or nx >= self.x_max - 4.0:
                 hit_edge = True
-            if state.player_shot is not None and abs(state.player_shot[0] - nx) <= 8.5 and abs(state.player_shot[1] - ey) <= 9.0:
+            if (
+                state.player_shot is not None
+                and abs(state.player_shot[0] - nx) <= 8.5
+                and abs(state.player_shot[1] - ey) <= 9.0
+            ):
                 gained += self.reward_value
                 state.player_shot = None
                 continue
@@ -2319,7 +2431,9 @@ class CompiledCombatWorld:
         if len(new_enemies) < 3:
             for k in range(4):
                 wx = self.x_min + 14.0 + k * (self.x_max - self.x_min - 28.0) / 3.0
-                new_enemies.append((wx, float(self.layout.alien_y_min + 14.0 + (state.step_count % 3) * 14.0)))
+                new_enemies.append(
+                    (wx, float(self.layout.alien_y_min + 14.0 + (state.step_count % 3) * 14.0))
+                )
         state.enemies = tuple(new_enemies)
 
         died = any(ey >= self.player_y - 8.0 for _, ey in state.enemies)
@@ -2399,7 +2513,11 @@ def discover_visual_kinematics(
                 cart_ys.append(float(ys_c.mean()))
             if int(pm.sum()) > 50:
                 pole_rgbs.append(np.median(f[pm], axis=0))
-        link_rgb = tuple(float(c) for c in np.median(pole_rgbs, axis=0)) if pole_rgbs else (202.0, 152.0, 101.0)
+        link_rgb = (
+            tuple(float(c) for c in np.median(pole_rgbs, axis=0))
+            if pole_rgbs
+            else (202.0, 152.0, 101.0)
+        )
         cart_y = float(np.median(cart_ys)) if cart_ys else 0.75 * h
         return VisualKinematicsSpec(
             kind="cart_pole",
@@ -2453,8 +2571,12 @@ def discover_visual_kinematics(
         scale = r_px / (total_len + 0.008)
     else:
         scale = 800.0
-    link_rgb = tuple(float(c) for c in np.median(arm_rgbs, axis=0)) if arm_rgbs else (35.0, 85.0, 110.0)
-    target_rgb = tuple(float(c) for c in np.median(tgt_rgbs, axis=0)) if tgt_rgbs else (140.0, 50.0, 65.0)
+    link_rgb = (
+        tuple(float(c) for c in np.median(arm_rgbs, axis=0)) if arm_rgbs else (35.0, 85.0, 110.0)
+    )
+    target_rgb = (
+        tuple(float(c) for c in np.median(tgt_rgbs, axis=0)) if tgt_rgbs else (140.0, 50.0, 65.0)
+    )
     return VisualKinematicsSpec(
         kind="arm_2link",
         pivot_xy=(cx, cy),
@@ -2558,12 +2680,3 @@ def extract_visual_kinematics(frame: np.ndarray, spec: VisualKinematicsSpec) -> 
         "tip_y": tip_y,
         "tgt_valid": tgt_valid,
     }
-
-
-
-
-
-
-
-
-
