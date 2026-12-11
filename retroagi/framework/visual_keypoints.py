@@ -303,3 +303,82 @@ def probe_keypoint_kinematics_r2(
         "mean_r2": round(float(np.mean(r2s)), 4),
         "per_dim_r2": [round(float(v), 4) for v in r2s],
     }
+
+
+def distill_multiview_keypoints(
+    view_episodes: Sequence[Sequence[Sequence[np.ndarray]]],
+    *,
+    n_keypoints: int = 8,
+    img_size: int = 64,
+    steps: int = 500,
+    batch_size: int = 48,
+    lr: float = 1.5e-3,
+    seed: int = 0,
+) -> Tuple[list, Dict[str, object]]:
+    """Train one self-supervised ``SpatialKeypointNet`` per camera view
+    (e.g., front + side RGB cameras on a 3D manipulator) with ZERO state labels
+    and ZERO color thresholds."""
+    t0 = time.perf_counter()
+    nets = []
+    view_stats = []
+    for vi, ep_frames in enumerate(view_episodes):
+        net, st = distill_visual_keypoints(
+            ep_frames,
+            n_keypoints=n_keypoints,
+            img_size=img_size,
+            steps=steps,
+            batch_size=batch_size,
+            lr=lr,
+            seed=seed + 17 * vi,
+        )
+        nets.append(net)
+        view_stats.append(st)
+    return nets, {
+        "n_views": len(nets),
+        "n_keypoints_per_view": int(n_keypoints),
+        "total_kp_dim": int(len(nets) * n_keypoints * 2),
+        "total_train_s": round(time.perf_counter() - t0, 2),
+        "views": view_stats,
+    }
+
+
+def probe_multiview_kinematics_r2(
+    nets: Sequence[SpatialKeypointNet],
+    view_frames: Sequence[Sequence[np.ndarray]],
+    true_3d_states: np.ndarray,
+    *,
+    device: torch.device | str | None = None,
+) -> Dict[str, object]:
+    """Diagnostic-only probe: held-out linear R^2 from concatenated multi-view
+    unsupervised keypoints to ground-truth 3D Cartesian pose (never used in training!)."""
+    dev = select_device() if device is None else torch.device(device)
+    z_parts = []
+    for net, frames in zip(nets, view_frames):
+        net.eval()
+        net.to(dev)
+        xs = torch.from_numpy(np.stack([_resize_rgb(f, net.img_size) for f in frames], axis=0)).to(
+            dev
+        )
+        with torch.no_grad():
+            kps, _ = net.detect(xs)
+        z_parts.append(kps.reshape(len(frames), -1).cpu().numpy().astype(np.float64))
+    Z = np.concatenate(z_parts, axis=1)
+    Y = np.asarray(true_3d_states, dtype=np.float64)
+    if Y.ndim == 1:
+        Y = Y[:, None]
+    n_tr = max(20, int(0.75 * len(Z)))
+    Z_tr = np.concatenate([Z[:n_tr], np.ones((n_tr, 1))], axis=1)
+    Z_va = np.concatenate([Z[n_tr:], np.ones((len(Z) - n_tr, 1))], axis=1)
+    W = np.linalg.solve(Z_tr.T @ Z_tr + 1e-2 * np.eye(Z_tr.shape[1]), Z_tr.T @ Y[:n_tr])
+    Y_hat = Z_va @ W
+    Y_va = Y[n_tr:]
+    ss_res = np.sum((Y_va - Y_hat) ** 2, axis=0)
+    ss_tot = np.maximum(np.sum((Y_va - Y_va.mean(axis=0)) ** 2, axis=0), 1e-9)
+    r2s = 1.0 - ss_res / ss_tot
+    mae_mm = np.mean(np.abs(Y_va - Y_hat), axis=0) * 1000.0
+    return {
+        "mean_r2": round(float(np.mean(r2s)), 4),
+        "per_dim_r2": [round(float(v), 4) for v in r2s],
+        "mean_mae_mm": round(float(np.mean(mae_mm)), 2),
+        "per_dim_mae_mm": [round(float(v), 2) for v in mae_mm],
+    }
