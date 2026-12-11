@@ -194,7 +194,7 @@ def test_franka_panda_domain_pure_numpy_world_and_controllers():
         cands = d2.space.candidates(st)
         ctrl.start(cands[0].choice, st)
         u = ctrl.press(st)
-        assert u.shape == (7,)
+        assert u.shape == (8,)
         assert np.all(np.abs(u) <= 1.0 + 1e-5)
 
 

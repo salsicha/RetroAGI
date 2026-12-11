@@ -1,77 +1,458 @@
-# Unified 19-Domain Benchmark Scorecard
-
-Reproducible multi-seed (`mean ± std`) snapshot produced by the domain-agnostic
-scorecard runner ([scorecard.py](../retroagi/framework/scorecard.py), zero
-domain imports) across all **19 registered domains** (plus **7 unseen zero-code
-auto-onboarded environments**, camera-only continuous control, self-supervised
-2D & color-free 3D multi-view visual keypoints, 100% offline IQL + Action
-Chunking distillation, hardware `SafetyShield` + TCP/ROS 2 `RobotBridge`, and
-lifelong refinement in [results.md](results.md) and [paper.md](paper.md)) —
-covering **8 classic & visual Atari/NES games** (7 zero-RAM raw-pixel Atari
-games including zero-code-physics `Asterix` and scrolling `Riverraid`), **2
-nonlinear Gymnasium ODEs**, and **9 MuJoCo continuous-torque robotics
-environments** (up to 6-DOF unstable bipedal `Walker2d-v5`, 3D 8-DOF `Ant-v5`,
-**17-DOF 3D `Humanoid-v5`**, **7-DOF 3D `Pusher-v5`**, **100%-offline 7-DOF
-Franka Emika Panda**, and **100%-offline 12-DOF Unitree Go2 quadruped**).
-
-## Snapshot (`2026-12-10`, `v1.1`)
-
-Generated with `python -m retroagi.framework.scorecard --runs 3 --block-steps 5000`
-(using non-aliased per-run start waits on Atari domains and 500-step horizons on
-3D `ant` and `humanoid`):
-
-| Domain | Block World FPS | Real-Time Factor | Fast Skill (ms/step) | Real Zero-Shot (Default) | Real Zero-Shot (Compiled Fast Skill) |
-|---|---:|---:|---:|---|---|
-| `mountain_car` | `731,940` | `12,199×` | `0.0053` | fin `3/3` · score `-118.0±18.4` · `118f` | fin `3/3` · score `-122.0±16.3` · `122f` |
-| `pendulum` | `509,477` | `25,474×` | `0.0057` | fin `3/3` · score `-80.4±56.8` · `52f` | fin `3/3` · score `-117.9±95.0` · `56f` |
-| `reacher` | `224,554` | `4,491×` | `0.0057` | fin `3/3` · score `-5.6±1.4` · `17f` | fin `3/3` · score `-14.7±2.0` · `28f` |
-| `hopper` | `74,047` | `592×` | `0.0066` | fin `0/3` · score `301.1±43.2` · `175f` | fin `0/3` · score `267.2±2.0` · `144f` |
-| `half_cheetah` | `63,420` | `3,171×` | `0.0183` | fin `3/3` · score `444.8±18.8` · `250f` | fin `3/3` · score `494.3±35.0` · `250f` |
-| `walker2d` | `37,391` | `299×` | `0.0197` | fin `1/3` · score `368.4±29.9` · `267f` | fin `0/3` · score `348.4±20.3` · `224f` |
-| `ant` | `37,441` | `1,872×` | `0.0220` | fin `2/3` · score `304.0±154.4` · `364f` | fin `2/3` · score `314.5±228.0` · `337f` |
-| `humanoid` | `36,375` | `545×` | `0.0227` | fin `0/3` · score `495.8±35.8` · `86f` | fin `0/3` · score `495.0±23.9` · `89f` |
-| `pusher` | `35,127` | `1,756×` | `0.0193` | fin `0/3` · score `-36.4±5.5` · `100f` | fin `0/3` · score `-35.8±4.2` · `100f` |
-| `franka_panda` | `23,244` | `465×` | `0.0218` | fin `3/3` · score `5.5±0.0` · `19f` | fin `3/3` · score `5.0±0.0` · `21f` |
-| `unitree_go2` | `33,151` | `663×` | `0.0266` | fin `3/3` · score `330.1±0.0` · `250f` | fin `3/3` · score `329.7±0.0` · `250f` |
-| `breakout` | `195,893` | `6,530×` | `0.0109` | fin `0/3` · score `373.0±19.8` · `4000f` | fin `0/3` · score `368.3±23.6` · `4000f` |
-| `freeway` | `183,201` | `6,107×` | `0.0056` | fin `3/3` · score `16.3±0.9` · `4093f` | fin `3/3` · score `16.3±0.9` · `4093f` |
-| `space_invaders` | `244,758` | `16,317×` | `0.0056` | fin `2/3` · score `375.0±173.8` · `562f` | fin `2/3` · score `206.7±89.6` · `462f` |
-| `ms_pacman` | `47,348` | `3,156×` | `0.0057` | fin `3/3` · score `426.7±75.4` · `356f` | fin `3/3` · score `603.3±273.4` · `527f` |
-| `asterix` | `304,154` | `20,277×` | `0.0063` | fin `3/3` · score `366.7±23.6` · `445f` | fin `3/3` · score `566.7±85.0` · `582f` |
-| `riverraid` | `62,010` | `4,134×` | `0.0064` | fin `0/3` · score `496.7±4.7` · `219f` | fin `3/3` · score `960.0±206.1` · `406f` |
-| `pong` | `493,198` | `8,220×` | `0.0058` | fin `3/3` · score `21.0±0.0` · `8676f` | fin `3/3` · score `21.0±0.0` · `9176f` |
-| `smb` | `12,809` | `214×` | `0.0510` | fin `3/3` · score `600.0±0.0` · `2169f` | fin `3/3` · score `1500.0±0.0` · `3670f` |
-
-> **Highlights:**
-> - **19/19 domains run pure-NumPy Compiled Fast Skills (`0.0053–0.0510 ms/step`,
->   zero PyTorch at runtime)** — including **100%-offline `franka_panda`**
->   (`+5.5` in `19f` / `+5.0` in `21f` distilled; 10-distinct-seed `7/10`
->   IQL-Chunk on `Standard` & `HardwareReal`, `6/10` Stage 2, and color-free 3D
->   keypoints under `VisualShift` in [franka_panda.md](franka_panda.md)) and
->   **100%-offline 12-DOF `unitree_go2`** (`330.1` / `329.7` distilled;
->   10-distinct-seed `10/10` Standard, `9/10` `HardwareReal`, and **`7/10` under
->   `SlipperyPush` with `22 N` lateral kicks** in [unitree_go2.md](unitree_go2.md)).
-> - All **seven** Atari domains plus camera-only `pendulum`, `reacher`, and
->   dual-camera `franka_panda` run with `--source pixels` / `--source keypoints`
->   (**zero RAM, zero vision CNN**), and both `asterix` (`304,154 fps`) and
->   scrolling `riverraid` (`62,010 fps`, `3/3` distilled `960.0±206.1`) use
->   **zero hand-coded game physics**.
-> - See [results.md](results.md) and [paper.md](paper.md) for the visual
->   showcase strips, 2D & 3D multi-view self-supervised visual keypoints,
->   zero-code `onboard.py --train [--camera]` results on 7 unseen environments,
->   and closed-loop lifelong Stage 1 refinement.
-
-## Reproducing the scorecard, demo reel & hardware bridge
-
-```bash
-# Full 19-domain multi-seed scorecard (mean ± std + non-aliased Atari starts)
-python -m retroagi.framework.scorecard --runs 4 --out artifacts/scorecard.json
-
-# Live TCP hardware-in-the-loop deployment (or --mode ros2 inside ROS 2)
-python scripts/dev/robot_bridge_ros2.py --domain franka_panda --level HardwareReal --controller analytic --mode tcp --steps 100
-python scripts/dev/robot_bridge_ros2.py --domain unitree_go2 --level SlipperyPush --controller distilled --mode tcp --steps 250
-
-# Side-by-side raw-environment vs platonic & 3-layer robotics funnel showcase
-python scripts/dev/make_showcase.py
-MUJOCO_GL=egl python scripts/dev/make_funnel_reel.py
-```
+[
+  {
+    "domain": "mountain_car",
+    "block_fps": 734199.0,
+    "realtime_x": 12236.6,
+    "fast_skill_ms": 0.005,
+    "real_default": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": -118.0,
+      "std_score": 18.384776310850235,
+      "max_score": -105.0,
+      "mean_progress": 185.6221463282903,
+      "mean_frames": 118.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": -122.0,
+      "std_score": 16.30950643030009,
+      "max_score": -105.0,
+      "mean_progress": 186.02989375591278,
+      "mean_frames": 122.0
+    }
+  },
+  {
+    "domain": "pendulum",
+    "block_fps": 565522.0,
+    "realtime_x": 28276.1,
+    "fast_skill_ms": 0.0054,
+    "real_default": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": -80.35344222033767,
+      "std_score": 56.800070248809476,
+      "max_score": -0.1457556108736986,
+      "mean_progress": 242.49999860922495,
+      "mean_frames": 52.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": -117.89625412360685,
+      "std_score": 94.97852899059873,
+      "max_score": -0.03958645653972055,
+      "mean_progress": 242.49996383984885,
+      "mean_frames": 56.333333333333336
+    }
+  },
+  {
+    "domain": "reacher",
+    "block_fps": 236927.0,
+    "realtime_x": 4738.5,
+    "fast_skill_ms": 0.0054,
+    "real_default": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": -5.625645102646327,
+      "std_score": 1.4135455068259541,
+      "max_score": -3.7507287213456473,
+      "mean_progress": 159.4986048459933,
+      "mean_frames": 17.333333333333332
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": -14.728517660412129,
+      "std_score": 2.0440464993445575,
+      "max_score": -12.610842294100486,
+      "mean_progress": 159.47762957976224,
+      "mean_frames": 28.333333333333332
+    }
+  },
+  {
+    "domain": "hopper",
+    "block_fps": 80118.5,
+    "realtime_x": 640.9,
+    "fast_skill_ms": 0.0061,
+    "real_default": {
+      "runs": 3,
+      "finished": 0,
+      "mean_score": 301.0621219814697,
+      "std_score": 43.16182965034655,
+      "max_score": 361.8366991100109,
+      "mean_progress": 171.92492854168404,
+      "mean_frames": 175.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 0,
+      "mean_score": 267.1810452697146,
+      "std_score": 2.0160312526468336,
+      "max_score": 269.890219729057,
+      "mean_progress": 157.21675241031593,
+      "mean_frames": 143.66666666666666
+    }
+  },
+  {
+    "domain": "half_cheetah",
+    "block_fps": 69144.3,
+    "realtime_x": 3457.2,
+    "fast_skill_ms": 0.0147,
+    "real_default": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 444.75490893158667,
+      "std_score": 18.84934445580435,
+      "max_score": 458.4574518776751,
+      "mean_progress": 582.2153130936466,
+      "mean_frames": 250.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 494.3444229949476,
+      "std_score": 34.99387359754996,
+      "max_score": 538.0908762846311,
+      "mean_progress": 632.1816208581241,
+      "mean_frames": 250.0
+    }
+  },
+  {
+    "domain": "walker2d",
+    "block_fps": 38146.6,
+    "realtime_x": 305.2,
+    "fast_skill_ms": 0.015,
+    "real_default": {
+      "runs": 3,
+      "finished": 1,
+      "mean_score": 368.42555614772044,
+      "std_score": 29.854480918976318,
+      "max_score": 406.4434738057196,
+      "mean_progress": 154.0424898833529,
+      "mean_frames": 266.6666666666667
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 0,
+      "mean_score": 348.3996376163675,
+      "std_score": 20.266938119800134,
+      "max_score": 373.17243363553365,
+      "mean_progress": 137.30888134830298,
+      "mean_frames": 224.33333333333334
+    }
+  },
+  {
+    "domain": "ant",
+    "block_fps": 39577.0,
+    "realtime_x": 1978.9,
+    "fast_skill_ms": 0.0214,
+    "real_default": {
+      "runs": 3,
+      "finished": 2,
+      "mean_score": 304.04786416899805,
+      "std_score": 154.39101440969716,
+      "max_score": 431.3097681325328,
+      "mean_progress": 265.94554309449353,
+      "mean_frames": 363.6666666666667
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 2,
+      "mean_score": 314.54888362256764,
+      "std_score": 227.9575375936924,
+      "max_score": 480.86189800361115,
+      "mean_progress": 135.0537136694742,
+      "mean_frames": 336.6666666666667
+    }
+  },
+  {
+    "domain": "humanoid",
+    "block_fps": 37290.8,
+    "realtime_x": 559.1,
+    "fast_skill_ms": 0.0196,
+    "real_default": {
+      "runs": 3,
+      "finished": 0,
+      "mean_score": 495.8019465303999,
+      "std_score": 35.82779282909418,
+      "max_score": 527.8336596640021,
+      "mean_progress": 121.01827547795718,
+      "mean_frames": 86.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 0,
+      "mean_score": 494.96430411228147,
+      "std_score": 23.941024120086745,
+      "max_score": 527.2283706736132,
+      "mean_progress": 116.53554077938001,
+      "mean_frames": 89.0
+    }
+  },
+  {
+    "domain": "pusher",
+    "block_fps": 36078.1,
+    "realtime_x": 1803.9,
+    "fast_skill_ms": 0.0154,
+    "real_default": {
+      "runs": 3,
+      "finished": 0,
+      "mean_score": -36.36242953112298,
+      "std_score": 5.4886726777701345,
+      "max_score": -31.642639928368578,
+      "mean_progress": 42.64094827522286,
+      "mean_frames": 100.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 0,
+      "mean_score": -35.75981898326836,
+      "std_score": 4.189631221191926,
+      "max_score": -30.21765489579708,
+      "mean_progress": 44.975049141986744,
+      "mean_frames": 100.0
+    }
+  },
+  {
+    "domain": "franka_panda",
+    "block_fps": 21898.9,
+    "realtime_x": 438.0,
+    "fast_skill_ms": 0.0185,
+    "real_default": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 5.599309880852661,
+      "std_score": 8.881784197001252e-16,
+      "max_score": 5.59930988085266,
+      "mean_progress": 4.906527083499658,
+      "mean_frames": 18.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 5.344803077023063,
+      "std_score": 0.0,
+      "max_score": 5.344803077023063,
+      "mean_progress": 5.106320553116843,
+      "mean_frames": 20.0
+    }
+  },
+  {
+    "domain": "unitree_go2",
+    "block_fps": 31818.0,
+    "realtime_x": 636.4,
+    "fast_skill_ms": 0.0193,
+    "real_default": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 210.61202428121416,
+      "std_score": 0.0,
+      "max_score": 210.61202428121416,
+      "mean_progress": 15.313728520881526,
+      "mean_frames": 250.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 314.9649278770086,
+      "std_score": 0.0,
+      "max_score": 314.9649278770086,
+      "mean_progress": 29.634076075099298,
+      "mean_frames": 250.0
+    }
+  },
+  {
+    "domain": "breakout",
+    "block_fps": 207663.8,
+    "realtime_x": 6922.1,
+    "fast_skill_ms": 0.0105,
+    "real_default": {
+      "runs": 3,
+      "finished": 0,
+      "mean_score": 373.0,
+      "std_score": 19.79898987322333,
+      "max_score": 401.0,
+      "mean_progress": 3730.0,
+      "mean_frames": 4000.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 0,
+      "mean_score": 368.3333333333333,
+      "std_score": 23.570226039551585,
+      "max_score": 385.0,
+      "mean_progress": 3683.3333333333335,
+      "mean_frames": 4000.0
+    }
+  },
+  {
+    "domain": "freeway",
+    "block_fps": 197596.1,
+    "realtime_x": 6586.5,
+    "fast_skill_ms": 0.0052,
+    "real_default": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 16.333333333333332,
+      "std_score": 0.9428090415820634,
+      "max_score": 17.0,
+      "mean_progress": 1633.3333333333333,
+      "mean_frames": 4093.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 16.333333333333332,
+      "std_score": 0.9428090415820634,
+      "max_score": 17.0,
+      "mean_progress": 1633.3333333333333,
+      "mean_frames": 4093.0
+    }
+  },
+  {
+    "domain": "space_invaders",
+    "block_fps": 245034.2,
+    "realtime_x": 16335.6,
+    "fast_skill_ms": 0.0052,
+    "real_default": {
+      "runs": 3,
+      "finished": 2,
+      "mean_score": 375.0,
+      "std_score": 173.8294183004323,
+      "max_score": 515.0,
+      "mean_progress": 375.0,
+      "mean_frames": 562.3333333333334
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 2,
+      "mean_score": 206.66666666666666,
+      "std_score": 89.56685895029602,
+      "max_score": 270.0,
+      "mean_progress": 206.66666666666666,
+      "mean_frames": 462.3333333333333
+    }
+  },
+  {
+    "domain": "ms_pacman",
+    "block_fps": 51171.9,
+    "realtime_x": 3411.5,
+    "fast_skill_ms": 0.0052,
+    "real_default": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 426.6666666666667,
+      "std_score": 75.42472332656506,
+      "max_score": 480.0,
+      "mean_progress": 426.6666666666667,
+      "mean_frames": 356.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 603.3333333333334,
+      "std_score": 273.4146220587984,
+      "max_score": 990.0,
+      "mean_progress": 603.3333333333334,
+      "mean_frames": 526.6666666666666
+    }
+  },
+  {
+    "domain": "asterix",
+    "block_fps": 328521.1,
+    "realtime_x": 21901.4,
+    "fast_skill_ms": 0.0058,
+    "real_default": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 366.6666666666667,
+      "std_score": 23.570226039551585,
+      "max_score": 400.0,
+      "mean_progress": 366.6666666666667,
+      "mean_frames": 445.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 566.6666666666666,
+      "std_score": 84.98365855987974,
+      "max_score": 650.0,
+      "mean_progress": 566.6666666666666,
+      "mean_frames": 582.3333333333334
+    }
+  },
+  {
+    "domain": "riverraid",
+    "block_fps": 64156.7,
+    "realtime_x": 4277.1,
+    "fast_skill_ms": 0.0061,
+    "real_default": {
+      "runs": 3,
+      "finished": 0,
+      "mean_score": 496.6666666666667,
+      "std_score": 4.714045207910317,
+      "max_score": 500.0,
+      "mean_progress": 496.6666666666667,
+      "mean_frames": 219.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 960.0,
+      "std_score": 206.07442021431643,
+      "max_score": 1240.0,
+      "mean_progress": 960.0,
+      "mean_frames": 406.0
+    }
+  },
+  {
+    "domain": "pong",
+    "block_fps": 508722.6,
+    "realtime_x": 8478.7,
+    "fast_skill_ms": 0.0055,
+    "real_default": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 21.0,
+      "std_score": 0.0,
+      "max_score": 21.0,
+      "mean_progress": 1728.0,
+      "mean_frames": 8676.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 21.0,
+      "std_score": 0.0,
+      "max_score": 21.0,
+      "mean_progress": 1760.0,
+      "mean_frames": 9176.0
+    }
+  },
+  {
+    "domain": "smb",
+    "block_fps": 13183.9,
+    "realtime_x": 219.7,
+    "fast_skill_ms": 0.0138,
+    "real_default": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 600.0,
+      "std_score": 0.0,
+      "max_score": 600.0,
+      "mean_progress": 3161.0,
+      "mean_frames": 2169.0
+    },
+    "real_distilled_skill": {
+      "runs": 3,
+      "finished": 3,
+      "mean_score": 1500.0,
+      "std_score": 0.0,
+      "max_score": 1500.0,
+      "mean_progress": 3161.0,
+      "mean_frames": 3670.0
+    }
+  }
+]

@@ -99,7 +99,7 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "level": "Standard",
         "source": "memory",
         "frames": 100,
-        "model": "artifacts/block_franka_panda/outcome_franka_1_1/outcome.pt",
+        "model": "artifacts/block_franka_panda/outcome_franka_1_2/outcome.pt",
         "fast_skill": "artifacts/franka_panda/fast_skill.json",
     },
     "unitree_go2": {
@@ -107,7 +107,7 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "level": "Standard",
         "source": "memory",
         "frames": 250,
-        "model": "artifacts/block_unitree_go2/outcome_go2_1_1/outcome.pt",
+        "model": "artifacts/block_unitree_go2/outcome_go2_1_2/outcome.pt",
         "fast_skill": "artifacts/unitree_go2/fast_skill.json",
     },
     "breakout": {
