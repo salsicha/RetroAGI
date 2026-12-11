@@ -1,0 +1,309 @@
+"""100% OFFLINE Stage 1 World & Skill Distillation for the 7-DOF Franka Emika
+Panda manipulator.
+
+Pipeline (ZERO online RL on the target robot!):
+  1. Record (or load) a fixed offline dataset ``offline_dataset.npz`` from safe
+     exploratory + teleop pushing trajectories on ``FrankaPandaWorld("Standard")``,
+     then CLOSE the simulator completely.
+  2. Distill the pure-NumPy 2-regime contact-switched ``BlockFrankaWorld``
+     (``distilled_world.json``) strictly from ``offline_dataset.npz`` via
+     ``framework/world_distill.distill_hybrid_ode``.
+  3. Distill the base 7-DOF pushing motor skill (``push_skill.json``) strictly
+     from ``offline_dataset.npz`` via ``framework/offline_distill.distill_offline_mopo_skill``
+     (**online_env_queries = 0**!).
+  4. Compile the unified 7-DOF pure-NumPy ``fast_skill.json`` (<0.03 ms/step)
+     strictly inside ``BlockFrankaWorld`` with synthetic latency & noise DR.
+"""
+
+import argparse
+import time
+from pathlib import Path
+from typing import Tuple
+
+import numpy as np
+
+from retroagi.framework.fast_skill import CompiledSkillPolicy, distill_fast_skill
+from retroagi.framework.offline_distill import (
+    distill_offline_mopo_skill,
+    load_offline_dataset,
+    save_offline_dataset,
+)
+from retroagi.framework.world_distill import distill_hybrid_ode
+
+from .controller import CHOICES, Controller, franka_skill_features
+from .distilled_world import (
+    ACT_DIM,
+    DT,
+    BlockFrankaWorld,
+    DistilledFrankaModel,
+    FrankaState,
+    franka_mode,
+    franka_step_reward,
+)
+from .real import FrankaPandaWorld, franka_teleop_push_action
+
+DEFAULT_DATASET_PATH = Path("artifacts/franka_panda/offline_dataset.npz")
+DEFAULT_WORLD_PATH = Path("artifacts/franka_panda/distilled_world.json")
+DEFAULT_PUSH_SKILL_PATH = Path("artifacts/franka_panda/push_skill.json")
+DEFAULT_FAST_SKILL_PATH = Path("artifacts/franka_panda/fast_skill.json")
+
+
+def collect_offline_franka_dataset(
+    n_episodes: int = 240,
+    max_steps: int = 100,
+    seed: int = 0,
+    out_path: Path = DEFAULT_DATASET_PATH,
+) -> Tuple[dict, dict]:
+    """Record a fixed offline robotics dataset (mix of noisy teleop pushes,
+    medium-noise exploration, and random safe motions), persist to ``.npz``,
+    and close the MuJoCo simulator."""
+    t0 = time.perf_counter()
+    rng = np.random.default_rng(seed)
+    S, A, R, NS, D = [], [], [], [], []
+    init_obs = []
+    successes = 0
+
+    w = FrankaPandaWorld("Standard", seed=seed, max_steps=max_steps, use_safety_shield=True)
+    try:
+        for ep in range(n_episodes):
+            obs = w.reset(seed=seed + ep)
+            init_obs.append(obs.copy())
+            # 3-tier realistic offline log mix:
+            #   55% low-noise teleop, 25% noisy exploration, 20% random safe motions
+            p = ep / max(1, n_episodes)
+            if p < 0.55:
+                mode, noise = "teleop", 0.08
+            elif p < 0.80:
+                mode, noise = "teleop", 0.35
+            else:
+                mode, noise = "random", 0.0
+
+            for _ in range(max_steps):
+                if mode == "teleop":
+                    u = franka_teleop_push_action(
+                        w.model, w.data, w.ee_id, w.goal_xyz, rng=rng, noise_std=noise
+                    )
+                else:
+                    u = rng.uniform(-0.7, 0.7, ACT_DIM).astype(np.float32)
+
+                prev_obs = obs.copy()
+                step = w.step(u)
+                nobs = w.obs.copy()
+                r = franka_step_reward(prev_obs, nobs, u.astype(np.float64))
+                if step.finished and float(np.linalg.norm(nobs[17:19] - nobs[20:22])) < 0.065:
+                    r += 10.0
+
+                S.append(prev_obs)
+                A.append(u)
+                R.append(float(r))
+                NS.append(nobs)
+                D.append(1.0 if step.died else 0.0)
+                obs = nobs
+                if step.over:
+                    if step.finished:
+                        successes += 1
+                    break
+    finally:
+        w.close()  # Simulator is CLOSED before any learning begins!
+
+    ds = {
+        "obs": np.asarray(S, dtype=np.float32),
+        "act": np.asarray(A, dtype=np.float32),
+        "rew": np.asarray(R, dtype=np.float32),
+        "next_obs": np.asarray(NS, dtype=np.float32),
+        "done": np.asarray(D, dtype=np.float32),
+        "init_obs": np.asarray(init_obs, dtype=np.float32),
+    }
+    save_offline_dataset(
+        out_path,
+        ds["obs"],
+        ds["act"],
+        ds["rew"],
+        ds["next_obs"],
+        ds["done"],
+        init_obs=ds["init_obs"],
+    )
+    stats = {
+        "episodes": n_episodes,
+        "transitions": int(len(S)),
+        "offline_log_success_rate": float(successes / max(1, n_episodes)),
+        "collect_s": float(time.perf_counter() - t0),
+        "path": str(out_path),
+    }
+    return ds, stats
+
+
+def distill_franka_world_offline(ds: dict) -> Tuple[DistilledFrankaModel, dict]:
+    """Distill the pure-NumPy 2-regime contact-switched Block Franka simulator
+    STRICTLY from the offline dataset arrays (zero simulator queries)."""
+    t0 = time.perf_counter()
+    S = np.asarray(ds["obs"], dtype=np.float64)
+    A = np.asarray(ds["act"], dtype=np.float64)
+    NS = np.asarray(ds["next_obs"], dtype=np.float64)
+    init_obs = np.asarray(ds.get("meta_init_obs", ds.get("init_obs", S[:200])), dtype=np.float64)
+
+    modes = np.array([franka_mode(s, 0.11) for s in S], dtype=np.int64)
+    Phi = np.hstack([S, A, np.ones((len(S), 1), dtype=np.float64)])
+    dY = NS - S
+    hybrid = distill_hybrid_ode(Phi, dY, modes, reg=1e-2, threshold=1e-4, iters=4)
+
+    model = DistilledFrankaModel(
+        hybrid=hybrid,
+        contact_dist=0.11,
+        u_max=1.0,
+        dt=DT,
+        init_obs_mean=init_obs.mean(axis=0),
+        init_obs_std=np.maximum(init_obs.std(axis=0), 1e-3),
+        meta={
+            "offline_transitions": int(len(S)),
+            "online_env_queries": 0,
+        },
+    )
+
+    # Measure compiled pure-NumPy Block Franka throughput
+    bw = BlockFrankaWorld(model, seed=0)
+    u0 = np.zeros(ACT_DIM, dtype=np.float32)
+    t_fps = time.perf_counter()
+    n_bench = 5000
+    for _ in range(n_bench):
+        if bw.step(u0).over:
+            bw.reset()
+    fps = n_bench / max(time.perf_counter() - t_fps, 1e-9)
+
+    stats = {
+        "distill_s": float(time.perf_counter() - t0),
+        "modes": sorted(int(m) for m in np.unique(modes)),
+        "compiled_fps": float(fps),
+        "realtime_factor": float(fps * DT),
+        "online_env_queries": 0,
+    }
+    return model, stats
+
+
+def distill_franka_fast_skill_offline(
+    model: DistilledFrankaModel,
+    push_skill: CompiledSkillPolicy,
+    *,
+    n_samples: int = 32_000,
+    seed: int = 42,
+) -> Tuple[CompiledSkillPolicy, dict]:
+    """Compile all 4 macro manipulation skills + 7-D RLS scales + latency/sensor
+    DR into one unified pure-NumPy 7-DOF MLP purely inside BlockFrankaWorld."""
+    rng = np.random.default_rng(seed)
+    X, Y = [], []
+    ctrl = Controller(model, online_id=False, push_skill=push_skill)
+
+    per_kind = max(1000, n_samples // len(CHOICES))
+    for kind, hold in CHOICES:
+        bw = BlockFrankaWorld(model, seed=int(rng.integers(0, 10_000)), noisy=True)
+        got = 0
+        while got < per_kind:
+            if bw.over or rng.random() < 0.04:
+                bw.seed = int(rng.integers(0, 100_000))
+                bw.reset()
+            scales = tuple(float(v) for v in rng.uniform(0.70, 1.35, ACT_DIM))
+            st_clean = FrankaState(obs=bw.obs.copy(), b_scales=scales)
+            ctrl.start(type("C", (), {"kind": kind, "hold": hold})(), st_clean)
+            u_target = ctrl.press(st_clean)
+
+            # Synthetic sensor/camera noise DR on input features for robust real transfer
+            obs_noisy = bw.obs.copy()
+            obs_noisy[:7] += rng.normal(0.0, 0.015, 7)
+            obs_noisy[7:14] += rng.normal(0.0, 0.04, 7)
+            obs_noisy[14:20] += rng.normal(0.0, 0.008, 6)  # ~8 mm 3D camera jitter
+            st_noisy = FrankaState(obs=obs_noisy, b_scales=scales)
+
+            X.append(franka_skill_features(st_noisy, kind))
+            Y.append(u_target)
+            bw.step(u_target)
+            got += 1
+
+    t0 = time.perf_counter()
+    X_arr = np.asarray(X, dtype=np.float32)
+    Y_arr = np.asarray(Y, dtype=np.float32)
+    pol = distill_fast_skill(
+        X_arr,
+        Y_arr,
+        mode="continuous",
+        hidden=64,
+        out_scale=1.0,
+        steps=2200,
+        batch_size=256,
+        seed=seed,
+    )
+    preds = pol.forward(X_arr)
+    mae = float(np.mean(np.abs(preds - Y_arr)))
+    tb = time.perf_counter()
+    x0 = X_arr[0]
+    for _ in range(2000):
+        pol.act(x0)
+    ms_per_step = (time.perf_counter() - tb) * 1000.0 / 2000.0
+    return pol, {"train_s": float(time.perf_counter() - t0), "mae": mae, "ms_per_step": ms_per_step}
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        description="100% Offline Stage 1 Distillation for 7-DOF Franka Panda"
+    )
+    parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET_PATH)
+    parser.add_argument("--collect-episodes", type=int, default=260)
+    parser.add_argument("--skip-collect", action="store_true")
+    parser.add_argument("--rounds", type=int, default=12)
+    parser.add_argument("--penalty", type=float, default=0.35)
+    parser.add_argument("--bc-coef", type=float, default=20.0)
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args(argv)
+
+    if args.skip_collect and args.dataset.exists():
+        ds = load_offline_dataset(args.dataset)
+        print(f"Loaded fixed offline dataset: {args.dataset} ({len(ds['obs'])} transitions)")
+    else:
+        ds, cstats = collect_offline_franka_dataset(
+            n_episodes=args.collect_episodes, seed=args.seed, out_path=args.dataset
+        )
+        print(
+            f"Recorded offline Franka dataset ({cstats['collect_s']:.1f}s) -> {args.dataset} | "
+            f"{cstats['transitions']} transitions | log_success={cstats['offline_log_success_rate']*100:.1f}%"
+        )
+
+    # From here onward: ZERO calls to FrankaPandaWorld / MuJoCo!
+    model, wstats = distill_franka_world_offline(ds)
+    model.save(DEFAULT_WORLD_PATH)
+    print(
+        f"Distilled Offline Block Franka ({wstats['distill_s']:.2f}s, online_queries=0) -> {DEFAULT_WORLD_PATH} | "
+        f"modes={wstats['modes']} | {wstats['compiled_fps']:,.0f} fps ({wstats['realtime_factor']:,.0f}x)"
+    )
+
+    push_skill, mstats = distill_offline_mopo_skill(
+        ds["obs"],
+        ds["act"],
+        ds["rew"],
+        ds["next_obs"],
+        ds["done"],
+        act_scale=1.0,
+        actor_hidden=128,
+        penalty_coef=args.penalty,
+        bc_coef=args.bc_coef,
+        rounds=args.rounds,
+        sac_updates=300,
+        real_ratio=0.50,
+        seed=args.seed,
+        verbose=True,
+    )
+    push_skill.save(DEFAULT_PUSH_SKILL_PATH)
+    print(
+        f"Distilled Offline MOPO Push Skill ({mstats['total_train_s']:.1f}s, online_queries={mstats['online_env_queries']}) "
+        f"-> {DEFAULT_PUSH_SKILL_PATH} | val_mse={mstats['val_mse']:.5f} | {mstats['ms_per_step']:.4f} ms/step"
+    )
+
+    fast_skill, fstats = distill_franka_fast_skill_offline(model, push_skill, seed=args.seed + 42)
+    fast_skill.save(DEFAULT_FAST_SKILL_PATH)
+    print(
+        f"Distilled Offline 7-DOF Franka Fast Skill ({fstats['train_s']:.2f}s, online_queries=0) "
+        f"-> {DEFAULT_FAST_SKILL_PATH} | MAE={fstats['mae']:.4f} | {fstats['ms_per_step']:.4f} ms/step"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

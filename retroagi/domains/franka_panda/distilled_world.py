@@ -1,0 +1,367 @@
+"""Distilled pure-NumPy 2-regime contact-switched 7-DOF Franka Emika Panda
+block world + 7-channel passive RLS online identification (zero MuJoCo, zero
+deep-learning imports)."""
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, Optional, Tuple
+
+import numpy as np
+
+from retroagi.framework.interfaces import Step
+from retroagi.framework.online_id import MultiChannelRLS
+from retroagi.framework.world_distill import HybridODEModel
+
+OBS_DIM = 23  # q[7], qd[7], ee[3], obj[3], goal[3]
+ACT_DIM = 7
+DT = 0.02  # 50 Hz realistic Franka FCI torque control loop
+
+FRANKA_Q_MIN = np.array(
+    [-2.8973, -1.7628, -2.8973, -3.0718, -2.8973, -0.0175, -2.8973], dtype=np.float64
+)
+FRANKA_Q_MAX = np.array([2.8973, 1.7628, 2.8973, -0.0698, 2.8973, 3.7525, 2.8973], dtype=np.float64)
+FRANKA_Q_HOME = np.array([0.0, 0.72, 0.0, -1.58, 0.0, 2.30, 0.785], dtype=np.float64)
+
+
+@dataclass(frozen=True)
+class FrankaState:
+    obs: np.ndarray  # shape (23,)
+    b_scales: Tuple[float, ...] = (1.0,) * ACT_DIM
+    decidable: bool = True
+
+    @property
+    def q(self) -> np.ndarray:
+        return self.obs[:7]
+
+    @property
+    def qd(self) -> np.ndarray:
+        return self.obs[7:14]
+
+    @property
+    def ee(self) -> np.ndarray:
+        return self.obs[14:17]
+
+    @property
+    def obj(self) -> np.ndarray:
+        return self.obs[17:20]
+
+    @property
+    def goal(self) -> np.ndarray:
+        return self.obs[20:23]
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, FrankaState):
+            return False
+        return np.allclose(self.obs, other.obs, atol=1e-6) and self.b_scales == other.b_scales
+
+
+def franka_mode(obs: np.ndarray, contact_dist: float = 0.095) -> int:
+    """Contact regime selector: 1 when TCP is within pushing contact of puck, else 0."""
+    ee = obs[14:17]
+    obj = obs[17:20]
+    return 1 if float(np.linalg.norm(ee - obj)) <= contact_dist else 0
+
+
+def _phi(obs: np.ndarray, u: np.ndarray) -> np.ndarray:
+    """Feature vector ``[obs(23), u(7), 1]`` for contact-switched linear ODE."""
+    out = np.empty(OBS_DIM + ACT_DIM + 1, dtype=np.float64)
+    out[:OBS_DIM] = obs
+    out[OBS_DIM : OBS_DIM + ACT_DIM] = u
+    out[-1] = 1.0
+    return out
+
+
+@dataclass
+class DistilledFrankaModel:
+    hybrid: HybridODEModel
+    contact_dist: float = 0.11
+    u_max: float = 1.0
+    dt: float = DT
+    init_obs_mean: np.ndarray = field(default_factory=lambda: np.zeros(OBS_DIM, dtype=np.float64))
+    init_obs_std: np.ndarray = field(
+        default_factory=lambda: np.full(OBS_DIM, 0.04, dtype=np.float64)
+    )
+    b_eff_norm: np.ndarray = field(default_factory=lambda: np.ones(ACT_DIM, dtype=np.float64))
+    meta: Dict = field(default_factory=dict)
+
+    def mode(self, obs: np.ndarray) -> int:
+        return franka_mode(obs, self.contact_dist)
+
+    def step(
+        self,
+        obs: np.ndarray,
+        u: np.ndarray,
+        b_scales: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
+        u_vec = np.clip(np.asarray(u, dtype=np.float64).reshape(ACT_DIM), -self.u_max, self.u_max)
+        if b_scales is not None:
+            u_vec = u_vec * np.asarray(b_scales, dtype=np.float64).reshape(ACT_DIM)
+        m = self.mode(obs)
+        if m not in self.hybrid._W:
+            m = next(iter(self.hybrid._W))
+        nobs = obs + self.hybrid.predict_delta(_phi(obs, u_vec), m)
+        # Keep joint positions within Franka hardware stops and puck on tabletop
+        nobs[:7] = np.clip(nobs[:7], FRANKA_Q_MIN, FRANKA_Q_MAX)
+        nobs[7:14] = np.clip(nobs[7:14], -4.5, 4.5)
+        nobs[14:17] = np.clip(nobs[14:17], [0.15, -0.55, 0.02], [0.95, 0.55, 0.85])
+        nobs[17:19] = np.clip(nobs[17:19], [0.22, -0.42], [0.85, 0.42])
+        nobs[19] = float(np.clip(nobs[19], 0.028, 0.06))
+        # Goal pad stays fixed during an episode
+        nobs[20:23] = obs[20:23]
+        return nobs
+
+    def save(self, path) -> None:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "hybrid": self.hybrid.to_dict(),
+            "contact_dist": float(self.contact_dist),
+            "u_max": float(self.u_max),
+            "dt": float(self.dt),
+            "init_obs_mean": self.init_obs_mean.tolist(),
+            "init_obs_std": self.init_obs_std.tolist(),
+            "b_eff_norm": self.b_eff_norm.tolist(),
+            "meta": self.meta,
+        }
+        p.write_text(json.dumps(payload, indent=2))
+
+    @classmethod
+    def load(cls, path) -> "DistilledFrankaModel":
+        raw = json.loads(Path(path).read_text())
+        return cls(
+            hybrid=HybridODEModel.from_dict(raw["hybrid"]),
+            contact_dist=float(raw.get("contact_dist", 0.095)),
+            u_max=float(raw.get("u_max", 1.0)),
+            dt=float(raw.get("dt", DT)),
+            init_obs_mean=np.asarray(raw["init_obs_mean"], dtype=np.float64),
+            init_obs_std=np.asarray(raw["init_obs_std"], dtype=np.float64),
+            b_eff_norm=np.asarray(raw.get("b_eff_norm", [1.0] * ACT_DIM), dtype=np.float64),
+            meta=dict(raw.get("meta", {})),
+        )
+
+
+class OnlineFrankaDynamics:
+    """Passive 7-channel Recursive Least Squares (RLS) torque-gain identification
+    for Franka Emika Panda (adapts online to payload mass, friction & droop)."""
+
+    def __init__(self, model: DistilledFrankaModel):
+        self.model = model
+        self.rls = MultiChannelRLS.create(
+            priors=[[1.0] for _ in range(ACT_DIM)],
+            init_cov=0.06,
+            lam=0.985,
+            bounds=([0.55], [1.65]),
+            min_excitation=2e-3,
+        )
+        self.prev_obs: Optional[np.ndarray] = None
+        self.prev_u: Optional[np.ndarray] = None
+        self.updates = 0
+
+    @property
+    def b_scales(self) -> Tuple[float, ...]:
+        return tuple(float(ch.theta[0]) for ch in self.rls.channels)
+
+    def observe(self, state: FrankaState) -> None:
+        if self.prev_obs is not None and self.prev_u is not None:
+            obs0 = self.prev_obs
+            u0 = self.prev_u
+            # Expected velocity delta with nominal torque scale = 1.0 vs zero torque
+            pred_nom = self.model.step(obs0, u0)
+            pred_zero = self.model.step(obs0, np.zeros(ACT_DIM, dtype=np.float64))
+            dqd_true = state.obs[7:14] - pred_zero[7:14]
+            dqd_u = pred_nom[7:14] - pred_zero[7:14]
+            for j in range(ACT_DIM):
+                if abs(float(dqd_u[j])) > 2e-3:
+                    self.rls.channels[j].update(
+                        np.array([float(dqd_u[j])], dtype=np.float64),
+                        float(dqd_true[j]),
+                    )
+            self.updates += 1
+        self.prev_obs = state.obs.copy()
+
+    def record_action(self, state: FrankaState, u: np.ndarray) -> None:
+        self.prev_obs = state.obs.copy()
+        self.prev_u = np.asarray(u, dtype=np.float64).reshape(ACT_DIM).copy()
+
+
+def franka_step_reward(prev_obs: np.ndarray, obs: np.ndarray, u: np.ndarray) -> float:
+    """Shaped tabletop manipulation reward matching the real Franka Panda task."""
+    ee = obs[14:17]
+    obj = obs[17:20]
+    goal = obs[20:23]
+    prev_dist = float(np.linalg.norm(prev_obs[17:19] - prev_obs[20:22]))
+    cur_dist = float(np.linalg.norm(obj[:2] - goal[:2]))
+    # Push point: 5.5 cm behind puck along the goal -> puck vector
+    delta = obj[:2] - goal[:2]
+    d_norm = max(float(np.linalg.norm(delta)), 1e-4)
+    push_xy = obj[:2] + 0.055 * (delta / d_norm)
+    push_pt = np.array([push_xy[0], push_xy[1], obj[2]], dtype=np.float64)
+    dist_ee_push = float(np.linalg.norm(ee - push_pt))
+    dist_ee_obj = float(np.linalg.norm(ee - obj))
+    r_ctrl = -0.04 * float(np.dot(u, u))
+    r_prog = 4.0 * (prev_dist - cur_dist)
+    return float(-2.2 * cur_dist - 0.55 * min(dist_ee_push, dist_ee_obj) + r_prog + r_ctrl)
+
+
+class BlockFrankaWorld:
+    """Ultra-fast pure-NumPy distilled Block Franka Panda world (>40,000 fps)
+    with synthetic hardware latency, friction/torque DR, and exact snapshots."""
+
+    def __init__(
+        self,
+        model: DistilledFrankaModel,
+        seed: int = 0,
+        kind: str = "level",
+        noisy: bool = False,
+        max_steps: int = 100,
+    ):
+        self.model = model
+        self.seed = int(seed)
+        self.kind = kind
+        self.noisy = bool(noisy)
+        self.max_steps = int(max_steps)
+        self.budget = int(max_steps)
+        self.points = 0.0
+        self.settled = True
+        self._rng = np.random.default_rng(self.seed)
+        self.obs = np.zeros(OBS_DIM, dtype=np.float64)
+        self.b_scales = np.ones(ACT_DIM, dtype=np.float64)
+        self._delay_steps = 0
+        self._act_queue: list = []
+        self.steps = 0
+        self.score = 0.0
+        self.init_dist = 0.20
+        self.min_dist = 0.20
+        self.progress = 0.0
+        self.over = False
+        self.died = False
+        self.finished = False
+        self.reset()
+
+    @property
+    def passed(self) -> bool:
+        return bool(self.finished)
+
+    @property
+    def furthest(self) -> float:
+        return float(self.progress)
+
+    @property
+    def length(self) -> float:
+        return max(1.0, float(self.init_dist * 100.0))
+
+    def reset(self) -> None:
+        self._rng = np.random.default_rng(self.seed)
+        self.obs = self.model.init_obs_mean.copy()
+        self.obs[:7] += self._rng.normal(0.0, 0.03, 7)
+        self.obs[:7] = np.clip(self.obs[:7], FRANKA_Q_MIN, FRANKA_Q_MAX)
+        self.obs[7:14] = self._rng.normal(0.0, 0.02, 7)
+        # Randomize puck & goal positions across the tabletop workspace
+        if self.kind == "close_push":
+            gx = float(self._rng.uniform(0.56, 0.66))
+            gy = float(self._rng.uniform(-0.12, 0.12))
+            ox = gx - float(self._rng.uniform(0.08, 0.14))
+            oy = gy + float(self._rng.uniform(-0.06, 0.06))
+        else:
+            ox = float(self._rng.uniform(0.44, 0.54))
+            oy = float(self._rng.uniform(-0.14, 0.14))
+            gx = float(self._rng.uniform(0.58, 0.68))
+            gy = float(self._rng.uniform(-0.14, 0.14))
+        self.obs[17:20] = [ox, oy, 0.032]
+        self.obs[20:23] = [gx, gy, 0.032]
+
+        if self.noisy:
+            self.b_scales = self._rng.uniform(0.72, 1.25, ACT_DIM)
+            self._delay_steps = int(self._rng.integers(0, 3))  # 0–40 ms latency DR
+        else:
+            self.b_scales = np.ones(ACT_DIM, dtype=np.float64)
+            self._delay_steps = 0
+        self._act_queue = [np.zeros(ACT_DIM, dtype=np.float64) for _ in range(self._delay_steps)]
+
+        self.steps = 0
+        self.score = 0.0
+        self.init_dist = float(np.linalg.norm(self.obs[17:19] - self.obs[20:22]))
+        self.min_dist = self.init_dist
+        self.progress = 0.0
+        self.over = False
+        self.died = False
+        self.finished = False
+
+    def step(self, action) -> Step:
+        if self.over:
+            return Step(True, self.died, self.finished)
+        u_cmd = np.clip(np.asarray(action, dtype=np.float64).reshape(ACT_DIM), -1.0, 1.0)
+        if self._delay_steps > 0:
+            self._act_queue.append(u_cmd)
+            u_eff = self._act_queue.pop(0)
+        else:
+            u_eff = u_cmd
+
+        prev_obs = self.obs.copy()
+        self.obs = self.model.step(self.obs, u_eff, b_scales=self.b_scales)
+        if self.noisy:
+            self.obs[7:14] += self._rng.normal(0.0, 0.015, 7)
+
+        r = franka_step_reward(prev_obs, self.obs, u_eff)
+        self.score += r
+        self.steps += 1
+
+        cur_dist = float(np.linalg.norm(self.obs[17:19] - self.obs[20:22]))
+        self.min_dist = min(self.min_dist, cur_dist)
+        self.progress = max(0.0, (self.init_dist - cur_dist) * 100.0)
+
+        # Out-of-table safety fault
+        if self.obs[17] < 0.23 or self.obs[17] > 0.84 or abs(self.obs[18]) > 0.41:
+            self.died = True
+            self.over = True
+        elif cur_dist < 0.065:
+            self.finished = True
+            self.over = True
+            self.score += 10.0
+        elif self.steps >= self.max_steps:
+            self.over = True
+            self.finished = cur_dist < 0.085
+        return Step(self.over, self.died, self.finished)
+
+    def snapshot(self) -> tuple:
+        return (
+            self.obs.copy(),
+            self.b_scales.copy(),
+            self._delay_steps,
+            [a.copy() for a in self._act_queue],
+            self.steps,
+            self.score,
+            self.init_dist,
+            self.min_dist,
+            self.progress,
+            self.over,
+            self.died,
+            self.finished,
+            self._rng.bit_generator.state,
+        )
+
+    def restore(self, snap: tuple) -> None:
+        (
+            obs,
+            b_scales,
+            delay_steps,
+            act_queue,
+            self.steps,
+            self.score,
+            self.init_dist,
+            self.min_dist,
+            self.progress,
+            self.over,
+            self.died,
+            self.finished,
+            rng_state,
+        ) = snap
+        self.obs = obs.copy()
+        self.b_scales = b_scales.copy()
+        self._delay_steps = delay_steps
+        self._act_queue = [a.copy() for a in act_queue]
+        self._rng.bit_generator.state = rng_state
+
+    def close(self) -> None:
+        pass

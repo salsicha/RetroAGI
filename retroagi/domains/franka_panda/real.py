@@ -1,0 +1,495 @@
+"""Realistic 7-DOF Franka Emika Panda MuJoCo simulator with hardware-grade
+actuator dynamics, SafetyShield, 40 ms command latency buffer, heavy-payload
+perturbations, and calibrated dual-camera 3D RGB triangulation (``--source pixels``)."""
+
+from typing import Optional, Tuple
+
+import mujoco
+import numpy as np
+
+from retroagi.framework.interfaces import Step
+from retroagi.framework.robot_bridge import LatencyActionBuffer, SafetyLimits, SafetyShield
+
+from .distilled_world import (
+    ACT_DIM,
+    FRANKA_Q_HOME,
+    FRANKA_Q_MAX,
+    FRANKA_Q_MIN,
+    OBS_DIM,
+    FrankaState,
+    franka_step_reward,
+)
+
+# Operational torque bounds per joint (N*m) mapped from normalized u in [-1, +1]^7
+# (Franka Emika Panda rated max: [87, 87, 87, 87, 12, 12, 12] N*m).
+FRANKA_TORQUE_SCALE = np.array([28.0, 28.0, 22.0, 22.0, 9.0, 9.0, 6.0], dtype=np.float64)
+FRANKA_QD_MAX = np.array([2.175, 2.175, 2.175, 2.175, 2.61, 2.61, 2.61], dtype=np.float64)
+# Max normalized torque slew per 20ms step (0.45 * torque_scale / 0.02s <= 630 N*m/s < 1000 FCI limit)
+FRANKA_DU_MAX = np.full(ACT_DIM, 0.55, dtype=np.float64)
+
+
+FRANKA_PANDA_MJCF = """
+<mujoco model="franka_panda_tabletop">
+  <compiler angle="radian" coordinate="local" inertiafromgeom="false"/>
+  <option timestep="0.004" gravity="0 0 -9.81" integrator="implicitfast"/>
+  <visual>
+    <global offwidth="256" offheight="256"/>
+  </visual>
+  <default>
+    <joint armature="0.12" damping="1.8" frictionloss="0.35"/>
+    <geom contype="0" conaffinity="0" condim="4" friction="0.4 0.005 0.0001"/>
+  </default>
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1=".84 .86 .89" rgb2=".76 .78 .82" width="256" height="256"/>
+    <material name="table_mat" texture="grid" texrepeat="6 6" reflectance="0.04"/>
+    <material name="panda_white" rgba="0.92 0.92 0.94 1"/>
+    <material name="panda_dark" rgba="0.22 0.24 0.28 1"/>
+    <material name="tcp_orange" rgba="0.98 0.22 0.08 1" emission="0.35"/>
+    <material name="puck_blue" rgba="0.10 0.36 0.96 1"/>
+    <material name="goal_green" rgba="0.12 0.85 0.22 0.95"/>
+  </asset>
+  <worldbody>
+    <light pos="0.55 0.0 1.8" dir="0 0 -1" diffuse="0.88 0.88 0.88" specular="0.15 0.15 0.15"/>
+    <light pos="1.2 0.8 1.2" dir="-0.6 -0.5 -0.6" diffuse="0.35 0.35 0.35"/>
+    <camera name="cam_front" pos="1.05 0.28 0.62" xyaxes="-0.4537 0.8912 0.0 -0.5988 -0.3049 0.7406" fovy="45"/>
+    <camera name="cam_side" pos="0.50 -0.68 0.52" xyaxes="1.0 0.0 0.0 0.0 0.5603 0.8283" fovy="45"/>
+    <geom name="table" type="plane" pos="0.5 0 0" size="1.5 1.5 0.05" contype="1" conaffinity="1" material="table_mat"/>
+    <body name="goal_pad" pos="0.62 0.06 0.003">
+      <geom name="goal_geom" type="cylinder" size="0.055 0.003" contype="0" conaffinity="0" material="goal_green"/>
+    </body>
+    <body name="puck" pos="0.48 -0.05 0.032">
+      <freejoint name="puck_free"/>
+      <inertial pos="0 0 0" mass="0.35" diaginertia="0.00025 0.00025 0.00025"/>
+      <geom name="puck_geom" type="cylinder" size="0.038 0.030" contype="1" conaffinity="1" material="puck_blue" friction="0.32 0.01 0.001"/>
+    </body>
+    <body name="link0" pos="0 0 0">
+      <geom type="cylinder" fromto="0 0 0 0 0 0.14" size="0.068" material="panda_dark"/>
+      <body name="link1" pos="0 0 0.333">
+        <inertial pos="0 0 -0.08" mass="4.97" diaginertia="0.05 0.05 0.02"/>
+        <joint name="joint1" axis="0 0 1" range="-2.8973 2.8973"/>
+        <geom type="capsule" fromto="0 0 -0.19 0 0 0.0" size="0.055" material="panda_white"/>
+        <body name="link2" pos="0 0 0">
+          <inertial pos="0 -0.05 0.05" mass="0.65" diaginertia="0.02 0.02 0.01"/>
+          <joint name="joint2" axis="0 1 0" range="-1.7628 1.7628"/>
+          <geom type="capsule" fromto="0 0 0 0 0 0.18" size="0.050" material="panda_white"/>
+          <body name="link3" pos="0 0 0.316">
+            <inertial pos="0.03 0 -0.08" mass="3.23" diaginertia="0.03 0.03 0.01"/>
+            <joint name="joint3" axis="0 0 1" range="-2.8973 2.8973"/>
+            <geom type="capsule" fromto="0 0 -0.14 0.0825 0 0" size="0.046" material="panda_white"/>
+            <body name="link4" pos="0.0825 0 0">
+              <inertial pos="-0.04 0 0.05" mass="3.59" diaginertia="0.03 0.03 0.01"/>
+              <joint name="joint4" axis="0 -1 0" range="-3.0718 -0.0698"/>
+              <geom type="capsule" fromto="0 0 0 -0.0825 0 0.16" size="0.044" material="panda_white"/>
+              <body name="link5" pos="-0.0825 0 0.384">
+                <inertial pos="0 0 -0.12" mass="1.23" diaginertia="0.02 0.02 0.008"/>
+                <joint name="joint5" axis="0 0 1" range="-2.8973 2.8973" damping="0.9"/>
+                <geom type="capsule" fromto="0 0 -0.22 0 0 0" size="0.038" material="panda_white"/>
+                <body name="link6" pos="0 0 0">
+                  <inertial pos="0.04 0 0" mass="1.67" diaginertia="0.01 0.01 0.006"/>
+                  <joint name="joint6" axis="0 1 0" range="-0.0175 3.7525" damping="0.9"/>
+                  <geom type="capsule" fromto="0 0 0 0.088 0 0" size="0.036" material="panda_dark"/>
+                  <body name="link7" pos="0.088 0 0">
+                    <inertial pos="0 0 0.05" mass="0.74" diaginertia="0.005 0.005 0.003"/>
+                    <joint name="joint7" axis="0 0 1" range="-2.8973 2.8973" damping="0.5"/>
+                    <geom type="cylinder" fromto="0 0 0 0 0 0.075" size="0.034" material="panda_dark"/>
+                    <geom name="tcp_tip" type="sphere" pos="0 0 0.107" size="0.042" contype="1" conaffinity="1" material="tcp_orange" friction="0.5 0.01 0.001"/>
+                    <site name="ee_site" pos="0 0 0.107" size="0.01"/>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="m1" joint="joint1" ctrlrange="-87 87"/>
+    <motor name="m2" joint="joint2" ctrlrange="-87 87"/>
+    <motor name="m3" joint="joint3" ctrlrange="-87 87"/>
+    <motor name="m4" joint="joint4" ctrlrange="-87 87"/>
+    <motor name="m5" joint="joint5" ctrlrange="-12 12"/>
+    <motor name="m6" joint="joint6" ctrlrange="-12 12"/>
+    <motor name="m7" joint="joint7" ctrlrange="-12 12"/>
+  </actuator>
+</mujoco>
+"""
+
+
+def make_franka_safety_limits() -> SafetyLimits:
+    """Hardware-grade Franka Emika Panda safety envelope in normalized torque units."""
+    return SafetyLimits(
+        q_min=FRANKA_Q_MIN,
+        q_max=FRANKA_Q_MAX,
+        qd_max=FRANKA_QD_MAX,
+        u_max=np.ones(ACT_DIM, dtype=np.float64),
+        du_max=FRANKA_DU_MAX,
+        q_margin=0.10,
+        boundary_kd=0.35,
+        z_min=0.015,
+        xyz_min=np.array([0.12, -0.55, 0.01], dtype=np.float64),
+        xyz_max=np.array([0.92, 0.55, 0.85], dtype=np.float64),
+    )
+
+
+def _solve_ik_pose(
+    model: mujoco.MjModel, data: mujoco.MjData, ee_id: int, target_xyz: np.ndarray
+) -> np.ndarray:
+    """Quick damped-least-squares IK used only to place Franka cleanly at ready pose."""
+    q = FRANKA_Q_HOME.copy()
+    jacp = np.zeros((3, model.nv), dtype=np.float64)
+    for _ in range(25):
+        data.qpos[7:14] = q
+        mujoco.mj_forward(model, data)
+        err = target_xyz - data.site_xpos[ee_id]
+        if float(np.linalg.norm(err)) < 1e-3:
+            break
+        mujoco.mj_jacSite(model, data, jacp, None, ee_id)
+        J = jacp[:, 6:13]
+        dq = J.T @ np.linalg.solve(J @ J.T + 0.02 * np.eye(3), err)
+        q = np.clip(q + 0.7 * dq, FRANKA_Q_MIN + 0.08, FRANKA_Q_MAX - 0.08)
+    return q
+
+
+def franka_teleop_push_action(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    ee_id: int,
+    goal_xyz: np.ndarray,
+    *,
+    rng: Optional[np.random.Generator] = None,
+    noise_std: float = 0.0,
+) -> np.ndarray:
+    """Operational-space Jacobian teleop controller used ONLY to record realistic
+    offline robot demonstration/exploration logs before Stage 1 offline distillation."""
+    ee = data.site_xpos[ee_id].copy()
+    obj = data.qpos[:3].copy()
+    qd = data.qvel[6:13].copy()
+
+    # Desired push target: behind the puck along the puck->goal line, then push through
+    vec = goal_xyz[:2] - obj[:2]
+    d_og = max(float(np.linalg.norm(vec)), 1e-4)
+    dir_xy = vec / d_og
+    behind_xy = obj[:2] - 0.085 * dir_xy
+    d_ee_behind = float(np.linalg.norm(ee[:2] - behind_xy))
+    # Once aligned behind puck, smoothly slide puck toward goal
+    align = float(
+        np.dot((obj[:2] - ee[:2]) / max(float(np.linalg.norm(obj[:2] - ee[:2])), 1e-4), dir_xy)
+    )
+    if d_ee_behind < 0.055 or (float(np.linalg.norm(ee[:2] - obj[:2])) < 0.12 and align > 0.65):
+        tgt = np.array(
+            [obj[0] + 0.040 * dir_xy[0], obj[1] + 0.040 * dir_xy[1], 0.040], dtype=np.float64
+        )
+    else:
+        z_des = 0.10 if align < 0.25 else 0.045
+        tgt = np.array([behind_xy[0], behind_xy[1], z_des], dtype=np.float64)
+
+    jacp = np.zeros((3, model.nv), dtype=np.float64)
+    mujoco.mj_jacSite(model, data, jacp, None, ee_id)
+    J = jacp[:, 6:13]
+    err = tgt - ee
+    err_norm = float(np.linalg.norm(err))
+    if err_norm > 0.14:
+        err = err * (0.14 / err_norm)
+    # Damped-least-squares operational-space IK + joint velocity damping
+    dq = J.T @ np.linalg.solve(J @ J.T + 0.02 * np.eye(3), err)
+    tau = 42.0 * dq - 9.5 * qd
+    u = np.clip(tau / FRANKA_TORQUE_SCALE, -1.0, 1.0)
+    if rng is not None and noise_std > 0.0:
+        u = np.clip(u + rng.normal(0.0, noise_std, ACT_DIM), -1.0, 1.0)
+    return u.astype(np.float32)
+
+
+class FrankaPandaWorld:
+    """Realistic 7-DOF Franka Emika Panda MuJoCo environment with hardware
+    SafetyShield, configurable 40 ms command delay, payload perturbations, and
+    dual calibrated RGB cameras (``cam_front``, ``cam_side``)."""
+
+    def __init__(
+        self,
+        level: str = "Standard",
+        seed: int = 0,
+        max_steps: int = 100,
+        use_safety_shield: bool = True,
+        camera_size: int = 64,
+    ):
+        self.level = level
+        self.seed = int(seed)
+        self.max_steps = int(max_steps)
+        self.camera_size = int(camera_size)
+        self._rng = np.random.default_rng(self.seed)
+
+        self.model = mujoco.MjModel.from_xml_string(FRANKA_PANDA_MJCF)
+        self.data = mujoco.MjData(self.model)
+        self.ee_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "ee_site")
+        self.goal_body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "goal_pad")
+        self.puck_body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "puck")
+        self.cam_front_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, "cam_front")
+        self.cam_side_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, "cam_side")
+
+        # Configure realistic hardware non-idealities per test level
+        self.delay_steps = 0
+        self.torque_droop = 1.0
+        self.obs_noise_scale = 0.0
+        if level == "HardwareReal":
+            self.delay_steps = 2  # 40 ms actuator transport latency at 50 Hz
+            self.torque_droop = 0.90  # -10% motor gain droop
+            self.obs_noise_scale = 1.0
+            self.model.dof_frictionloss[6:13] *= 1.50
+            self.model.dof_damping[6:13] *= 1.20
+        elif level == "HeavyPayload":
+            self.delay_steps = 2  # 40 ms latency
+            self.torque_droop = 0.85  # -15% actuator droop
+            self.obs_noise_scale = 0.5
+            self.model.body_mass[self.puck_body_id] *= 1.50
+            self.model.body_inertia[self.puck_body_id] *= 1.50
+            self.model.body_mass[3:] *= 1.20  # heavier arm links + payload
+            self.model.body_inertia[3:] *= 1.20
+            self.model.dof_damping[6:13] *= 1.45
+            self.model.dof_frictionloss[6:13] *= 1.60
+
+        self.shield = SafetyShield(make_franka_safety_limits()) if use_safety_shield else None
+        self.latency_buf = LatencyActionBuffer(ACT_DIM, delay_steps=self.delay_steps)
+        self._renderer: Optional[mujoco.Renderer] = None
+        self._q_ready = _solve_ik_pose(
+            self.model, self.data, self.ee_id, np.array([0.42, 0.0, 0.075], dtype=np.float64)
+        )
+
+        self.goal_xyz = np.array([0.62, 0.06, 0.032], dtype=np.float64)
+        self.obs = np.zeros(OBS_DIM, dtype=np.float64)
+        self.steps = 0
+        self.score = 0.0
+        self.init_dist = 0.20
+        self.min_dist = 0.20
+        self.progress = 0.0
+        self.over = False
+        self.died = False
+        self.finished = False
+        self.reset()
+
+    @property
+    def qpos_arm(self) -> np.ndarray:
+        return self.data.qpos[7:14].copy()
+
+    @property
+    def qvel_arm(self) -> np.ndarray:
+        return self.data.qvel[6:13].copy()
+
+    @property
+    def ee_pos(self) -> np.ndarray:
+        return self.data.site_xpos[self.ee_id].copy()
+
+    def _read_obs(self) -> np.ndarray:
+        q = self.data.qpos[7:14].copy()
+        qd = self.data.qvel[6:13].copy()
+        ee = self.data.site_xpos[self.ee_id].copy()
+        obj = self.data.qpos[:3].copy()
+        goal = self.goal_xyz.copy()
+        return np.concatenate([q, qd, ee, obj, goal]).astype(np.float64)
+
+    def render_cameras(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Render calibrated dual RGB views (``cam_front``, ``cam_side``) of shape ``(H, W, 3)``."""
+        if self._renderer is None:
+            self._renderer = mujoco.Renderer(
+                self.model, height=self.camera_size, width=self.camera_size
+            )
+        self._renderer.update_scene(self.data, camera="cam_front")
+        img_f = self._renderer.render().copy()
+        self._renderer.update_scene(self.data, camera="cam_side")
+        img_s = self._renderer.render().copy()
+        return img_f, img_s
+
+    def camera_matrices(self, cam_name: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return calibrated pinhole intrinsics ``K`` (3x3), camera position ``cam_pos`` (3,),
+        and camera-to-world rotation ``R_c2w`` (3x3) for MuJoCo camera ``cam_name``."""
+        cid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, cam_name)
+        fovy = float(self.model.cam_fovy[cid])
+        h = w = float(self.camera_size)
+        f = 0.5 * h / np.tan(np.deg2rad(fovy) * 0.5)
+        K = np.array([[f, 0.0, w * 0.5], [0.0, f, h * 0.5], [0.0, 0.0, 1.0]], dtype=np.float64)
+        cam_pos = self.data.cam_xpos[cid].copy()
+        # MuJoCo cam_xmat columns are [right, up, -forward] in world coordinates
+        R_c2w = self.data.cam_xmat[cid].reshape(3, 3).copy()
+        return K, cam_pos, R_c2w
+
+    def reset(self, seed: Optional[int] = None) -> np.ndarray:
+        if seed is not None:
+            self.seed = int(seed)
+        self._rng = np.random.default_rng(self.seed)
+        mujoco.mj_resetData(self.model, self.data)
+
+        # Spawn puck & goal on the tabletop with guaranteed initial separation
+        ox = float(self._rng.uniform(0.45, 0.53))
+        oy = float(self._rng.uniform(-0.13, 0.13))
+        gx = float(self._rng.uniform(0.59, 0.67))
+        gy = float(self._rng.uniform(-0.13, 0.13))
+        if np.hypot(gx - ox, gy - oy) < 0.10:
+            gx = min(0.68, ox + 0.14)
+
+        self.data.qpos[:3] = [ox, oy, 0.032]
+        self.data.qpos[3:7] = [1.0, 0.0, 0.0, 0.0]
+        self.data.qpos[7:14] = np.clip(
+            self._q_ready + self._rng.normal(0.0, 0.025, 7),
+            FRANKA_Q_MIN + 0.05,
+            FRANKA_Q_MAX - 0.05,
+        )
+        self.data.qvel[:] = 0.0
+        self.goal_xyz = np.array([gx, gy, 0.032], dtype=np.float64)
+        self.model.body_pos[self.goal_body_id] = [gx, gy, 0.003]
+        mujoco.mj_forward(self.model, self.data)
+
+        if self.shield is not None:
+            self.shield.reset()
+        self.latency_buf.reset()
+
+        self.obs = self._read_obs()
+        self.steps = 0
+        self.score = 0.0
+        self.init_dist = float(np.linalg.norm(self.obs[17:19] - self.obs[20:22]))
+        self.min_dist = self.init_dist
+        self.progress = 0.0
+        self.over = False
+        self.died = False
+        self.finished = False
+        return self.obs.copy()
+
+    def step(self, action) -> Step:
+        if self.over:
+            return Step(True, self.died, self.finished)
+
+        u_raw = np.asarray(action, dtype=np.float32).reshape(ACT_DIM)
+        # 1. Apply SafetyShield before transport/actuation
+        if self.shield is not None:
+            u_safe = self.shield.filter(u_raw, self.qpos_arm, self.qvel_arm, ee_pos=self.ee_pos)
+        else:
+            u_safe = np.clip(u_raw, -1.0, 1.0)
+
+        # 2. Apply realistic hardware transport delay (e.g., 40 ms on HardwareReal/HeavyPayload)
+        u_del = self.latency_buf.push_and_pop(u_safe)
+
+        prev_obs = self.obs.copy()
+        # 3. 5 substeps x 4 ms = 20 ms (50 Hz), with Franka FCI internal gravity compensation
+        for _ in range(5):
+            tau_bias = self.data.qfrc_bias[6:13]
+            tau_cmd = u_del.astype(np.float64) * FRANKA_TORQUE_SCALE * self.torque_droop
+            self.data.ctrl[:ACT_DIM] = np.clip(
+                tau_bias + tau_cmd,
+                self.model.actuator_ctrlrange[:ACT_DIM, 0],
+                self.model.actuator_ctrlrange[:ACT_DIM, 1],
+            )
+            mujoco.mj_step(self.model, self.data)
+
+        self.obs = self._read_obs()
+        r = franka_step_reward(prev_obs, self.obs, u_safe.astype(np.float64))
+        self.score += r
+        self.steps += 1
+
+        cur_dist = float(np.linalg.norm(self.obs[17:19] - self.obs[20:22]))
+        self.min_dist = min(self.min_dist, cur_dist)
+        self.progress = max(0.0, (self.init_dist - cur_dist) * 100.0)
+
+        if self.obs[17] < 0.22 or self.obs[17] > 0.85 or abs(self.obs[18]) > 0.42:
+            self.died = True
+            self.over = True
+        elif cur_dist < 0.065:
+            self.finished = True
+            self.over = True
+            self.score += 10.0
+        elif self.steps >= self.max_steps:
+            self.over = True
+            self.finished = cur_dist < 0.085
+        return Step(self.over, self.died, self.finished)
+
+    def close(self) -> None:
+        if self._renderer is not None:
+            try:
+                self._renderer.close()
+            except Exception:
+                pass
+            self._renderer = None
+
+
+def triangulate_two_views(
+    uv1: Tuple[float, float],
+    cam1: Tuple[np.ndarray, np.ndarray, np.ndarray],
+    uv2: Tuple[float, float],
+    cam2: Tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> np.ndarray:
+    """Exact least-squares 3D ray-intersection triangulation from two calibrated
+    pinhole cameras (MuJoCo ``cam_front`` and ``cam_side``)."""
+
+    def _ray(uv, cam):
+        K, pos, R = cam
+        u, v = float(uv[0]), float(uv[1])
+        # Pixel (u, v) in top-left image coords -> MuJoCo camera coords (+x right, +y up, -z forward)
+        x_c = (u - K[0, 2]) / K[0, 0]
+        y_c = -(v - K[1, 2]) / K[1, 1]
+        d_c = np.array([x_c, y_c, -1.0], dtype=np.float64)
+        d_w = R @ d_c
+        d_w /= max(float(np.linalg.norm(d_w)), 1e-9)
+        return pos, d_w
+
+    p1, d1 = _ray(uv1, cam1)
+    p2, d2 = _ray(uv2, cam2)
+    eye3 = np.eye(3, dtype=np.float64)
+    A = (eye3 - np.outer(d1, d1)) + (eye3 - np.outer(d2, d2))
+    b = (eye3 - np.outer(d1, d1)) @ p1 + (eye3 - np.outer(d2, d2)) @ p2
+    return np.linalg.solve(A + 1e-6 * eye3, b)
+
+
+def _color_centroid(img: np.ndarray, kind: str) -> Optional[Tuple[float, float]]:
+    """Find 2D pixel centroid (u, v) of orange TCP, blue puck, or green goal in RGB frame."""
+    r = img[:, :, 0].astype(np.float32)
+    g = img[:, :, 1].astype(np.float32)
+    b = img[:, :, 2].astype(np.float32)
+    if kind == "tcp":  # orange-red
+        mask = (r > 115) & (r - g > 40) & (r - b > 50)
+    elif kind == "puck":  # vivid blue
+        mask = (b > 140) & (b - r > 70) & (b - g > 40)
+    else:  # green goal pad
+        mask = (g > 130) & (g - r > 55) & (g - b > 45)
+    ys, xs = np.nonzero(mask)
+    if len(xs) < 2:
+        return None
+    return float(xs.mean()), float(ys.mean())
+
+
+class FrankaCameraSource:
+    """Dual-camera RGB perception StateSource (``--source pixels``): reads joint
+    encoders ``(q, qd)`` and triangulates 3D ``(ee, obj, goal)`` STRICTLY from
+    calibrated ``cam_front`` + ``cam_side`` RGB images (zero ground-truth object
+    or TCP simulator reads!)."""
+
+    def __init__(self, online_ref=None):
+        self._online_ref = online_ref
+        self._last_ee = np.array([0.42, 0.0, 0.075], dtype=np.float64)
+        self._last_obj = np.array([0.49, 0.0, 0.032], dtype=np.float64)
+        self._last_goal = np.array([0.63, 0.0, 0.032], dtype=np.float64)
+
+    def reset(self) -> None:
+        self._last_ee = np.array([0.42, 0.0, 0.075], dtype=np.float64)
+        self._last_obj = np.array([0.49, 0.0, 0.032], dtype=np.float64)
+        self._last_goal = np.array([0.63, 0.0, 0.032], dtype=np.float64)
+
+    def acted(self, action) -> None:
+        pass
+
+    def read(self, world: FrankaPandaWorld) -> FrankaState:
+        img_f, img_s = world.render_cameras()
+        cam_f = world.camera_matrices("cam_front")
+        cam_s = world.camera_matrices("cam_side")
+
+        for kind, attr in (("tcp", "_last_ee"), ("puck", "_last_obj"), ("goal", "_last_goal")):
+            uv_f = _color_centroid(img_f, kind)
+            uv_s = _color_centroid(img_s, kind)
+            if uv_f is not None and uv_s is not None:
+                p3 = triangulate_two_views(uv_f, cam_f, uv_s, cam_s)
+                if kind in ("puck", "goal"):
+                    p3[2] = 0.032
+                setattr(self, attr, p3)
+
+        obs = np.concatenate(
+            [world.qpos_arm, world.qvel_arm, self._last_ee, self._last_obj, self._last_goal]
+        ).astype(np.float64)
+        scales = self._online_ref() if self._online_ref is not None else (1.0,) * ACT_DIM
+        return FrankaState(obs=obs, b_scales=scales, decidable=True)
