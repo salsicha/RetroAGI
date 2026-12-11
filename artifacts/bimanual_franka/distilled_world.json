@@ -1,0 +1,12 @@
+{
+  "ee_gain": 0.24,
+  "ee_damp": 0.8,
+  "lift_z": 0.185,
+  "dt": 0.02,
+  "u_max": 1.0,
+  "meta": {
+    "offline_transitions": 20861,
+    "online_env_queries": 0,
+    "compiled_fps": 79995.6
+  }
+}

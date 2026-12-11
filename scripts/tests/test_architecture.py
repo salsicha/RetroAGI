@@ -148,6 +148,8 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
         "retroagi/domains/franka_panda/controller.py",
         "retroagi/domains/unitree_go2/distilled_world.py",
         "retroagi/domains/unitree_go2/controller.py",
+        "retroagi/domains/bimanual_franka/distilled_world.py",
+        "retroagi/domains/bimanual_franka/controller.py",
     )
     assert not [
         m

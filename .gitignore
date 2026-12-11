@@ -138,6 +138,10 @@ artifacts/block_smb/full_curve_*
 !/artifacts/unitree_go2/distilled_world.json
 !/artifacts/unitree_go2/trot_skill.json
 !/artifacts/unitree_go2/fast_skill.json
+/artifacts/block_bimanual_franka/*
+/artifacts/bimanual_franka/*
+!/artifacts/bimanual_franka/distilled_world.json
+!/artifacts/bimanual_franka/pick_skill.json
 /artifacts/pretrain/
 /artifacts/onboard/
 /artifacts/reel/
