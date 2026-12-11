@@ -24,7 +24,7 @@ import numpy as np
 
 from retroagi.framework.fast_skill import CompiledSkillPolicy, distill_fast_skill
 from retroagi.framework.offline_distill import (
-    distill_offline_mopo_skill,
+    distill_offline_iql_chunked_skill,
     load_offline_dataset,
     save_offline_dataset,
 )
@@ -38,6 +38,7 @@ from .distilled_world import (
     DistilledFrankaModel,
     FrankaState,
     franka_mode,
+    franka_push_features,
     franka_step_reward,
 )
 from .real import FrankaPandaWorld, franka_teleop_push_action
@@ -225,9 +226,9 @@ def distill_franka_fast_skill_offline(
         X_arr,
         Y_arr,
         mode="continuous",
-        hidden=64,
+        hidden=128,
         out_scale=1.0,
-        steps=2200,
+        steps=3200,
         batch_size=256,
         seed=seed,
     )
@@ -246,11 +247,10 @@ def main(argv=None) -> int:
         description="100% Offline Stage 1 Distillation for 7-DOF Franka Panda"
     )
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET_PATH)
-    parser.add_argument("--collect-episodes", type=int, default=260)
+    parser.add_argument("--collect-episodes", type=int, default=800)
     parser.add_argument("--skip-collect", action="store_true")
-    parser.add_argument("--rounds", type=int, default=12)
-    parser.add_argument("--penalty", type=float, default=0.35)
-    parser.add_argument("--bc-coef", type=float, default=20.0)
+    parser.add_argument("--chunk-len", type=int, default=4)
+    parser.add_argument("--actor-steps", type=int, default=8000)
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(argv)
 
@@ -274,26 +274,31 @@ def main(argv=None) -> int:
         f"modes={wstats['modes']} | {wstats['compiled_fps']:,.0f} fps ({wstats['realtime_factor']:,.0f}x)"
     )
 
-    push_skill, mstats = distill_offline_mopo_skill(
-        ds["obs"],
+    S_aug = np.stack([franka_push_features(o) for o in ds["obs"]], axis=0)
+    NS_aug = np.stack([franka_push_features(o) for o in ds["next_obs"]], axis=0)
+    push_skill, mstats = distill_offline_iql_chunked_skill(
+        S_aug,
         ds["act"],
         ds["rew"],
-        ds["next_obs"],
+        NS_aug,
         ds["done"],
         act_scale=1.0,
-        actor_hidden=128,
-        penalty_coef=args.penalty,
-        bc_coef=args.bc_coef,
-        rounds=args.rounds,
-        sac_updates=300,
-        real_ratio=0.50,
+        chunk_len=args.chunk_len,
+        expectile=0.80,
+        beta=0.8,
+        ret_temp=2.5,
+        top_percentile=65.0,
+        actor_hidden=192,
+        iql_steps=3000,
+        actor_steps=args.actor_steps,
+        obs_noise_std=0.02,
         seed=args.seed,
         verbose=True,
     )
     push_skill.save(DEFAULT_PUSH_SKILL_PATH)
     print(
-        f"Distilled Offline MOPO Push Skill ({mstats['total_train_s']:.1f}s, online_queries={mstats['online_env_queries']}) "
-        f"-> {DEFAULT_PUSH_SKILL_PATH} | val_mse={mstats['val_mse']:.5f} | {mstats['ms_per_step']:.4f} ms/step"
+        f"Distilled Offline IQL-Chunk Push Skill ({mstats['total_train_s']:.1f}s, online_queries={mstats['online_env_queries']}) "
+        f"-> {DEFAULT_PUSH_SKILL_PATH} | K={mstats['chunk_len']} | actor_mse={mstats['actor_mse']:.5f} | {mstats['ms_per_step']:.4f} ms/step"
     )
 
     fast_skill, fstats = distill_franka_fast_skill_offline(model, push_skill, seed=args.seed + 42)

@@ -12,9 +12,15 @@ from typing import Optional
 
 import numpy as np
 
-from retroagi.framework.fast_skill import CompiledSkillPolicy
+from retroagi.framework.fast_skill import ActionChunkExecutor, CompiledSkillPolicy
 
-from .distilled_world import ACT_DIM, DistilledFrankaModel, FrankaState, OnlineFrankaDynamics
+from .distilled_world import (
+    ACT_DIM,
+    DistilledFrankaModel,
+    FrankaState,
+    OnlineFrankaDynamics,
+    franka_push_features,
+)
 
 KINDS = ("push", "approach", "fine", "hold")
 
@@ -28,26 +34,24 @@ CHOICES = (
 
 
 def franka_skill_features(state: FrankaState, kind: str) -> np.ndarray:
-    """Compact 39-D pure-NumPy feature vector for Franka Panda's unified 7-DOF
-    compiled fast skill (23-D obs + 5-D relative geometry + 7-D RLS + 4-D mode)."""
-    obs = state.obs
-    rel_ee_obj = obs[17:20] - obs[14:17]
-    rel_obj_goal = obs[20:22] - obs[17:19]
-    return np.array(
+    """Compact 43-D pure-NumPy feature vector for Franka Panda's unified 7-DOF
+    compiled fast skill (32-D push geometry + 7-D RLS + 4-D macro mode)."""
+    pf = franka_push_features(state.obs)
+    return np.concatenate(
         [
-            *obs[:7],
-            *(obs[7:14] / 3.0),
-            *obs[14:23],
-            *(rel_ee_obj * 4.0),
-            *(rel_obj_goal * 4.0),
-            *state.b_scales,
-            1.0 if kind == "push" else 0.0,
-            1.0 if kind == "approach" else 0.0,
-            1.0 if kind == "fine" else 0.0,
-            1.0 if kind == "hold" else 0.0,
-        ],
-        dtype=np.float32,
-    )
+            pf,
+            np.asarray(state.b_scales, dtype=np.float32),
+            np.array(
+                [
+                    1.0 if kind == "push" else 0.0,
+                    1.0 if kind == "approach" else 0.0,
+                    1.0 if kind == "fine" else 0.0,
+                    1.0 if kind == "hold" else 0.0,
+                ],
+                dtype=np.float32,
+            ),
+        ]
+    ).astype(np.float32)
 
 
 @dataclass(frozen=True)
@@ -70,6 +74,12 @@ class Controller:
         self.online_id = online_id
         self.fast_skill = fast_skill
         self.push_skill = push_skill
+        self._push_exec = (
+            ActionChunkExecutor(push_skill, decay=0.6) if push_skill is not None else None
+        )
+        self._fast_exec = (
+            ActionChunkExecutor(fast_skill, decay=0.6) if fast_skill is not None else None
+        )
         self.online = OnlineFrankaDynamics(model) if online_id else None
         self.choice: Optional[Choice] = None
         self.event: Optional[str] = None
@@ -105,28 +115,30 @@ class Controller:
         u_max = self.model.u_max
 
         scales_tup = self.online.b_scales if self.online is not None else state.b_scales
-        if self.fast_skill is not None:
+        if self._fast_exec is not None:
             st_eff = FrankaState(obs=state.obs, b_scales=scales_tup, decidable=state.decidable)
             u = np.asarray(
-                self.fast_skill.act(franka_skill_features(st_eff, kind)), dtype=np.float64
+                self._fast_exec.act(franka_skill_features(st_eff, kind)), dtype=np.float64
             ).reshape(ACT_DIM)
         else:
             obs = state.obs
             scales = np.array([max(0.65, s) for s in scales_tup], dtype=np.float64)
             u_base = (
-                np.asarray(self.push_skill.act(obs), dtype=np.float64).reshape(ACT_DIM)
-                if self.push_skill is not None
+                np.asarray(
+                    self._push_exec.act(franka_push_features(obs)), dtype=np.float64
+                ).reshape(ACT_DIM)
+                if self._push_exec is not None
                 else np.zeros(ACT_DIM, dtype=np.float64)
             )
             qd = obs[7:14]
             if kind == "push":
-                u = u_base / scales
+                u = (1.06 * u_base) / scales
             elif kind == "approach":
-                u = (0.90 * u_base - 0.08 * qd) / scales
+                u = u_base / scales
             elif kind == "fine":
-                u = (0.65 * u_base - 0.14 * qd) / scales
+                u = (0.92 * u_base - 0.04 * qd) / scales
             else:  # hold
-                u = (0.20 * u_base - 0.25 * qd) / scales
+                u = (0.75 * u_base - 0.10 * qd) / scales
 
         u = np.clip(u, -u_max, u_max).astype(np.float32)
 

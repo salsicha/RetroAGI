@@ -549,3 +549,282 @@ def distill_offline_mopo_skill(
         "act_scale_max": act_scale_scalar,
     }
     return policy, stats
+
+
+def distill_offline_iql_chunked_skill(
+    obs: np.ndarray,
+    act: np.ndarray,
+    rew: np.ndarray,
+    next_obs: np.ndarray,
+    done: np.ndarray,
+    *,
+    act_scale: Union[float, np.ndarray] = 1.0,
+    chunk_len: int = 4,
+    expectile: float = 0.75,
+    beta: float = 3.0,
+    ret_temp: float = 2.5,
+    top_percentile: float = 0.0,
+    gamma: float = 0.99,
+    actor_hidden: int = 192,
+    critic_hidden: int = 256,
+    iql_steps: int = 2500,
+    actor_steps: int = 3500,
+    batch_size: int = 256,
+    obs_noise_std: float = 0.01,
+    jump_thresh: float = 0.05,
+    seed: int = 0,
+    verbose: bool = True,
+) -> Tuple[CompiledSkillPolicy, dict]:
+    """100% Offline Implicit Q-Learning (IQL) + Action-Chunked Policy Distillation
+    (zero domain imports, zero online simulator queries).
+
+    1. Fits Twin-Q ``(Q1, Q2)`` and asymmetric expectile value ``V(s)`` strictly
+       on logged ``(s, a, r, s')`` transitions — never querying out-of-distribution
+       actions in the critic.
+    2. Constructs valid ``chunk_len``-step action chunks ``a_{t:t+K-1}`` respecting
+       detected episode boundaries.
+    3. Trains a 2-hidden-layer chunked actor ``pi(s) -> a_{t:t+K-1}`` via
+       Advantage-Weighted Regression (combining IQL advantage ``Q(s, a) - V(s)``
+       with empirical episode-return weighting) and optional input-noise DR.
+    4. Exports bit-for-bit to a pure-NumPy ``CompiledSkillPolicy(chunk_len=K)``
+       executable via ``ActionChunkExecutor`` (<0.03 ms/step, zero PyTorch).
+    """
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    obs_arr = np.asarray(obs, dtype=np.float32)
+    act_arr = np.asarray(act, dtype=np.float32)
+    rew_arr = np.asarray(rew, dtype=np.float32).reshape(-1)
+    nobs_arr = np.asarray(next_obs, dtype=np.float32)
+    done_arr = np.asarray(done, dtype=np.float32).reshape(-1)
+
+    n_total, obs_dim = obs_arr.shape
+    act_dim = act_arr.shape[1]
+    k_chunk = max(1, int(chunk_len))
+    if n_total < 64:
+        raise ValueError(f"Need at least 64 offline transitions, got {n_total}")
+
+    act_scale_arr = np.broadcast_to(np.asarray(act_scale, dtype=np.float32), (act_dim,)).copy()
+    act_norm_arr = np.clip(act_arr / np.maximum(act_scale_arr, 1e-6), -1.0, 1.0)
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    torch.manual_seed(seed)
+    t_start = time.perf_counter()
+
+    # 1. Detect episode boundaries strictly from offline transitions
+    ep_end = np.zeros(n_total, dtype=bool)
+    ep_end[-1] = True
+    if n_total > 1:
+        jumps = np.linalg.norm(obs_arr[1:] - nobs_arr[:-1], axis=1) > jump_thresh
+        ep_end[:-1] = (done_arr[:-1] > 0.5) | jumps
+
+    # Build K-step action chunks (clamping to final action at episode end) and episode returns
+    ep_ret_arr = np.zeros(n_total, dtype=np.float32)
+    chunks = np.zeros((n_total, k_chunk, act_dim), dtype=np.float32)
+    start_i = 0
+    n_episodes = 0
+    for i in range(n_total):
+        if ep_end[i]:
+            tot_r = float(rew_arr[start_i : i + 1].sum())
+            ep_ret_arr[start_i : i + 1] = tot_r
+            for t in range(start_i, i + 1):
+                for c in range(k_chunk):
+                    idx_c = min(i, t + c)
+                    chunks[t, c] = act_norm_arr[idx_c]
+            start_i = i + 1
+            n_episodes += 1
+    chunks_flat = chunks.reshape(n_total, k_chunk * act_dim)
+
+    S_t = torch.tensor(obs_arr, dtype=torch.float32, device=device)
+    A_t = torch.tensor(act_norm_arr, dtype=torch.float32, device=device)
+    AC_t = torch.tensor(chunks_flat, dtype=torch.float32, device=device)
+    R_t = torch.tensor(rew_arr, dtype=torch.float32, device=device)
+    NS_t = torch.tensor(nobs_arr, dtype=torch.float32, device=device)
+    D_t = torch.tensor(done_arr, dtype=torch.float32, device=device)
+
+    s_mu = S_t.mean(0, keepdim=True)
+    s_sd = S_t.std(0, keepdim=True).clamp(min=1e-4)
+    Sn_t = (S_t - s_mu) / s_sd
+    NSn_t = (NS_t - s_mu) / s_sd
+    r_sd = float(R_t.std().item())
+    Rn_t = R_t / max(r_sd, 1e-3)
+
+    # 2. Implicit Q-Learning (IQL): V(s) expectile loss + Twin-Q Bellman backup strictly in-sample
+    class _TwinQ(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.q1 = nn.Sequential(
+                nn.Linear(obs_dim + act_dim, critic_hidden),
+                nn.SiLU(),
+                nn.Linear(critic_hidden, critic_hidden),
+                nn.SiLU(),
+                nn.Linear(critic_hidden, 1),
+            )
+            self.q2 = nn.Sequential(
+                nn.Linear(obs_dim + act_dim, critic_hidden),
+                nn.SiLU(),
+                nn.Linear(critic_hidden, critic_hidden),
+                nn.SiLU(),
+                nn.Linear(critic_hidden, 1),
+            )
+
+        def forward(self, s, a):
+            x = torch.cat([s, a], dim=-1)
+            return self.q1(x).squeeze(-1), self.q2(x).squeeze(-1)
+
+    v_net = nn.Sequential(
+        nn.Linear(obs_dim, critic_hidden),
+        nn.SiLU(),
+        nn.Linear(critic_hidden, critic_hidden),
+        nn.SiLU(),
+        nn.Linear(critic_hidden, 1),
+    ).to(device)
+    q_net = _TwinQ().to(device)
+    q_targ = _TwinQ().to(device)
+    q_targ.load_state_dict(q_net.state_dict())
+
+    opt_v = torch.optim.Adam(v_net.parameters(), lr=3e-4)
+    opt_q = torch.optim.Adam(q_net.parameters(), lr=3e-4)
+
+    bs = min(batch_size, n_total)
+    last_v_loss, last_q_loss = 0.0, 0.0
+    for _ in range(iql_steps):
+        bi = torch.randint(0, n_total, (bs,), device=device)
+        sb, ab, rb, nsb, db = Sn_t[bi], A_t[bi], Rn_t[bi], NSn_t[bi], D_t[bi]
+
+        with torch.no_grad():
+            qt1, qt2 = q_targ(sb, ab)
+            q_min = torch.minimum(qt1, qt2)
+        v_pred = v_net(sb).squeeze(-1)
+        diff = q_min - v_pred
+        w_exp = torch.where(diff > 0, expectile, 1.0 - expectile)
+        loss_v = (w_exp * diff.pow(2)).mean()
+        opt_v.zero_grad()
+        loss_v.backward()
+        torch.nn.utils.clip_grad_norm_(v_net.parameters(), 10.0)
+        opt_v.step()
+
+        with torch.no_grad():
+            v_next = v_net(nsb).squeeze(-1)
+            y_q = rb + gamma * (1.0 - db) * v_next
+        q1, q2 = q_net(sb, ab)
+        loss_q = F.mse_loss(q1, y_q) + F.mse_loss(q2, y_q)
+        opt_q.zero_grad()
+        loss_q.backward()
+        torch.nn.utils.clip_grad_norm_(q_net.parameters(), 10.0)
+        opt_q.step()
+
+        with torch.no_grad():
+            for p, pt in zip(q_net.parameters(), q_targ.parameters()):
+                pt.data.mul_(0.995).add_(p.data, alpha=0.005)
+        last_v_loss = float(loss_v.item())
+        last_q_loss = float(loss_q.item())
+
+    # 3. Compute state-conditioned IQL advantages + baseline-subtracted episode advantage
+    #    EpAdv_i = G_i - V_IQL(s_{i,0}) (invariant to lucky vs hard initial states!)
+    with torch.no_grad():
+        adv_all = torch.zeros(n_total, device=device)
+        v_all = torch.zeros(n_total, device=device)
+        for i0 in range(0, n_total, 2048):
+            i1 = min(n_total, i0 + 2048)
+            q1, q2 = q_targ(Sn_t[i0:i1], A_t[i0:i1])
+            v = v_net(Sn_t[i0:i1]).squeeze(-1)
+            v_all[i0:i1] = v
+            adv_all[i0:i1] = torch.minimum(q1, q2) - v
+        adv_z = (adv_all - adv_all.mean()) / adv_all.std().clamp(min=1e-4)
+
+        # Compute spawn-invariant episode advantage: discounted G_0 (in Rn_t units) - V_IQL(s_0)
+        v_np = v_all.cpu().numpy()
+        rn_np = Rn_t.cpu().numpy()
+        ep_adv_arr = np.zeros(n_total, dtype=np.float32)
+        s0_i = 0
+        for i in range(n_total):
+            if ep_end[i]:
+                g0 = 0.0
+                for t in range(i, s0_i - 1, -1):
+                    g0 = float(rn_np[t]) + gamma * g0
+                ep_adv_arr[s0_i : i + 1] = g0 - float(v_np[s0_i])
+                s0_i = i + 1
+        ep_adv_t = torch.tensor(ep_adv_arr, dtype=torch.float32, device=device)
+        ret_z = (ep_adv_t - ep_adv_t.mean()) / ep_adv_t.std().clamp(min=1e-4)
+
+        w_comb = torch.exp(
+            (beta * adv_z.clamp(-2.5, 2.5) + ret_temp * ret_z.clamp(-2.5, 2.5)).clamp(-8.0, 8.0)
+        )
+        if top_percentile > 0.0:
+            thresh = float(np.percentile(ep_adv_arr, top_percentile))
+            w_comb = w_comb * (ep_adv_t >= thresh).float()
+            if float(w_comb.sum().item()) < 1e-6:
+                w_comb = torch.ones_like(w_comb)
+        w_probs = (w_comb / w_comb.sum().clamp(min=1e-8)).detach()
+
+    # 4. Train 2-hidden-layer chunked actor strictly offline via weighted regression + input noise DR
+    fc1 = nn.Linear(obs_dim, actor_hidden).to(device)
+    fc2 = nn.Linear(actor_hidden, actor_hidden).to(device)
+    fc3 = nn.Linear(actor_hidden, k_chunk * act_dim).to(device)
+    params = list(fc1.parameters()) + list(fc2.parameters()) + list(fc3.parameters())
+    opt_a = torch.optim.Adam(params, lr=2e-3)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+        opt_a, T_max=max(1, actor_steps), eta_min=1e-4
+    )
+
+    last_a_loss = 0.0
+    for _ in range(actor_steps):
+        bi = torch.multinomial(w_probs, bs, replacement=True)
+        sb = Sn_t[bi]
+        if obs_noise_std > 0.0:
+            sb = sb + torch.randn_like(sb) * obs_noise_std
+        h = F.relu(fc2(F.relu(fc1(sb))))
+        pred = torch.tanh(fc3(h))
+        loss_a = F.mse_loss(pred, AC_t[bi])
+        opt_a.zero_grad()
+        loss_a.backward()
+        torch.nn.utils.clip_grad_norm_(params, 5.0)
+        opt_a.step()
+        sched.step()
+        last_a_loss = float(loss_a.item())
+
+    uniform_scale = float(act_scale_arr[0]) if np.allclose(act_scale_arr, act_scale_arr[0]) else 1.0
+    with torch.no_grad():
+        policy = CompiledSkillPolicy(
+            mode="continuous",
+            x_mean=s_mu.squeeze(0).detach().cpu().numpy().astype(np.float32),
+            x_std=s_sd.squeeze(0).detach().cpu().numpy().astype(np.float32),
+            w1=fc1.weight.detach().cpu().numpy().T.astype(np.float32),
+            b1=fc1.bias.detach().cpu().numpy().astype(np.float32),
+            w2=fc2.weight.detach().cpu().numpy().T.astype(np.float32),
+            b2=fc2.bias.detach().cpu().numpy().astype(np.float32),
+            w3=fc3.weight.detach().cpu().numpy().T.astype(np.float32),
+            b3=fc3.bias.detach().cpu().numpy().astype(np.float32),
+            out_scale=uniform_scale,
+            activation="relu",
+            chunk_len=k_chunk,
+        )
+
+    sample_obs = obs_arr[0]
+    t0 = time.perf_counter()
+    for _ in range(500):
+        policy.act(sample_obs)
+    ms_per_step = (time.perf_counter() - t0) * 1000.0 / 500.0
+
+    stats = {
+        "offline_transitions": int(n_total),
+        "offline_episodes": int(n_episodes),
+        "online_env_queries": 0,
+        "chunk_len": int(k_chunk),
+        "expectile": float(expectile),
+        "v_loss": last_v_loss,
+        "q_loss": last_q_loss,
+        "actor_mse": last_a_loss,
+        "total_train_s": float(time.perf_counter() - t_start),
+        "ms_per_step": float(ms_per_step),
+    }
+    if verbose:
+        print(
+            f"[offline_distill/IQL-Chunk] {n_total} trans ({n_episodes} eps, online_q=0) "
+            f"K={k_chunk} | actor_mse={last_a_loss:.5f} | {stats['total_train_s']:.1f}s | "
+            f"{ms_per_step:.4f} ms/step",
+            flush=True,
+        )
+    return policy, stats

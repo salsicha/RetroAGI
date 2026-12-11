@@ -11,10 +11,10 @@ teacher, model-based planner, or trajectory library inside its fast block
 world into a tiny JSON-serializable compiled controller in seconds.
 """
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import List, Sequence
 
 import numpy as np
 
@@ -34,6 +34,7 @@ class CompiledSkillPolicy:
     b3: np.ndarray
     out_scale: float = 1.0
     activation: str = "relu"
+    chunk_len: int = 1
 
     def forward(self, x: np.ndarray) -> np.ndarray:
         z = (x - self.x_mean) / self.x_std
@@ -61,6 +62,7 @@ class CompiledSkillPolicy:
             "mode": self.mode,
             "out_scale": float(self.out_scale),
             "activation": self.activation,
+            "chunk_len": int(self.chunk_len),
             "x_mean": self.x_mean.tolist(),
             "x_std": self.x_std.tolist(),
             "w1": self.w1.tolist(),
@@ -73,11 +75,14 @@ class CompiledSkillPolicy:
 
     @classmethod
     def from_dict(cls, d: dict) -> "CompiledSkillPolicy":
-        f32 = lambda a: np.asarray(a, dtype=np.float32)
+        def f32(a):
+            return np.asarray(a, dtype=np.float32)
+
         return cls(
             mode=str(d["mode"]),
             out_scale=float(d.get("out_scale", 1.0)),
             activation=str(d.get("activation", "relu")),
+            chunk_len=int(d.get("chunk_len", 1)),
             x_mean=f32(d["x_mean"]),
             x_std=f32(d["x_std"]),
             w1=f32(d["w1"]),
@@ -203,3 +208,43 @@ def distill_fast_skill(
         b3=b3,
         out_scale=out_scale,
     )
+
+
+class ActionChunkExecutor:
+    """Pure-NumPy ACT-style temporal ensembling executor for chunked
+    ``CompiledSkillPolicy`` (``chunk_len >= 1``, zero PyTorch).
+
+    At each step ``t``, predicts ``K = policy.chunk_len`` future actions
+    ``[a_{t|t}, a_{t+1|t}, ..., a_{t+K-1|t}]`` and executes an exponentially
+    weighted blend of all active overlapping predictions for step ``t``
+    (smoothing away single-step compounding jitter and actuator transport delay).
+    """
+
+    def __init__(self, policy: CompiledSkillPolicy, decay: float = 0.5):
+        self.policy = policy
+        self.chunk_len = max(1, int(getattr(policy, "chunk_len", 1)))
+        self.act_dim = int(policy.b3.shape[0]) // self.chunk_len
+        self.decay = float(decay)
+        self._buf: List[np.ndarray] = []
+
+    def reset(self) -> None:
+        self._buf.clear()
+
+    def act(self, obs: Sequence[float]) -> np.ndarray:
+        raw = np.asarray(self.policy.act(obs), dtype=np.float32).reshape(
+            self.chunk_len, self.act_dim
+        )
+        if self.chunk_len == 1:
+            return raw[0]
+        # Shift existing queued step slots left by 1, then blend in the new K-step chunk.
+        self._buf.append(raw)
+        if len(self._buf) > self.chunk_len:
+            self._buf.pop(0)
+        num = np.zeros(self.act_dim, dtype=np.float64)
+        den = 0.0
+        for age, chunk in enumerate(reversed(self._buf)):
+            # chunk predicted `age` steps ago -> its slot for current step is `chunk[age]`
+            w = float(np.exp(-self.decay * age))
+            num += w * chunk[age]
+            den += w
+        return (num / max(den, 1e-9)).astype(np.float32)

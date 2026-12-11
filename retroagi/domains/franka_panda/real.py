@@ -247,6 +247,18 @@ class FrankaPandaWorld:
             self.model.body_inertia[3:] *= 1.20
             self.model.dof_damping[6:13] *= 1.45
             self.model.dof_frictionloss[6:13] *= 1.60
+            mujoco.mj_setConst(self.model, self.data)
+        elif level == "VisualShift":
+            # Severe visual appearance shift: recolored puck (amber/gold), goal (magenta),
+            # TCP (teal), dimmed shifted lighting -> breaks hand-coded RGB color thresholds!
+            mat_puck = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_MATERIAL, "puck_blue")
+            mat_goal = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_MATERIAL, "goal_green")
+            mat_tcp = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_MATERIAL, "tcp_orange")
+            self.model.mat_rgba[mat_puck] = [0.85, 0.65, 0.12, 1.0]
+            self.model.mat_rgba[mat_goal] = [0.78, 0.18, 0.72, 0.95]
+            self.model.mat_rgba[mat_tcp] = [0.15, 0.78, 0.76, 1.0]
+            self.model.light_diffuse[0] = [0.65, 0.62, 0.70]
+            self.model.light_pos[0] = [0.35, -0.45, 1.45]
 
         self.shield = SafetyShield(make_franka_safety_limits()) if use_safety_shield else None
         self.latency_buf = LatencyActionBuffer(ACT_DIM, delay_steps=self.delay_steps)
@@ -493,3 +505,47 @@ class FrankaCameraSource:
         ).astype(np.float64)
         scales = self._online_ref() if self._online_ref is not None else (1.0,) * ACT_DIM
         return FrankaState(obs=obs, b_scales=scales, decidable=True)
+
+
+class FrankaKeypointSource:
+    """Color-free closed-loop 3D visual StateSource (``--source keypoints``):
+    extracts 2D spatial-softmax keypoints from ``cam_front`` and ``cam_side``
+    using self-supervised ``SpatialKeypointNet`` encoders (ZERO color thresholds!)
+    and maps concatenated keypoints -> 3D ``(ee, obj, goal)`` via a tiny linear
+    calibration readout, reading ONLY ``(q, qd)`` from robot encoders."""
+
+    def __init__(self, nets, readout_w: np.ndarray, device: str = "cpu"):
+        import torch
+
+        self.nets = list(nets)
+        self.readout_w = np.asarray(readout_w, dtype=np.float64)
+        self.device = torch.device(device)
+        for n in self.nets:
+            n.eval()
+            n.to(self.device)
+
+    def reset(self) -> None:
+        pass
+
+    def acted(self, action) -> None:
+        pass
+
+    def read(self, world: FrankaPandaWorld) -> FrankaState:
+        import torch
+
+        from retroagi.framework.visual_keypoints import _resize_rgb
+
+        img_f, img_s = world.render_cameras()
+        z_parts = []
+        with torch.no_grad():
+            for net, img in zip(self.nets, (img_f, img_s)):
+                xt = torch.from_numpy(_resize_rgb(img, net.img_size)).unsqueeze(0).to(self.device)
+                kps, _ = net.detect(xt)
+                z_parts.append(kps.reshape(-1).cpu().numpy().astype(np.float64))
+        z = np.concatenate([*z_parts, np.array([1.0], dtype=np.float64)])
+        pose7 = z @ self.readout_w  # [ee_x, ee_y, ee_z, obj_x, obj_y, goal_x, goal_y]
+        ee = np.clip(pose7[:3], [0.15, -0.5, 0.02], [0.90, 0.5, 0.70])
+        obj = np.array([np.clip(pose7[3], 0.22, 0.84), np.clip(pose7[4], -0.4, 0.4), 0.032])
+        goal = np.array([np.clip(pose7[5], 0.22, 0.84), np.clip(pose7[6], -0.4, 0.4), 0.032])
+        obs = np.concatenate([world.qpos_arm, world.qvel_arm, ee, obj, goal]).astype(np.float64)
+        return FrankaState(obs=obs, b_scales=(1.0,) * ACT_DIM, decidable=True)

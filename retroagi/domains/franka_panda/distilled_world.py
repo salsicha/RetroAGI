@@ -56,6 +56,20 @@ class FrankaState:
         return np.allclose(self.obs, other.obs, atol=1e-6) and self.b_scales == other.b_scales
 
 
+def franka_push_features(obs: np.ndarray) -> np.ndarray:
+    """Pure-NumPy 32-D geometry-augmented feature vector for Franka's 100%-offline
+    IQL-Chunk motor skill (23-D obs + relative TCP->puck, puck->goal, unit push
+    direction, and behind-puck alignment vector)."""
+    o = np.asarray(obs, dtype=np.float32).reshape(OBS_DIM)
+    d_eo = (o[17:20] - o[14:17]) * 4.0
+    d_og = (o[20:22] - o[17:19]) * 4.0
+    dn = max(float(np.linalg.norm(o[20:22] - o[17:19])), 1e-4)
+    dir_og = (o[20:22] - o[17:19]) / dn
+    behind = o[17:19] - 0.085 * dir_og
+    d_eb = (behind - o[14:16]) * 4.0
+    return np.concatenate([o, d_eo, d_og, dir_og, d_eb]).astype(np.float32)
+
+
 def franka_mode(obs: np.ndarray, contact_dist: float = 0.095) -> int:
     """Contact regime selector: 1 when TCP is within pushing contact of puck, else 0."""
     ee = obs[14:17]
@@ -149,10 +163,10 @@ class OnlineFrankaDynamics:
         self.model = model
         self.rls = MultiChannelRLS.create(
             priors=[[1.0] for _ in range(ACT_DIM)],
-            init_cov=0.06,
+            init_cov=0.04,
             lam=0.985,
-            bounds=([0.55], [1.65]),
-            min_excitation=2e-3,
+            bounds=([0.78], [1.25]),
+            min_excitation=4e-3,
         )
         self.prev_obs: Optional[np.ndarray] = None
         self.prev_u: Optional[np.ndarray] = None
