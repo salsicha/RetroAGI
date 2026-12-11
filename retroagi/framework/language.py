@@ -46,6 +46,8 @@ from .chooser import (
 )
 
 INSTR_WIDTH = 16
+STYLE_WIDTH = 3  # (speed_gain in [0.6, 1.4], softness in [0, 1], clearance in [0, 1])
+DEFAULT_STYLE: Tuple[float, float, float] = (1.0, 0.2, 0.0)
 
 # Canonical high-level semantic intents (8 axes in the instruction embedding)
 SEMANTIC_INTENTS: Tuple[str, ...] = (
@@ -157,6 +159,34 @@ def encode_instruction(text: str) -> np.ndarray:
     return np.concatenate([sem, lex]).astype(np.float32)
 
 
+def encode_motor_style(text: str) -> Tuple[float, float, float]:
+    """Option 4 continuous motor-style vector ``(speed_gain, softness, clearance)``
+    extracted deterministically from natural language for Layer 3 fast skills.
+
+    - ``speed_gain`` in ``[0.65, 1.35]``: scales motor drive / stride speed.
+    - ``softness`` in ``[0.0, 1.0]``: increases joint velocity damping & gentle contact.
+    - ``clearance`` in ``[0.0, 1.0]``: elevates swing foot / TCP lift height.
+    """
+    low = (text or "").lower().strip()
+    if not low:
+        return DEFAULT_STYLE
+    pos = _NEGATION_RE.sub(" ", low)
+    speed_gain = 1.0
+    softness = 0.2
+    clearance = 0.0
+    if any(w in pos for w in ("fast", "quick", "sprint", "rapid", "hurry", "hard", "firm")):
+        speed_gain = 1.28
+        softness = 0.05
+    if any(
+        w in pos for w in ("gentl", "soft", "careful", "cautious", "slow", "delicate", "precise")
+    ):
+        speed_gain = 0.76
+        softness = 0.85
+    if any(w in pos for w in ("high", "lift", "over", "curb", "climb", "clear", "pick")):
+        clearance = 0.90
+    return (float(speed_gain), float(softness), float(clearance))
+
+
 @dataclass(frozen=True)
 class TaskDirective:
     """Structured Layer-0 command compiled from natural language."""
@@ -164,12 +194,15 @@ class TaskDirective:
     text: str
     intent: str = "default"
     embedding: Tuple[float, ...] = field(default_factory=lambda: (0.0,) * INSTR_WIDTH)
+    style: Tuple[float, float, float] = DEFAULT_STYLE
     risk_scale: float = 1.0  # <1 = safer/stricter risk gate; >1 = bolder
     pace_scale: float = 1.0
     prefer_kinds: Tuple[str, ...] = ()
     forbid_kinds: Tuple[str, ...] = ()
     preference_weight: float = 0.65
     goal_xy: Optional[Tuple[float, float]] = None
+    target_object: Optional[str] = None
+    target_pad: Optional[str] = None
     stop_condition: str = "steps"  # "steps", "reached", "cleared_obstacle", "held"
     max_steps: int = 80
 
@@ -184,8 +217,8 @@ _INTENT_TO_KINDS: Dict[str, Tuple[str, ...]] = {
     "cautious": ("fine", "brace", "recover", "careful"),
     "left": ("route_left", "sidestep_left", "left"),
     "right": ("route_right", "sidestep_right", "right"),
-    "high_step": ("high_step", "jump", "leap"),
-    "grasp": ("grasp_carry", "grasp", "pick"),
+    "high_step": ("high_step", "lift_over", "jump", "leap"),
+    "grasp": ("lift_over", "grasp_carry", "grasp", "pick"),
     "hold": ("hold", "brace", "recover", "wait"),
     "push": ("push", "trot", "approach"),
 }
@@ -213,9 +246,14 @@ class InstructionCompiler:
     ) -> TaskDirective:
         raw = (text or "").strip()
         emb = tuple(float(v) for v in encode_instruction(raw))
+        style = encode_motor_style(raw)
         if not raw:
             return TaskDirective(
-                text="", intent="default", embedding=emb, max_steps=default_max_steps
+                text="",
+                intent="default",
+                embedding=emb,
+                style=style,
+                max_steps=default_max_steps,
             )
 
         avail_set = set(available_kinds)
@@ -233,10 +271,21 @@ class InstructionCompiler:
                     )
                     g_xy = spec.get("goal_xy")
                     goal_t = (float(g_xy[0]), float(g_xy[1])) if g_xy is not None else None
+                    st_raw = spec.get("style")
+                    st_t = (
+                        (
+                            float(np.clip(st_raw[0], 0.6, 1.4)),
+                            float(np.clip(st_raw[1], 0.0, 1.0)),
+                            float(np.clip(st_raw[2], 0.0, 1.0)),
+                        )
+                        if isinstance(st_raw, (list, tuple)) and len(st_raw) == 3
+                        else style
+                    )
                     return TaskDirective(
                         text=raw,
                         intent=str(spec.get("intent", "custom")),
                         embedding=emb,
+                        style=st_t,
                         risk_scale=float(np.clip(spec.get("risk_scale", 1.0), 0.15, 3.0)),
                         pace_scale=float(np.clip(spec.get("pace_scale", 1.0), 0.3, 2.5)),
                         prefer_kinds=pref,
@@ -245,6 +294,10 @@ class InstructionCompiler:
                             np.clip(spec.get("preference_weight", 0.65), 0.0, 3.0)
                         ),
                         goal_xy=goal_t,
+                        target_object=(
+                            str(spec["target_object"]) if spec.get("target_object") else None
+                        ),
+                        target_pad=(str(spec["target_pad"]) if spec.get("target_pad") else None),
                         stop_condition=str(spec.get("stop_condition", "steps")),
                         max_steps=int(spec.get("max_steps", default_max_steps)),
                     )
@@ -295,15 +348,30 @@ class InstructionCompiler:
             risk_scale = 1.65
             pace_scale = 1.40
 
-        # 4. Explicit coordinate target "(x, y)" if specified
+        # 4. Explicit coordinate target "(x, y)" and semantic object / target-pad grounding
         goal_xy: Optional[Tuple[float, float]] = None
         cm = _COORD_RE.search(raw)
         if cm is not None:
             goal_xy = (float(cm.group(1)), float(cm.group(2)))
 
+        target_object: Optional[str] = None
+        if any(w in pos_text for w in ("amber", "gold", "yellow", "cube", "block")):
+            target_object = "block"
+        elif any(w in pos_text for w in ("blue", "puck", "cylinder", "disc")):
+            target_object = "puck"
+
+        target_pad: Optional[str] = None
+        if any(w in pos_text for w in ("purple", "violet", "magenta", "alt pad", "second pad")):
+            target_pad = "purple"
+        elif any(w in pos_text for w in ("green", "primary pad", "first pad")):
+            target_pad = "green"
+
         # 5. Stop condition inference for multi-step missions
         stop_cond = "steps"
-        if any(w in pos_text for w in ("reach", "deliver", "into the goal", "to the goal", "pad")):
+        if any(
+            w in pos_text
+            for w in ("reach", "deliver", "place", "into the goal", "to the goal", "pad")
+        ):
             stop_cond = "reached"
         elif any(w in pos_text for w in ("around", "past", "clear", "over the curb", "bypass")):
             stop_cond = "cleared_obstacle"
@@ -321,11 +389,14 @@ class InstructionCompiler:
             text=raw,
             intent=primary,
             embedding=emb,
+            style=style,
             risk_scale=risk_scale,
             pace_scale=pace_scale,
             prefer_kinds=tuple(prefer),
             forbid_kinds=tuple(forbid),
             goal_xy=goal_xy,
+            target_object=target_object,
+            target_pad=target_pad,
             stop_condition=stop_cond,
             max_steps=max_steps,
         )
@@ -420,8 +491,19 @@ class LanguageGuidedChooser:
         if pref_mask.any() and not (allowed & pref_mask).any():
             self.vetoes += 1
 
-        # Score allowed choices: predicted progress/reach + bounded language preference bonus
-        pref_bonus = np.where(pref_mask, d.preference_weight, 0.0)
+        # Score allowed choices: predicted progress/reach + rank-weighted bounded preference bonus
+        pref_ranks = {k: i for i, k in enumerate(d.prefer_kinds)}
+        pref_bonus = np.array(
+            [
+                (
+                    d.preference_weight * (1.45 if pref_ranks[k] == 0 else 0.70)
+                    if k in pref_ranks
+                    else 0.0
+                )
+                for k in kinds
+            ],
+            dtype=np.float64,
+        )
         if not np.isnan(p[:, REACH]).any():
             eff_pace = max(0.05, self.base.pace * d.pace_scale)
             lost = frames_lost(p[:, FRAMES], p[:, PROGRESS], p[:, LOST], eff_pace)
@@ -437,12 +519,15 @@ class LanguageGuidedChooser:
                 )[0]
             )
         else:
-            value = (
+            base_val = (
                 (p[:, PROGRESS] / np.maximum(p[:, FRAMES], MIN_FRAMES)) * d.pace_scale
                 + self.base.point_value * p[:, POINTS]
                 + (p[:, FINISHED] >= 0.5) * 100.0
-                + pref_bonus
             )
+            fin_mask = p[:, FINISHED] >= 0.5
+            non_fin = allowed & ~fin_mask
+            span = max(1.0, float(np.ptp(base_val[non_fin]))) if non_fin.any() else 1.0
+            value = base_val + pref_bonus * span
             best = int(np.argmax(np.where(allowed, value, -np.inf)))
 
         self.last = (options, p, best)
@@ -554,9 +639,11 @@ def _default_step_done(world, state, step: MissionStep, elapsed: int) -> bool:
     if getattr(world, "finished", False):
         return True
     if cond == "reached":
-        # Check object->goal distance if manipulation state, else world.finished
+        # Check object->goal distance (and tabletop placement height for 3D pick-and-place)
         if hasattr(state, "obj") and hasattr(state, "goal"):
-            return float(np.linalg.norm(state.obj[:2] - state.goal[:2])) < 0.068
+            d_xy = float(np.linalg.norm(state.obj[:2] - state.goal[:2]))
+            z_ok = float(state.obj[2]) < 0.065 if len(state.obj) >= 3 else True
+            return d_xy < 0.068 and z_ok
         return bool(getattr(world, "finished", False))
     if cond == "cleared_obstacle":
         if hasattr(state, "obstacle") and len(state.obstacle) >= 4 and state.obstacle[3] > 0.5:
@@ -572,14 +659,21 @@ def _default_step_done(world, state, step: MissionStep, elapsed: int) -> bool:
     return elapsed >= step.max_steps
 
 
-def _inject_instruction(state, embedding: Tuple[float, ...]):
-    """Attach a language embedding onto any state dataclass that declares an
-    ``instruction`` field (Option 2), leaving other domains untouched."""
-    if hasattr(state, "instruction") and hasattr(state, "__dataclass_fields__"):
-        from dataclasses import replace
+def _inject_instruction(
+    state, embedding: Tuple[float, ...], style: Optional[Tuple[float, float, float]] = None
+):
+    """Attach language embedding (Option 2) and continuous motor style (Option 4)
+    onto any state dataclass declaring them, leaving other domains untouched."""
+    if not hasattr(state, "__dataclass_fields__"):
+        return state
+    from dataclasses import replace
 
-        return replace(state, instruction=embedding)
-    return state
+    updates = {}
+    if hasattr(state, "instruction"):
+        updates["instruction"] = embedding
+    if style is not None and hasattr(state, "style"):
+        updates["style"] = style
+    return replace(state, **updates) if updates else state
 
 
 class MissionExecutor:
@@ -646,8 +740,23 @@ class MissionExecutor:
                 break
 
             active_dir = mstep.directive
+            # Multi-object & target-pad grounding before reading state / querying oracle!
+            if (
+                active_dir.target_object is not None or active_dir.target_pad is not None
+            ) and hasattr(world, "select_target"):
+                world.select_target(active_dir.target_object, active_dir.target_pad)
+
+            # Apply explicit coordinate goal override if requested in language
+            if active_dir.goal_xy is not None and hasattr(world, "goal_xyz"):
+                gx, gy = active_dir.goal_xy
+                world.goal_xyz = np.array([gx, gy, float(world.goal_xyz[2])], dtype=np.float64)
+                if hasattr(world, "model") and hasattr(world, "goal_body_id"):
+                    world.model.body_pos[world.goal_body_id] = [gx, gy, 0.003]
+                if hasattr(world, "_read_obs"):
+                    world.obs = world._read_obs()
+
             guided.set_directive(active_dir)
-            st = _inject_instruction(source.read(world), active_dir.embedding)
+            st = _inject_instruction(source.read(world), active_dir.embedding, active_dir.style)
 
             # Query Stage 2 OutcomeNetwork / Edge predictor as physical safety oracle!
             oracle = guided.assess_safety(st)
@@ -663,7 +772,9 @@ class MissionExecutor:
                         default_max_steps=mstep.max_steps,
                     )
                     guided.set_directive(active_dir)
-                    st = _inject_instruction(source.read(world), active_dir.embedding)
+                    st = _inject_instruction(
+                        source.read(world), active_dir.embedding, active_dir.style
+                    )
                     oracle = guided.assess_safety(st)
                     status = "replanned"
                 else:
@@ -672,6 +783,7 @@ class MissionExecutor:
                         text=mstep.instruction,
                         intent="cautious",
                         embedding=tuple(float(v) for v in encode_instruction("proceed cautiously")),
+                        style=encode_motor_style("proceed cautiously"),
                         risk_scale=0.35,
                         pace_scale=0.70,
                         max_steps=mstep.max_steps,
@@ -679,21 +791,16 @@ class MissionExecutor:
                     guided.set_directive(active_dir)
                     status = "vetoed"
 
-            # Apply explicit coordinate goal override if requested in language
-            if active_dir.goal_xy is not None and hasattr(world, "goal_xyz"):
-                gx, gy = active_dir.goal_xy
-                world.goal_xyz = np.array([gx, gy, float(world.goal_xyz[2])], dtype=np.float64)
-                if hasattr(world, "model") and hasattr(world, "goal_body_id"):
-                    world.model.body_pos[world.goal_body_id] = [gx, gy, 0.003]
-
             ctrl.choice = None
             ctrl.event = None
+            if hasattr(ctrl, "_pick_exec") and ctrl._pick_exec is not None:
+                ctrl._pick_exec.reset()
             elapsed = 0
             taken: List[str] = []
             prev_vetoes = guided.vetoes
 
             while elapsed < mstep.max_steps and total_steps < max_total_steps:
-                st = _inject_instruction(source.read(world), active_dir.embedding)
+                st = _inject_instruction(source.read(world), active_dir.embedding, active_dir.style)
                 if hasattr(ctrl, "observe"):
                     ctrl.observe(st)
                 if ctrl.choice is None or ctrl.event is not None:
@@ -709,10 +816,16 @@ class MissionExecutor:
                     status = "died"
                     all_done = False
                     break
-                if check_done(world, st, mstep, elapsed):
+                st_post = _inject_instruction(
+                    source.read(world), active_dir.embedding, active_dir.style
+                )
+                if check_done(world, st_post, mstep, elapsed):
+                    st = st_post
                     break
                 if step_res.over:
+                    st = st_post
                     break
+                st = st_post
 
             step_vetoes += guided.vetoes - prev_vetoes
             if status == "completed" and not check_done(world, st, mstep, elapsed):

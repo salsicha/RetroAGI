@@ -10,7 +10,12 @@ from typing import Dict, Optional, Tuple
 import numpy as np
 
 from retroagi.framework.interfaces import Step
-from retroagi.framework.language import INSTR_WIDTH, encode_instruction
+from retroagi.framework.language import (
+    DEFAULT_STYLE,
+    INSTR_WIDTH,
+    encode_instruction,
+    encode_motor_style,
+)
 from retroagi.framework.online_id import MultiChannelRLS
 from retroagi.framework.world_distill import HybridODEModel
 
@@ -45,6 +50,7 @@ class Go2State:
     b_scales: Tuple[float, ...] = (1.0,) * ACT_DIM
     terrain: Tuple[float, ...] = (0.0, 0.0, 0.0, 2.0, 0.0)  # h_L, h_C, h_R, d_obs, y_obs
     instruction: Tuple[float, ...] = (0.0,) * INSTR_WIDTH
+    style: Tuple[float, float, float] = DEFAULT_STYLE
     y_pos: float = 0.0
     decidable: bool = True
 
@@ -377,6 +383,7 @@ class BlockGo2World:
         self.terrain: Tuple[float, ...] = (0.0, 0.0, 0.0, 2.0, 0.0)
         self.instruction_text: str = ""
         self.instruction: Tuple[float, ...] = (0.0,) * INSTR_WIDTH
+        self.style: Tuple[float, float, float] = DEFAULT_STYLE
         self._instr_intent: str = "default"
         self.progress = 0.0
         self.over = False
@@ -422,14 +429,25 @@ class BlockGo2World:
         self.y_pos = 0.0
         self.instruction_text = ""
         self.instruction = (0.0,) * INSTR_WIDTH
+        self.style = DEFAULT_STYLE
         self._instr_intent = "default"
         if self.kind == "obstacles":
             self.obstacles = sample_go2_obstacles(self._rng)
-        elif self.kind == "instructed":
-            idx = int(self._rng.integers(0, len(GO2_INSTRUCTION_TEMPLATES)))
-            text, intent = GO2_INSTRUCTION_TEMPLATES[idx]
+        elif self.kind in ("instructed", "instructed_dir"):
+            pool = (
+                [
+                    t
+                    for t in GO2_INSTRUCTION_TEMPLATES
+                    if t[1] in ("left", "right", "cautious", "high_step")
+                ]
+                if self.kind == "instructed_dir"
+                else list(GO2_INSTRUCTION_TEMPLATES)
+            )
+            idx = int(self._rng.integers(0, len(pool)))
+            text, intent = pool[idx]
             self.instruction_text = text
             self.instruction = tuple(float(v) for v in encode_instruction(text))
+            self.style = encode_motor_style(text)
             self._instr_intent = intent
             if intent == "high_step":
                 h = float(self._rng.uniform(0.024, 0.030))
@@ -502,13 +520,13 @@ class BlockGo2World:
 
         r = go2_step_reward(self.obs, u_eff)
         self.score += r
-        # Instruction-conditioned progress for Option 2 Stage 2 supervision
+        # Instruction-conditioned progress for crisp Option 2 Stage 2 supervision
         if self._instr_intent == "left":
-            prog_val = self.y_pos * 45.0 + self.x_pos * 15.0
+            prog_val = self.y_pos * 180.0 + self.x_pos * 10.0
         elif self._instr_intent == "right":
-            prog_val = -self.y_pos * 45.0 + self.x_pos * 15.0
+            prog_val = -self.y_pos * 180.0 + self.x_pos * 10.0
         elif self._instr_intent == "cautious":
-            prog_val = self.x_pos * 18.0 + (float(self.obs[0]) - 0.18) * 35.0
+            prog_val = (float(self.obs[0]) - 0.16) * 140.0 + self.x_pos * 12.0
         else:
             prog_val = self.x_pos * 25.0
         self.progress = max(self.progress, prog_val)
@@ -536,6 +554,7 @@ class BlockGo2World:
             self.terrain,
             self.instruction_text,
             self.instruction,
+            self.style,
             self._instr_intent,
             self.progress,
             self.over,
@@ -558,6 +577,7 @@ class BlockGo2World:
             self.terrain,
             self.instruction_text,
             self.instruction,
+            self.style,
             self._instr_intent,
             self.progress,
             self.over,

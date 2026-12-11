@@ -171,7 +171,13 @@ def distill_go2_fast_skill_offline(
                 bw.seed = int(rng.integers(0, 100_000))
                 bw.reset()
             scales = tuple(float(v) for v in rng.uniform(0.80, 1.25, ACT_DIM))
-            st_clean = Go2State(obs=bw.obs.copy(), b_scales=scales)
+            # Sample continuous Option 4 motor style (speed_gain, softness, clearance)
+            style = (
+                float(rng.uniform(0.72, 1.32)),
+                float(rng.uniform(0.0, 0.92)),
+                float(rng.uniform(0.0, 0.95)),
+            )
+            st_clean = Go2State(obs=bw.obs.copy(), b_scales=scales, style=style)
             ctrl.start(type("C", (), {"kind": kind, "hold": hold})(), st_clean)
             u_tgt = ctrl.press(st_clean)
 
@@ -179,7 +185,7 @@ def distill_go2_fast_skill_offline(
             obs_n[1:5] += rng.normal(0.0, 0.015, 4)
             obs_n[5:17] += rng.normal(0.0, 0.02, 12)
             obs_n[17:23] += rng.normal(0.0, 0.04, 6)
-            X.append(go2_skill_features(Go2State(obs=obs_n, b_scales=scales), kind))
+            X.append(go2_skill_features(Go2State(obs=obs_n, b_scales=scales, style=style), kind))
             Y.append(u_tgt)
             bw.step(u_tgt)
             got += 1

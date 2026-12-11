@@ -38,13 +38,15 @@ CHOICES = (
 
 
 def go2_skill_features(state: Go2State, kind: str) -> np.ndarray:
-    """Compact 56-D pure-NumPy feature vector for Unitree Go2's unified 12-DOF
-    compiled fast skill (37-D IMU+joints+phase + 12-D RLS + 7-D gait mode)."""
+    """Compact 59-D pure-NumPy feature vector for Unitree Go2's unified 12-DOF
+    compiled fast skill (37-D IMU+joints+phase + 12-D RLS + 3-D Option 4 motor
+    style + 7-D gait mode)."""
     obs = state.obs
     return np.concatenate(
         [
             obs.astype(np.float32),
             np.asarray(state.b_scales, dtype=np.float32),
+            np.asarray(state.style, dtype=np.float32),
             np.array([1.0 if kind == k else 0.0 for k in KINDS], dtype=np.float32),
         ]
     ).astype(np.float32)
@@ -112,7 +114,15 @@ class Controller:
 
         scales_tup = self.online.b_scales if self.online is not None else state.b_scales
         if self._fast_exec is not None:
-            st_eff = Go2State(obs=state.obs, b_scales=scales_tup, decidable=state.decidable)
+            st_eff = Go2State(
+                obs=state.obs,
+                b_scales=scales_tup,
+                terrain=state.terrain,
+                instruction=state.instruction,
+                style=state.style,
+                y_pos=state.y_pos,
+                decidable=state.decidable,
+            )
             u = np.asarray(
                 self._fast_exec.act(go2_skill_features(st_eff, kind)), dtype=np.float64
             ).reshape(ACT_DIM)
@@ -124,43 +134,64 @@ class Controller:
                 if self._trot_exec is not None
                 else np.zeros(ACT_DIM, dtype=np.float64)
             )
-            # Extract roll/pitch from IMU quaternion for gentle stabilization modulation
+            # Extract roll/pitch from IMU quaternion for stabilization modulation
             qw, qx, qy, qz = float(obs[1]), float(obs[2]), float(obs[3]), float(obs[4])
             roll = 2.0 * (qw * qx + qy * qz)
             pitch = 2.0 * (qw * qy - qz * qx)
+            qd = obs[23:35]
             stab = np.zeros(ACT_DIM, dtype=np.float64)
             for li in range(4):
                 stab[li * 3 + 0] = -0.35 * roll
                 stab[li * 3 + 1] = -0.25 * pitch
 
+            # Option 4 continuous language motor style: (speed_gain, softness, clearance)
+            speed_g, softness, clearance = (
+                float(state.style[0]),
+                float(state.style[1]),
+                float(state.style[2]),
+            )
+            amp_mod = float(np.clip(0.90 + 0.14 * (speed_g - 1.0) - 0.10 * softness, 0.72, 1.12))
+            damp_term = -0.018 * softness * qd
+            extra_stab = 0.22 * softness * stab
+
             phi = math.atan2(float(obs[35]), float(obs[36]))
             if kind == "trot":
-                u = (0.96 * u_base + 0.22 * stab) / scales
+                u = (0.96 * amp_mod * u_base + 0.22 * stab + extra_stab + damp_term) / scales
             elif kind == "sprint":
-                u = (1.06 * u_base + 0.18 * stab) / scales
+                u = (1.06 * amp_mod * u_base + 0.18 * stab + extra_stab + damp_term) / scales
             elif kind == "high_step":
                 # Swing calf lift + stance extension to clear 2.4-3.2 cm curbs cleanly
-                u = 0.88 * u_base + 0.35 * stab
+                clr = max(0.75, clearance)
+                u = 0.88 * amp_mod * u_base + 0.35 * stab + extra_stab + damp_term
                 for li, ph in enumerate((phi, phi + math.pi, phi + math.pi, phi)):
                     s_ph, c_ph = math.sin(ph), math.cos(ph)
                     if s_ph > 0.0:
-                        u[li * 3 + 1] += 0.12 * c_ph
-                        u[li * 3 + 2] -= 0.12 * s_ph
+                        u[li * 3 + 1] += 0.12 * clr * c_ph
+                        u[li * 3 + 2] -= 0.12 * clr * s_ph
                     else:
-                        u[li * 3 + 2] += 0.15 * (-s_ph)
+                        u[li * 3 + 2] += 0.15 * clr * (-s_ph)
                 u = u / scales
             elif kind in ("sidestep_left", "sidestep_right"):
                 # Coordinated hip abduction/adduction gait to sidestep tall crates
                 sgn = 1.0 if kind == "sidestep_left" else -1.0
-                u = 0.94 * u_base + 0.28 * stab
+                u = 0.94 * amp_mod * u_base + 0.28 * stab + extra_stab + damp_term
                 for li, ph in enumerate((phi, phi + math.pi, phi + math.pi, phi)):
                     s_ph = math.sin(ph)
                     u[li * 3 + 0] += sgn * (0.42 if s_ph > 0.0 else -0.20)
                 u = u / scales
             elif kind == "brace":
-                u = (0.85 * u_base + 0.35 * stab) / scales
+                u = (0.85 * amp_mod * u_base + 0.35 * stab + extra_stab + damp_term) / scales
             else:  # recover
-                u = (0.75 * u_base + 0.65 * stab) / scales
+                u = (0.75 * u_base + 0.65 * stab + damp_term) / scales
+
+            # Continuous swing-phase clearance modulation on non-high_step gaits when requested
+            if kind != "high_step" and clearance > 0.15:
+                for li, ph in enumerate((phi, phi + math.pi, phi + math.pi, phi)):
+                    s_ph = math.sin(ph)
+                    if s_ph > 0.0:
+                        u[li * 3 + 2] -= 0.10 * clearance * s_ph / scales[li * 3 + 2]
+                    else:
+                        u[li * 3 + 2] += 0.12 * clearance * (-s_ph) / scales[li * 3 + 2]
 
         u = np.clip(u, -u_max, u_max).astype(np.float32)
 
