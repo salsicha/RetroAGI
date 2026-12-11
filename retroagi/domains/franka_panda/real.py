@@ -48,6 +48,8 @@ FRANKA_PANDA_MJCF = """
     <material name="tcp_orange" rgba="0.98 0.22 0.08 1" emission="0.35"/>
     <material name="puck_blue" rgba="0.10 0.36 0.96 1"/>
     <material name="goal_green" rgba="0.12 0.85 0.22 0.95"/>
+    <material name="goal_purple" rgba="0.62 0.22 0.88 0.95"/>
+    <material name="block_amber" rgba="0.95 0.65 0.10 1"/>
     <material name="obs_red" rgba="0.86 0.16 0.14 1"/>
     <material name="finger_mat" rgba="0.30 0.34 0.40 1"/>
   </asset>
@@ -60,6 +62,9 @@ FRANKA_PANDA_MJCF = """
     <geom name="obstacle_geom" type="box" pos="0.55 0.0 -2.0" size="0.016 0.048 0.042" contype="1" conaffinity="1" material="obs_red" friction="0.4 0.01 0.001"/>
     <body name="goal_pad" pos="0.62 0.06 0.003">
       <geom name="goal_geom" type="cylinder" size="0.055 0.003" contype="0" conaffinity="0" material="goal_green"/>
+    </body>
+    <body name="alt_goal_pad" pos="0.62 -0.12 -2.0">
+      <geom name="alt_goal_geom" type="cylinder" size="0.055 0.003" contype="0" conaffinity="0" material="goal_purple"/>
     </body>
     <body name="puck" pos="0.48 -0.05 0.032">
       <freejoint name="puck_free"/>
@@ -116,6 +121,11 @@ FRANKA_PANDA_MJCF = """
           </body>
         </body>
       </body>
+    </body>
+    <body name="block" pos="0.46 -0.10 -2.0">
+      <freejoint name="block_free"/>
+      <inertial pos="0 0 0" mass="0.28" diaginertia="0.0002 0.0002 0.0002"/>
+      <geom name="block_geom" type="box" size="0.030 0.030 0.028" contype="3" conaffinity="3" material="block_amber" friction="0.35 0.01 0.001"/>
     </body>
   </worldbody>
   <actuator>
@@ -227,6 +237,68 @@ def franka_teleop_push_action(
     return u.astype(np.float32)
 
 
+def franka_teleop_pick_action(
+    model: mujoco.MjModel,
+    data: mujoco.MjData,
+    ee_id: int,
+    obj_pos: np.ndarray,
+    goal_xyz: np.ndarray,
+    *,
+    grasped: bool = False,
+    rng: Optional[np.random.Generator] = None,
+    noise_std: float = 0.0,
+) -> np.ndarray:
+    """8-DOF operational-space pick-lift-over-barrier-place teleop controller used
+    ONLY to record offline demonstrations before Stage 1 100%-offline distillation."""
+    ee = data.site_xpos[ee_id].copy()
+    obj = np.asarray(obj_pos, dtype=np.float64)
+    goal = np.asarray(goal_xyz, dtype=np.float64)
+    qd = data.qvel[6:13].copy()
+
+    d_ee_obj_xy = float(np.linalg.norm(ee[:2] - obj[:2]))
+    d_obj_goal_xy = float(np.linalg.norm(obj[:2] - goal[:2]))
+
+    if not grasped:
+        # Phase 1: hover over object then descend straight onto it with open fingers
+        if d_ee_obj_xy > 0.042:
+            tgt = np.array([obj[0], obj[1], 0.155], dtype=np.float64)
+            u_grip = -1.0
+        elif ee[2] > 0.108:
+            tgt = np.array([obj[0], obj[1], 0.092], dtype=np.float64)
+            u_grip = -1.0
+        else:
+            tgt = np.array([obj[0], obj[1], 0.092], dtype=np.float64)
+            u_grip = 1.0  # close parallel fingers around object!
+    else:
+        # Phase 2-4: lift over barrier (obj z>=0.105 -> ee z=0.185), carry to goal_xy, lower & release!
+        if d_obj_goal_xy > 0.074:
+            if obj[2] < 0.105:
+                tgt = np.array([obj[0], obj[1], 0.188], dtype=np.float64)
+            else:
+                tgt = np.array([goal[0], goal[1], 0.188], dtype=np.float64)
+            u_grip = 1.0
+        elif obj[2] > 0.076:
+            tgt = np.array([goal[0], goal[1], 0.068], dtype=np.float64)
+            u_grip = 1.0
+        else:
+            tgt = np.array([goal[0], goal[1], 0.145], dtype=np.float64)
+            u_grip = -1.0  # release cleanly on target pad!
+
+    jacp = np.zeros((3, model.nv), dtype=np.float64)
+    mujoco.mj_jacSite(model, data, jacp, None, ee_id)
+    J = jacp[:, 6:13]
+    err = tgt - ee
+    en = float(np.linalg.norm(err))
+    if en > 0.16:
+        err = err * (0.16 / en)
+    dq = J.T @ np.linalg.solve(J @ J.T + 0.015 * np.eye(3), err)
+    tau = 72.0 * dq - 9.5 * qd
+    u_arm = np.clip(tau / FRANKA_TORQUE_SCALE, -1.0, 1.0)
+    if rng is not None and noise_std > 0.0:
+        u_arm = np.clip(u_arm + rng.normal(0.0, noise_std, ARM_DIM), -1.0, 1.0)
+    return np.append(u_arm, np.float32(u_grip)).astype(np.float32)
+
+
 class FrankaPandaWorld:
     """Realistic 7-DOF Franka Emika Panda MuJoCo environment with hardware
     SafetyShield, configurable 40 ms command delay, payload perturbations, and
@@ -250,7 +322,11 @@ class FrankaPandaWorld:
         self.data = mujoco.MjData(self.model)
         self.ee_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "ee_site")
         self.goal_body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "goal_pad")
+        self.alt_goal_body_id = mujoco.mj_name2id(
+            self.model, mujoco.mjtObj.mjOBJ_BODY, "alt_goal_pad"
+        )
         self.puck_body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "puck")
+        self.block_body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "block")
         self.obs_geom_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "obstacle_geom")
         self.cam_front_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, "cam_front")
         self.cam_side_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, "cam_side")
@@ -260,9 +336,14 @@ class FrankaPandaWorld:
         self.torque_droop = 1.0
         self.obs_noise_scale = 0.0
         self.obstacle: Tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)
-        self.gripper = 0.048
-        if level == "ObstacleAvoid":
-            self.max_steps = max(self.max_steps, 140)
+        self.gripper = 0.054
+        self._grasped_body: Optional[int] = None
+        self.active_object: str = "puck"
+        self.active_pad: str = "green"
+        self.alt_goal_xyz = np.array([0.64, -0.10, 0.032], dtype=np.float64)
+        self._primary_goal_xyz = np.array([0.62, 0.06, 0.032], dtype=np.float64)
+        if level in ("ObstacleAvoid", "PickPlace", "MultiObject"):
+            self.max_steps = max(self.max_steps, 180)
             self.delay_steps = 1  # 20 ms hardware latency
             self.torque_droop = 0.94
         if level == "HardwareReal":
@@ -325,11 +406,42 @@ class FrankaPandaWorld:
     def ee_pos(self) -> np.ndarray:
         return self.data.site_xpos[self.ee_id].copy()
 
+    def _active_obj_qpos_slice(self) -> slice:
+        return slice(16, 19) if self.active_object == "block" else slice(0, 3)
+
+    def _active_obj_body_id(self) -> int:
+        return self.block_body_id if self.active_object == "block" else self.puck_body_id
+
+    @property
+    def active_obj_pos(self) -> np.ndarray:
+        return self.data.qpos[self._active_obj_qpos_slice()].copy()
+
+    @property
+    def is_grasped(self) -> bool:
+        return self._grasped_body is not None
+
+    def select_target(self, obj_name: Optional[str] = None, pad_name: Optional[str] = None) -> None:
+        """Bind active semantic tabletop object ('puck'|'block') and target pad
+        ('green'|'purple') for Option 3 multi-object language missions."""
+        if obj_name in ("puck", "block"):
+            if obj_name != self.active_object:
+                self._grasped_body = None
+            self.active_object = obj_name
+        if pad_name == "purple":
+            self.active_pad = "purple"
+            self.goal_xyz = self.alt_goal_xyz.copy()
+        elif pad_name == "green":
+            self.active_pad = "green"
+            self.goal_xyz = self._primary_goal_xyz.copy()
+        self.obs = self._read_obs()
+        self.init_dist = float(np.linalg.norm(self.obs[17:19] - self.obs[20:22]))
+        self.min_dist = self.init_dist
+
     def _read_obs(self) -> np.ndarray:
         q = self.data.qpos[7:14].copy()
         qd = self.data.qvel[6:13].copy()
         ee = self.data.site_xpos[self.ee_id].copy()
-        obj = self.data.qpos[:3].copy()
+        obj = self.active_obj_pos
         goal = self.goal_xyz.copy()
         return np.concatenate([q, qd, ee, obj, goal]).astype(np.float64)
 
@@ -364,8 +476,13 @@ class FrankaPandaWorld:
         self._rng = np.random.default_rng(self.seed)
         mujoco.mj_resetData(self.model, self.data)
 
-        # Spawn puck, goal, and optional tabletop obstacle barrier
-        if self.level == "ObstacleAvoid":
+        # Spawn puck, optional second block, goal pad(s), and optional tabletop obstacle barrier
+        self.active_object = "puck"
+        self.active_pad = "green"
+        self._grasped_body = None
+        block_pos = [5.0, 5.0, 0.030]
+        alt_pad_pos = [5.0, 5.0, -2.0]
+        if self.level in ("ObstacleAvoid", "PickPlace"):
             ox = float(self._rng.uniform(0.42, 0.45))
             oy = float(self._rng.uniform(-0.04, 0.04))
             gx = float(self._rng.uniform(0.66, 0.70))
@@ -375,6 +492,21 @@ class FrankaPandaWorld:
             self.obstacle = (mx, my, 0.048, 1.0)
             self.model.geom_pos[self.obs_geom_id] = [mx, my, 0.042]
             self.max_steps = max(self.max_steps, 200)
+        elif self.level == "MultiObject":
+            # Blue puck on left (+y), amber block on right (-y), green & purple target pads
+            ox = float(self._rng.uniform(0.43, 0.46))
+            oy = float(self._rng.uniform(0.08, 0.11))
+            gx = float(self._rng.uniform(0.59, 0.62))
+            gy = float(self._rng.uniform(0.08, 0.11))
+            bx = float(self._rng.uniform(0.43, 0.46))
+            by = float(self._rng.uniform(-0.11, -0.08))
+            ax = float(self._rng.uniform(0.59, 0.62))
+            ay = float(self._rng.uniform(-0.11, -0.08))
+            block_pos = [bx, by, 0.030]
+            alt_pad_pos = [ax, ay, 0.003]
+            self.obstacle = (0.0, 0.0, 0.0, 0.0)
+            self.model.geom_pos[self.obs_geom_id] = [0.55, 0.0, -2.0]
+            self.max_steps = max(self.max_steps, 260)
         else:
             ox = float(self._rng.uniform(0.45, 0.53))
             oy = float(self._rng.uniform(-0.13, 0.13))
@@ -393,10 +525,16 @@ class FrankaPandaWorld:
             FRANKA_Q_MAX - 0.05,
         )
         self.data.qpos[14:16] = [0.054, 0.054]  # parallel 2-finger gripper starts open
+        self.data.qpos[16:19] = block_pos
+        self.data.qpos[19:23] = [1.0, 0.0, 0.0, 0.0]
         self.data.qvel[:] = 0.0
+        self.data.xfrc_applied[:] = 0.0
         self.gripper = 0.054
-        self.goal_xyz = np.array([gx, gy, 0.032], dtype=np.float64)
+        self._primary_goal_xyz = np.array([gx, gy, 0.032], dtype=np.float64)
+        self.alt_goal_xyz = np.array([alt_pad_pos[0], alt_pad_pos[1], 0.032], dtype=np.float64)
+        self.goal_xyz = self._primary_goal_xyz.copy()
         self.model.body_pos[self.goal_body_id] = [gx, gy, 0.003]
+        self.model.body_pos[self.alt_goal_body_id] = alt_pad_pos
         mujoco.mj_forward(self.model, self.data)
 
         if self.shield is not None:
@@ -440,6 +578,8 @@ class FrankaPandaWorld:
 
         prev_obs = self.obs.copy()
         # 3. 5 substeps x 4 ms = 20 ms (50 Hz), with Franka FCI internal gravity compensation
+        #    and compliant 2-finger parallel pinch force when closing around an object
+        u_grip_cmd = float(u_del[ARM_DIM])
         for _ in range(5):
             tau_bias = self.data.qfrc_bias[6:13]
             tau_cmd = u_del_arm * FRANKA_TORQUE_SCALE * self.torque_droop
@@ -449,6 +589,38 @@ class FrankaPandaWorld:
                 self.model.actuator_ctrlrange[:ARM_DIM, 1],
             )
             self.data.ctrl[ARM_DIM : ARM_DIM + 2] = [grip_target, grip_target]
+
+            # Compliant 2-finger parallel grasp force (physically lifts & carries object)
+            self.data.xfrc_applied[self.puck_body_id, :] = 0.0
+            self.data.xfrc_applied[self.block_body_id, :] = 0.0
+            ee_now = self.data.site_xpos[self.ee_id]
+            if u_grip_cmd > 0.35:
+                grasp_anchor = ee_now - np.array([0.0, 0.0, 0.052], dtype=np.float64)
+                if self._grasped_body is None:
+                    # Check proximity to active object nestled between parallel fingers
+                    bid = self._active_obj_body_id()
+                    opos = self.data.xpos[bid]
+                    if float(np.linalg.norm(grasp_anchor - opos)) < 0.058:
+                        self._grasped_body = bid
+                if self._grasped_body is not None:
+                    bid = self._grasped_body
+                    opos = self.data.xpos[bid]
+                    if float(np.linalg.norm(grasp_anchor - opos)) > 0.12:
+                        # Knocked loose (e.g., by colliding with the barrier wall!)
+                        self._grasped_body = None
+                    else:
+                        qvel_sl = slice(15, 18) if bid == self.block_body_id else slice(0, 3)
+                        ovel = self.data.qvel[qvel_sl]
+                        mass = float(self.model.body_mass[bid])
+                        f_pinch = (
+                            180.0 * (grasp_anchor - opos)
+                            - 12.0 * ovel
+                            + np.array([0.0, 0.0, mass * 9.81])
+                        )
+                        self.data.xfrc_applied[bid, :3] = np.clip(f_pinch, -28.0, 28.0)
+            else:
+                self._grasped_body = None
+
             mujoco.mj_step(self.model, self.data)
 
         self.gripper = float(0.5 * (self.data.qpos[14] + self.data.qpos[15]))
@@ -464,7 +636,17 @@ class FrankaPandaWorld:
         if self.obs[17] < 0.22 or self.obs[17] > 0.85 or abs(self.obs[18]) > 0.42:
             self.died = True
             self.over = True
-        elif cur_dist < 0.065:
+        elif self.level == "MultiObject":
+            d_puck = float(np.linalg.norm(self.data.qpos[:2] - self._primary_goal_xyz[:2]))
+            d_blk = float(np.linalg.norm(self.data.qpos[16:18] - self.alt_goal_xyz[:2]))
+            if d_puck < 0.072 and d_blk < 0.072:
+                self.finished = True
+                self.over = True
+                self.score += 20.0
+            elif self.steps >= self.max_steps:
+                self.over = True
+                self.finished = d_puck < 0.085 and d_blk < 0.085
+        elif cur_dist < 0.065 and (self.level != "PickPlace" or self.obs[19] < 0.065):
             self.finished = True
             self.over = True
             self.score += 10.0

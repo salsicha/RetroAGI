@@ -18,7 +18,7 @@ Pipeline (ZERO online RL on the target robot!):
 import argparse
 import time
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 import numpy as np
 
@@ -39,14 +39,17 @@ from .distilled_world import (
     DistilledFrankaModel,
     FrankaState,
     franka_mode,
+    franka_pick_features,
     franka_push_features,
     franka_step_reward,
 )
-from .real import FrankaPandaWorld, franka_teleop_push_action
+from .real import FrankaPandaWorld, franka_teleop_pick_action, franka_teleop_push_action
 
 DEFAULT_DATASET_PATH = Path("artifacts/franka_panda/offline_dataset.npz")
+DEFAULT_PICK_DATASET_PATH = Path("artifacts/franka_panda/offline_pick_dataset.npz")
 DEFAULT_WORLD_PATH = Path("artifacts/franka_panda/distilled_world.json")
 DEFAULT_PUSH_SKILL_PATH = Path("artifacts/franka_panda/push_skill.json")
+DEFAULT_PICK_SKILL_PATH = Path("artifacts/franka_panda/pick_skill.json")
 DEFAULT_FAST_SKILL_PATH = Path("artifacts/franka_panda/fast_skill.json")
 
 
@@ -201,22 +204,128 @@ def distill_franka_world_offline(ds: dict) -> Tuple[DistilledFrankaModel, dict]:
     return model, stats
 
 
+def collect_offline_franka_pick_dataset(
+    n_episodes: int = 320,
+    max_steps: int = 150,
+    seed: int = 1000,
+    out_path: Path = DEFAULT_PICK_DATASET_PATH,
+) -> Tuple[dict, dict]:
+    """Record fixed offline 8-DOF pick-lift-over-barrier-place logs on
+    ``PickPlace`` & full 2-object sequential ``MultiObject``, persist to
+    ``.npz``, and CLOSE MuJoCo."""
+    t0 = time.perf_counter()
+    rng = np.random.default_rng(seed)
+    S, A, R, NS, D = [], [], [], [], []
+    successes = 0
+    attempts = 0
+
+    def _run_segment(env: FrankaPandaWorld, noise: float, budget: int) -> bool:
+        ok = False
+        for _ in range(budget):
+            feat0 = franka_pick_features(env.obs, env.gripper)
+            prev_obs = env.obs.copy()
+            u = franka_teleop_pick_action(
+                env.model,
+                env.data,
+                env.ee_id,
+                env.active_obj_pos,
+                env.goal_xyz,
+                grasped=env.is_grasped,
+                rng=rng,
+                noise_std=noise,
+            )
+            step = env.step(u)
+            feat1 = franka_pick_features(env.obs, env.gripper)
+            r = franka_step_reward(prev_obs, env.obs, u[:ARM_DIM].astype(np.float64))
+            cur_d = float(np.linalg.norm(env.obs[17:19] - env.obs[20:22]))
+            if env.is_grasped:
+                if cur_d > 0.052:
+                    r += 0.6 + 2.0 * min(max(0.0, float(env.obs[19]) - 0.04), 0.14)
+                else:
+                    r += 1.2 + 4.0 * (float(prev_obs[19]) - float(env.obs[19]))
+            placed = (
+                cur_d < 0.072
+                and float(env.obs[19]) < 0.075
+                and (not env.is_grasped or step.finished)
+            )
+            if placed:
+                r += 15.0
+                ok = True
+            S.append(feat0)
+            A.append(u)
+            R.append(float(r))
+            NS.append(feat1)
+            D.append(1.0 if (placed or step.died) else 0.0)
+            if placed or step.over:
+                break
+        return ok
+
+    w_pp = FrankaPandaWorld("PickPlace", seed=seed, max_steps=max_steps, use_safety_shield=True)
+    w_mo = FrankaPandaWorld("MultiObject", seed=seed + 500, max_steps=280, use_safety_shield=True)
+    try:
+        for ep in range(n_episodes):
+            use_mo = ep % 2 == 1
+            p = ep / max(1, n_episodes)
+            noise = 0.025 if p < 0.80 else 0.09
+            if not use_mo:
+                w_pp.reset(seed=seed + ep)
+                attempts += 1
+                successes += int(_run_segment(w_pp, noise, max_steps))
+            else:
+                w_mo.reset(seed=seed + ep)
+                order = (
+                    [("puck", "green"), ("block", "purple")]
+                    if (ep // 2) % 2 == 0
+                    else [("block", "purple"), ("puck", "green")]
+                )
+                for obj_n, pad_n in order:
+                    w_mo.select_target(obj_n, pad_n)
+                    attempts += 1
+                    successes += int(_run_segment(w_mo, noise, 130))
+                    if w_mo.over:
+                        break
+    finally:
+        w_pp.close()
+        w_mo.close()
+
+    ds = {
+        "obs": np.asarray(S, dtype=np.float32),
+        "act": np.asarray(A, dtype=np.float32),
+        "rew": np.asarray(R, dtype=np.float32),
+        "next_obs": np.asarray(NS, dtype=np.float32),
+        "done": np.asarray(D, dtype=np.float32),
+    }
+    save_offline_dataset(out_path, ds["obs"], ds["act"], ds["rew"], ds["next_obs"], ds["done"])
+    return ds, {
+        "episodes": n_episodes,
+        "segments": attempts,
+        "transitions": int(len(S)),
+        "success_rate": float(successes / max(1, attempts)),
+        "collect_s": float(time.perf_counter() - t0),
+    }
+
+
 def distill_franka_fast_skill_offline(
     model: DistilledFrankaModel,
     push_skill: CompiledSkillPolicy,
     *,
-    n_samples: int = 32_000,
+    pick_skill: Optional[CompiledSkillPolicy] = None,
+    n_samples: int = 44_000,
     seed: int = 42,
 ) -> Tuple[CompiledSkillPolicy, dict]:
-    """Compile all 4 macro manipulation skills + 7-D RLS scales + latency/sensor
-    DR into one unified pure-NumPy 7-DOF MLP purely inside BlockFrankaWorld."""
+    """Compile all 8 macro manipulation skills + 7-D RLS scales + Option 4 motor
+    style + latency/sensor DR into one pure-NumPy 8-DOF MLP inside BlockFrankaWorld."""
     rng = np.random.default_rng(seed)
     X, Y = [], []
-    ctrl = Controller(model, online_id=False, push_skill=push_skill)
+    ctrl = Controller(model, online_id=False, push_skill=push_skill, pick_skill=pick_skill)
 
-    per_kind = max(1000, n_samples // len(CHOICES))
+    per_kind = max(1200, n_samples // len(CHOICES))
     for kind, hold in CHOICES:
-        bw_kind = "obstacle" if kind in ("route_left", "route_right", "grasp_carry") else "level"
+        bw_kind = (
+            "obstacle"
+            if kind in ("route_left", "route_right", "lift_over", "grasp_carry")
+            else "level"
+        )
         bw = BlockFrankaWorld(model, seed=int(rng.integers(0, 10_000)), kind=bw_kind, noisy=True)
         got = 0
         while got < per_kind:
@@ -225,8 +334,17 @@ def distill_franka_fast_skill_offline(
                 bw.kind = "obstacle" if rng.random() < 0.55 else "level"
                 bw.reset()
             scales = tuple(float(v) for v in rng.uniform(0.70, 1.35, ARM_DIM))
+            style = (
+                float(rng.uniform(0.72, 1.32)),
+                float(rng.uniform(0.0, 0.90)),
+                float(rng.uniform(0.0, 0.95)),
+            )
             st_clean = FrankaState(
-                obs=bw.obs.copy(), b_scales=scales, obstacle=bw.obstacle, gripper=bw.gripper
+                obs=bw.obs.copy(),
+                b_scales=scales,
+                obstacle=bw.obstacle,
+                gripper=bw.gripper,
+                style=style,
             )
             ctrl.start(type("C", (), {"kind": kind, "hold": hold})(), st_clean)
             u_target = ctrl.press(st_clean)
@@ -237,7 +355,11 @@ def distill_franka_fast_skill_offline(
             obs_noisy[7:14] += rng.normal(0.0, 0.04, 7)
             obs_noisy[14:20] += rng.normal(0.0, 0.008, 6)  # ~8 mm 3D camera jitter
             st_noisy = FrankaState(
-                obs=obs_noisy, b_scales=scales, obstacle=bw.obstacle, gripper=bw.gripper
+                obs=obs_noisy,
+                b_scales=scales,
+                obstacle=bw.obstacle,
+                gripper=bw.gripper,
+                style=style,
             )
 
             X.append(franka_skill_features(st_noisy, kind))
@@ -327,10 +449,47 @@ def main(argv=None) -> int:
         f"-> {DEFAULT_PUSH_SKILL_PATH} | K={mstats['chunk_len']} | actor_mse={mstats['actor_mse']:.5f} | {mstats['ms_per_step']:.4f} ms/step"
     )
 
-    fast_skill, fstats = distill_franka_fast_skill_offline(model, push_skill, seed=args.seed + 42)
+    pick_ds, pstats = (
+        (load_offline_dataset(DEFAULT_PICK_DATASET_PATH), None)
+        if args.skip_collect and DEFAULT_PICK_DATASET_PATH.exists()
+        else collect_offline_franka_pick_dataset(n_episodes=280, seed=args.seed + 1000)
+    )
+    if pstats is not None:
+        print(
+            f"Recorded offline Franka PickPlace dataset ({pstats['collect_s']:.1f}s) -> {DEFAULT_PICK_DATASET_PATH} | "
+            f"{pstats['transitions']} transitions | log_success={pstats['success_rate']*100:.1f}%"
+        )
+    pick_skill, pkstats = distill_offline_iql_chunked_skill(
+        pick_ds["obs"],
+        pick_ds["act"],
+        pick_ds["rew"],
+        pick_ds["next_obs"],
+        pick_ds["done"],
+        act_scale=1.0,
+        chunk_len=1,
+        expectile=0.70,
+        beta=0.15,
+        ret_temp=0.0,
+        top_percentile=0.0,
+        actor_hidden=256,
+        iql_steps=1500,
+        actor_steps=10000,
+        obs_noise_std=0.003,
+        seed=args.seed + 7,
+        verbose=True,
+    )
+    pick_skill.save(DEFAULT_PICK_SKILL_PATH)
+    print(
+        f"Distilled Offline IQL-Chunk Pick-Lift-Place Skill ({pkstats['total_train_s']:.1f}s, online_queries={pkstats['online_env_queries']}) "
+        f"-> {DEFAULT_PICK_SKILL_PATH} | K={pkstats['chunk_len']} | actor_mse={pkstats['actor_mse']:.5f} | {pkstats['ms_per_step']:.4f} ms/step"
+    )
+
+    fast_skill, fstats = distill_franka_fast_skill_offline(
+        model, push_skill, pick_skill=pick_skill, seed=args.seed + 42
+    )
     fast_skill.save(DEFAULT_FAST_SKILL_PATH)
     print(
-        f"Distilled Offline 7-DOF Franka Fast Skill ({fstats['train_s']:.2f}s, online_queries=0) "
+        f"Distilled Offline 8-DOF Franka Fast Skill ({fstats['train_s']:.2f}s, online_queries=0) "
         f"-> {DEFAULT_FAST_SKILL_PATH} | MAE={fstats['mae']:.4f} | {fstats['ms_per_step']:.4f} ms/step"
     )
     return 0

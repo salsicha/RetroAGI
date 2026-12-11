@@ -20,16 +20,27 @@ from .distilled_world import (
     DistilledFrankaModel,
     FrankaState,
     OnlineFrankaDynamics,
+    franka_pick_features,
     franka_push_features,
     obstacle_blocks_segment,
 )
 
-KINDS = ("push", "route_left", "route_right", "grasp_carry", "approach", "fine", "hold")
+KINDS = (
+    "push",
+    "route_left",
+    "route_right",
+    "lift_over",
+    "grasp_carry",
+    "approach",
+    "fine",
+    "hold",
+)
 
 CHOICES = (
     ("push", 12),
     ("route_left", 14),
     ("route_right", 14),
+    ("lift_over", 18),
     ("grasp_carry", 14),
     ("approach", 12),
     ("fine", 10),
@@ -60,8 +71,9 @@ def _detour_obs(state: FrankaState, side: float) -> np.ndarray:
 
 
 def franka_skill_features(state: FrankaState, kind: str) -> np.ndarray:
-    """Compact 51-D pure-NumPy feature vector for Franka Panda's unified 8-DOF
-    compiled fast skill (32-D push geometry + 7-D RLS + 4-D obstacle + 1-D grip + 7-D mode)."""
+    """Compact 55-D pure-NumPy feature vector for Franka Panda's unified 8-DOF
+    compiled fast skill (32-D push geometry + 7-D RLS + 5-D obstacle/grip +
+    3-D Option 4 motor style + 8-D mode)."""
     obs_eff = state.obs
     if kind == "route_left":
         obs_eff = _detour_obs(state, +1.0)
@@ -88,6 +100,7 @@ def franka_skill_features(state: FrankaState, kind: str) -> np.ndarray:
             pf,
             np.asarray(state.b_scales, dtype=np.float32)[:ARM_DIM],
             obs_feat,
+            np.asarray(state.style, dtype=np.float32),
             np.array([1.0 if kind == k else 0.0 for k in KINDS], dtype=np.float32),
         ]
     ).astype(np.float32)
@@ -108,13 +121,18 @@ class Controller:
         online_id: bool = True,
         fast_skill: Optional[CompiledSkillPolicy] = None,
         push_skill: Optional[CompiledSkillPolicy] = None,
+        pick_skill: Optional[CompiledSkillPolicy] = None,
     ):
         self.model = model
         self.online_id = online_id
         self.fast_skill = fast_skill
         self.push_skill = push_skill
+        self.pick_skill = pick_skill
         self._push_exec = (
             ActionChunkExecutor(push_skill, decay=0.6) if push_skill is not None else None
+        )
+        self._pick_exec = (
+            ActionChunkExecutor(pick_skill, decay=0.6) if pick_skill is not None else None
         )
         self._fast_exec = (
             ActionChunkExecutor(fast_skill, decay=0.6) if fast_skill is not None else None
@@ -134,6 +152,7 @@ class Controller:
             online_id=self.online_id,
             fast_skill=self.fast_skill,
             push_skill=self.push_skill,
+            pick_skill=self.pick_skill,
         )
         if self.online is not None and ctrl.online is not None:
             ctrl.online.rls = self.online.rls.copy()
@@ -156,12 +175,36 @@ class Controller:
         u_max = self.model.u_max
 
         scales_tup = self.online.b_scales if self.online is not None else state.b_scales
-        if self._fast_exec is not None:
+        speed_g, softness = float(state.style[0]), float(state.style[1])
+        amp_mod = float(np.clip(0.95 + 0.18 * (speed_g - 1.0) - 0.16 * softness, 0.65, 1.18))
+        qd = state.obs[7:14]
+
+        if kind == "lift_over" and self._pick_exec is not None:
+            scales = np.array([max(0.65, s) for s in scales_tup[:ARM_DIM]], dtype=np.float64)
+            u_raw = np.asarray(
+                self._pick_exec.act(franka_pick_features(state.obs, state.gripper)),
+                dtype=np.float64,
+            ).reshape(ACT_DIM)
+            u_arm = (amp_mod * u_raw[:ARM_DIM] - 0.05 * softness * qd) / scales
+            # Crisp 2-finger parallel gripper phase gate (open during approach & pad release)
+            ee, obj, goal = state.ee, state.obj, state.goal
+            d_eo_xy = float(np.linalg.norm(ee[:2] - obj[:2]))
+            d_og_xy = float(np.linalg.norm(obj[:2] - goal[:2]))
+            anchor_d = float(np.linalg.norm(ee - np.array([0.0, 0.0, 0.052]) - obj))
+            is_holding = state.gripper < 0.039 and anchor_d < 0.065
+            if is_holding:
+                u_grip = -1.0 if (d_og_xy < 0.074 and float(obj[2]) < 0.076) else 1.0
+            else:
+                u_grip = 1.0 if (d_eo_xy < 0.048 and float(ee[2]) < 0.115) else -1.0
+            u = np.append(u_arm, u_grip)
+        elif self._fast_exec is not None:
             st_eff = FrankaState(
                 obs=state.obs,
                 b_scales=scales_tup,
                 obstacle=state.obstacle,
                 gripper=state.gripper,
+                instruction=state.instruction,
+                style=state.style,
                 decidable=state.decidable,
             )
             u = np.asarray(
@@ -190,25 +233,24 @@ class Controller:
                 if self._push_exec is not None
                 else np.zeros(ARM_DIM, dtype=np.float64)
             )
-            qd = obs[7:14]
             if kind in ("push", "route_left", "route_right"):
-                u_arm = (1.06 * u_base) / scales
-            elif kind == "grasp_carry":
-                u_arm = (1.02 * u_base - 0.02 * qd) / scales
+                u_arm = (1.06 * amp_mod * u_base - 0.06 * softness * qd) / scales
+            elif kind in ("grasp_carry", "lift_over"):
+                u_arm = (1.02 * amp_mod * u_base - 0.04 * softness * qd) / scales
             elif kind == "approach":
-                u_arm = u_base / scales
+                u_arm = (amp_mod * u_base - 0.04 * softness * qd) / scales
             elif kind == "fine":
-                u_arm = (0.92 * u_base - 0.04 * qd) / scales
+                u_arm = (0.92 * amp_mod * u_base - (0.04 + 0.05 * softness) * qd) / scales
                 u_grip = 0.35
             else:  # hold
-                u_arm = (0.75 * u_base - 0.10 * qd) / scales
+                u_arm = (0.75 * u_base - (0.10 + 0.05 * softness) * qd) / scales
                 u_grip = 1.0
             u = np.append(u_arm, u_grip)
 
         u = np.clip(u, -u_max, u_max).astype(np.float32)
 
         obj_dist = float(np.linalg.norm(state.obj[:2] - state.goal[:2]))
-        if obj_dist < 0.065 and self.frame >= 2:
+        if obj_dist < 0.065 and float(state.obj[2]) < 0.065 and self.frame >= 2:
             self.event = "reached"
         elif self.frame >= hold:
             self.event = "done"

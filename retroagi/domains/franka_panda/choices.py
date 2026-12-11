@@ -130,14 +130,16 @@ class ScriptedFrankaChooser:
                 return Choice("route_left", 14)
             if instr[3] > 0.5:
                 return Choice("route_right", 14)
-            if instr[5] > 0.5:
-                return Choice("grasp_carry", 14)
+            if instr[5] > 0.5 or instr[4] > 0.5:
+                return Choice("lift_over", 18)
             if instr[1] > 0.5:
                 return Choice("fine", 10)
             if instr[6] > 0.5:
                 return Choice("hold", 8)
         blocked, perp = obstacle_blocks_segment(state.obj, state.goal, state.obstacle)
         if blocked:
+            if self._rng.random() < 0.55:
+                return Choice("lift_over", 18)
             return Choice("route_right" if perp >= 0.0 else "route_left", 14)
         if d_obj_goal < 0.09:
             return Choice("fine", 10)

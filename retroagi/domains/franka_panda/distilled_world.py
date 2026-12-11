@@ -10,7 +10,12 @@ from typing import Dict, Optional, Tuple
 import numpy as np
 
 from retroagi.framework.interfaces import Step
-from retroagi.framework.language import INSTR_WIDTH, encode_instruction
+from retroagi.framework.language import (
+    DEFAULT_STYLE,
+    INSTR_WIDTH,
+    encode_instruction,
+    encode_motor_style,
+)
 from retroagi.framework.online_id import MultiChannelRLS
 from retroagi.framework.world_distill import HybridODEModel
 
@@ -19,8 +24,8 @@ FRANKA_INSTRUCTION_TEMPLATES = (
     ("go left around the obstacle", "left"),
     ("route around the right side of the barrier", "right"),
     ("steer right past the wall", "right"),
+    ("pick up and lift the puck over the barrier", "grasp"),
     ("grasp and carry the puck carefully", "grasp"),
-    ("pinch and hold the puck with the gripper", "grasp"),
     ("push the puck gently and precisely", "cautious"),
     ("push the puck straight to the goal quickly", "fast"),
     ("deliver the puck to the green pad", "push"),
@@ -43,8 +48,9 @@ class FrankaState:
     obs: np.ndarray  # shape (23,)
     b_scales: Tuple[float, ...] = (1.0,) * ARM_DIM
     obstacle: Tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)  # (ox, oy, radius, active)
-    gripper: float = 0.045  # parallel finger half-opening (m)
+    gripper: float = 0.054  # parallel finger half-opening (m)
     instruction: Tuple[float, ...] = (0.0,) * INSTR_WIDTH
+    style: Tuple[float, float, float] = DEFAULT_STYLE
     decidable: bool = True
 
     @property
@@ -115,6 +121,49 @@ def franka_push_features(obs: np.ndarray) -> np.ndarray:
     return np.concatenate([o, d_eo, d_og, dir_og, d_eb]).astype(np.float32)
 
 
+def franka_pick_features(obs: np.ndarray, gripper: float = 0.054) -> np.ndarray:
+    """Pure-NumPy 24-D workspace-invariant 3D pick-lift-over-barrier-place feature
+    vector ``[q(7), qd(7), ee(3), clipped_d_phase(3), meta(4)]`` for Franka's
+    100%-offline IQL-Chunk 2-finger grasp-and-lift skill."""
+    o = np.asarray(obs, dtype=np.float32).reshape(OBS_DIM)
+    ee = o[14:17]
+    obj = o[17:20]
+    goal = o[20:23]
+    d_ee_obj_xy = float(np.linalg.norm(ee[:2] - obj[:2]))
+    d_obj_goal_xy = float(np.linalg.norm(obj[:2] - goal[:2]))
+    grasp_anchor = np.array([ee[0], ee[1], ee[2] - 0.052], dtype=np.float32)
+    grasped = (
+        1.0 if (gripper < 0.039 and float(np.linalg.norm(grasp_anchor - obj)) < 0.062) else 0.0
+    )
+    if grasped < 0.5:
+        tgt_z = 0.155 if d_ee_obj_xy > 0.042 else 0.092
+        tgt = np.array([obj[0], obj[1], tgt_z], dtype=np.float32)
+    elif d_obj_goal_xy > 0.074:
+        tgt = np.array(
+            [obj[0], obj[1], 0.188] if obj[2] < 0.105 else [goal[0], goal[1], 0.188],
+            dtype=np.float32,
+        )
+    elif obj[2] > 0.076:
+        tgt = np.array([goal[0], goal[1], 0.068], dtype=np.float32)
+    else:
+        tgt = np.array([goal[0], goal[1], 0.145], dtype=np.float32)
+    err = tgt - ee
+    en = float(np.linalg.norm(err))
+    if en > 0.16:
+        err = err * (0.16 / en)
+    d_phase = err * 5.0
+    meta = np.array(
+        [
+            float(obj[2]) * 10.0,
+            float(ee[2]) * 10.0,
+            float(gripper) * 20.0,
+            grasped,
+        ],
+        dtype=np.float32,
+    )
+    return np.concatenate([o[:17], d_phase, meta]).astype(np.float32)
+
+
 def franka_mode(obs: np.ndarray, contact_dist: float = 0.095) -> int:
     """Contact regime selector: 1 when TCP is within pushing contact of puck, else 0."""
     ee = obs[14:17]
@@ -166,7 +215,7 @@ class DistilledFrankaModel:
         nobs[7:14] = np.clip(nobs[7:14], -4.5, 4.5)
         nobs[14:17] = np.clip(nobs[14:17], [0.15, -0.55, 0.02], [0.95, 0.55, 0.85])
         nobs[17:19] = np.clip(nobs[17:19], [0.22, -0.42], [0.85, 0.42])
-        nobs[19] = float(np.clip(nobs[19], 0.028, 0.06))
+        nobs[19] = float(np.clip(nobs[19], 0.028, 0.28))
         # Goal pad stays fixed during an episode
         nobs[20:23] = obs[20:23]
         return nobs
@@ -292,6 +341,7 @@ class BlockFrankaWorld:
         self._grasped = False
         self.instruction_text: str = ""
         self.instruction: Tuple[float, ...] = (0.0,) * INSTR_WIDTH
+        self.style: Tuple[float, float, float] = DEFAULT_STYLE
         self._instr_intent: str = "default"
         self._delay_steps = 0
         self._act_queue: list = []
@@ -327,6 +377,7 @@ class BlockFrankaWorld:
         self.obstacle = (0.0, 0.0, 0.0, 0.0)
         self.instruction_text = ""
         self.instruction = (0.0,) * INSTR_WIDTH
+        self.style = DEFAULT_STYLE
         self._instr_intent = "default"
         if self.kind == "close_push":
             gx = float(self._rng.uniform(0.56, 0.66))
@@ -341,13 +392,23 @@ class BlockFrankaWorld:
             mx = 0.5 * (ox + gx)
             my = 0.5 * (oy + gy) + float(self._rng.uniform(-0.012, 0.012))
             self.obstacle = (mx, my, 0.048, 1.0)
-        elif self.kind == "instructed":
-            idx = int(self._rng.integers(0, len(FRANKA_INSTRUCTION_TEMPLATES)))
-            text, intent = FRANKA_INSTRUCTION_TEMPLATES[idx]
+        elif self.kind in ("instructed", "instructed_dir"):
+            pool = (
+                [
+                    t
+                    for t in FRANKA_INSTRUCTION_TEMPLATES
+                    if t[1] in ("left", "right", "grasp", "cautious")
+                ]
+                if self.kind == "instructed_dir"
+                else list(FRANKA_INSTRUCTION_TEMPLATES)
+            )
+            idx = int(self._rng.integers(0, len(pool)))
+            text, intent = pool[idx]
             self.instruction_text = text
             self.instruction = tuple(float(v) for v in encode_instruction(text))
+            self.style = encode_motor_style(text)
             self._instr_intent = intent
-            if intent in ("left", "right"):
+            if intent in ("left", "right", "grasp"):
                 ox = float(self._rng.uniform(0.42, 0.45))
                 oy = float(self._rng.uniform(-0.04, 0.04))
                 gx = float(self._rng.uniform(0.66, 0.70))
@@ -405,30 +466,35 @@ class BlockFrankaWorld:
         if self.noisy:
             self.obs[7:14] += self._rng.normal(0.0, 0.015, 7)
 
-        # Actuated 2-finger parallel gripper kinematics + grasp coupling
+        # Actuated 2-finger parallel gripper kinematics + 3D grasp-and-lift coupling
         u_grip = float(u_eff[ARM_DIM])
-        target_ap = 0.048 - 0.036 * (0.5 * (u_grip + 1.0))  # -1 -> 0.048 open, +1 -> 0.012 closed
+        target_ap = 0.054 - 0.026 * (0.5 * (u_grip + 1.0))  # -1 -> 0.054 open, +1 -> 0.028 closed
         self.gripper = float(
-            np.clip(self.gripper + 0.35 * (target_ap - self.gripper), 0.008, 0.050)
+            np.clip(self.gripper + 0.35 * (target_ap - self.gripper), 0.026, 0.056)
         )
-        d_ee_obj = float(np.linalg.norm(self.obs[14:16] - self.obs[17:19]))
-        if u_grip > 0.25 and d_ee_obj < 0.068:
+        grasp_anchor = self.obs[14:17] - np.array([0.0, 0.0, 0.052], dtype=np.float64)
+        d_anchor = float(np.linalg.norm(grasp_anchor - self.obs[17:20]))
+        if u_grip > 0.35 and d_anchor < 0.068:
             self._grasped = True
-        elif u_grip < -0.15 or d_ee_obj > 0.11:
+        elif u_grip < 0.0 or d_anchor > 0.12:
             self._grasped = False
         if self._grasped:
-            # Puck tracks pinched TCP smoothly in XY while held by the parallel fingers
-            self.obs[17:19] = 0.55 * self.obs[17:19] + 0.45 * self.obs[14:16]
+            # Object follows pinched 2-finger gripper smoothly in full 3D (can lift OVER barrier!)
+            self.obs[17:20] = 0.35 * self.obs[17:20] + 0.65 * np.clip(
+                grasp_anchor, [0.24, -0.40, 0.032], [0.82, 0.40, 0.24]
+            )
+        else:
+            # Gravity settles released object back onto tabletop
+            self.obs[19] = float(max(0.032, self.obs[19] - 0.025))
 
-        # Tabletop box barrier wall collision (blocks puck passing through wall [mx+-0.016, my+-hy])
-        if self.obstacle[3] > 0.5:
+        # Tabletop box barrier wall collision ONLY when object is below wall height (< 0.095 m)!
+        if self.obstacle[3] > 0.5 and float(self.obs[19]) < 0.095:
             ox_c, oy_c, hy_c = self.obstacle[0], self.obstacle[1], self.obstacle[2]
             hx_c = 0.016 + 0.038
             hy_eff = hy_c + 0.038
             dx = float(self.obs[17] - ox_c)
             dy = float(self.obs[18] - oy_c)
             if abs(dx) < hx_c and abs(dy) < hy_eff:
-                # Push puck cleanly out along shortest penetration axis (realistic flat wall block!)
                 px = hx_c - abs(dx)
                 py = hy_eff - abs(dy)
                 if px <= py:
@@ -445,11 +511,13 @@ class BlockFrankaWorld:
         self.min_dist = min(self.min_dist, cur_dist)
         base_prog = max(0.0, (self.init_dist - cur_dist) * 100.0)
         if self._instr_intent == "left" and self.obstacle[3] > 0.5:
-            base_prog += max(0.0, float(self.obs[18] - self.obstacle[1])) * 160.0
+            base_prog += max(0.0, float(self.obs[18] - self.obstacle[1])) * 240.0
         elif self._instr_intent == "right" and self.obstacle[3] > 0.5:
-            base_prog += max(0.0, float(self.obstacle[1] - self.obs[18])) * 160.0
+            base_prog += max(0.0, float(self.obstacle[1] - self.obs[18])) * 240.0
         elif self._instr_intent == "grasp":
-            base_prog += max(0.0, (0.048 - self.gripper) * 350.0)
+            base_prog += max(0.0, (0.054 - self.gripper) * 400.0) + max(
+                0.0, (float(self.obs[19]) - 0.035) * 200.0
+            )
         self.progress = max(self.progress, base_prog)
 
         # Out-of-table safety fault
@@ -474,6 +542,7 @@ class BlockFrankaWorld:
             self._grasped,
             self.instruction_text,
             self.instruction,
+            self.style,
             self._instr_intent,
             self._delay_steps,
             [a.copy() for a in self._act_queue],
@@ -497,6 +566,7 @@ class BlockFrankaWorld:
             self._grasped,
             self.instruction_text,
             self.instruction,
+            self.style,
             self._instr_intent,
             delay_steps,
             act_queue,

@@ -8,7 +8,7 @@ import numpy as np
 
 from retroagi.framework.chooser import OutcomeChooser
 from retroagi.framework.fast_skill import CompiledSkillPolicy
-from retroagi.framework.language import INSTR_WIDTH
+from retroagi.framework.language import DEFAULT_STYLE, INSTR_WIDTH
 
 from .choices import FrankaChoices, ScriptedFrankaChooser
 from .controller import Controller
@@ -16,6 +16,7 @@ from .distilled_world import ARM_DIM, BlockFrankaWorld, DistilledFrankaModel, Fr
 
 DEFAULT_WORLD = Path("artifacts/franka_panda/distilled_world.json")
 DEFAULT_PUSH_SKILL = Path("artifacts/franka_panda/push_skill.json")
+DEFAULT_PICK_SKILL = Path("artifacts/franka_panda/pick_skill.json")
 DEFAULT_FAST_SKILL = Path("artifacts/franka_panda/fast_skill.json")
 
 
@@ -38,14 +39,16 @@ class _TruthSource:
             obs[14:20] += self._rng.normal(0.0, 0.008, 6)
         b_scales = tuple(float(x) for x in getattr(world, "b_scales", np.ones(ARM_DIM)))
         obstacle = tuple(float(x) for x in getattr(world, "obstacle", (0.0, 0.0, 0.0, 0.0)))
-        gripper = float(getattr(world, "gripper", 0.045))
+        gripper = float(getattr(world, "gripper", 0.054))
         instruction = tuple(float(x) for x in getattr(world, "instruction", (0.0,) * INSTR_WIDTH))
+        style = tuple(float(x) for x in getattr(world, "style", DEFAULT_STYLE))
         return FrankaState(
             obs=obs,
             b_scales=b_scales,
             obstacle=obstacle,
             gripper=gripper,
             instruction=instruction,
+            style=style,
             decidable=True,
         )
 
@@ -58,8 +61,8 @@ class FrankaPanda:
     longest = 24
     pace = 0.25
     sources = ("memory", "noisy", "pixels")
-    practices = ("level", "close_push", "obstacle", "instructed")
-    scene_kinds = ("close_push", "obstacle", "instructed")
+    practices = ("level", "close_push", "obstacle", "instructed", "instructed_dir")
+    scene_kinds = ("close_push", "obstacle", "instructed", "instructed_dir")
     parts = {
         "sim": {"clean": lambda: False, "noisy": lambda: True},
         "controller": {"analytic": lambda: "analytic", "distilled": lambda: "distilled"},
@@ -71,6 +74,7 @@ class FrankaPanda:
         self.space = FrankaChoices()
         self._model_cache: Optional[DistilledFrankaModel] = None
         self._push_skill_cache: Optional[CompiledSkillPolicy] = None
+        self._pick_skill_cache: Optional[CompiledSkillPolicy] = None
         self._fast_skill_cache: Optional[CompiledSkillPolicy] = None
 
     def using(self, **choices) -> "FrankaPanda":
@@ -90,6 +94,11 @@ class FrankaPanda:
         if self._push_skill_cache is None and DEFAULT_PUSH_SKILL.exists():
             self._push_skill_cache = CompiledSkillPolicy.load(DEFAULT_PUSH_SKILL)
         return self._push_skill_cache
+
+    def _pick_skill(self) -> Optional[CompiledSkillPolicy]:
+        if self._pick_skill_cache is None and DEFAULT_PICK_SKILL.exists():
+            self._pick_skill_cache = CompiledSkillPolicy.load(DEFAULT_PICK_SKILL)
+        return self._pick_skill_cache
 
     def _fast_skill(self) -> Optional[CompiledSkillPolicy]:
         if self._fast_skill_cache is None and DEFAULT_FAST_SKILL.exists():
@@ -122,8 +131,18 @@ class FrankaPanda:
     def controller(self) -> Controller:
         kind = self.parts["controller"][self.chosen["controller"]]()
         if kind == "distilled":
-            return Controller(self._model(), online_id=True, fast_skill=self._fast_skill())
-        return Controller(self._model(), online_id=True, push_skill=self._push_skill())
+            return Controller(
+                self._model(),
+                online_id=True,
+                fast_skill=self._fast_skill(),
+                pick_skill=self._pick_skill(),
+            )
+        return Controller(
+            self._model(),
+            online_id=True,
+            push_skill=self._push_skill(),
+            pick_skill=self._pick_skill(),
+        )
 
     def chooser(self, predictor, mode: str) -> OutcomeChooser:
         return OutcomeChooser(predictor, self.space, 0.0, self.pace)
@@ -153,13 +172,15 @@ class FrankaPanda:
             mx, my, hy = state.obstacle[0], state.obstacle[1], state.obstacle[2]
             if float(state.obj[0]) < mx + 0.03:
                 if len(instr) >= 4 and instr[2] > 0.5:
-                    prog += max(0.0, float(state.obj[1]) - my) * 160.0
+                    prog += max(0.0, float(state.obj[1]) - my) * 240.0
                 elif len(instr) >= 4 and instr[3] > 0.5:
-                    prog += max(0.0, my - float(state.obj[1])) * 160.0
+                    prog += max(0.0, my - float(state.obj[1])) * 240.0
                 else:
                     prog += min(abs(float(state.obj[1]) - my), hy + 0.08) * 140.0
         if len(instr) >= 6 and instr[5] > 0.5:
-            prog += max(0.0, (0.048 - state.gripper) * 350.0)
+            prog += max(0.0, (0.054 - state.gripper) * 400.0) + max(
+                0.0, (float(state.obj[2]) - 0.035) * 200.0
+            )
         return float(prog)
 
     def same_place(self, a: FrankaState, b: FrankaState) -> bool:
