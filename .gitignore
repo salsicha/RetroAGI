@@ -121,6 +121,12 @@ artifacts/block_smb/full_curve_*
 !/artifacts/humanoid/distilled_world.json
 !/artifacts/humanoid/stride_skill.json
 !/artifacts/humanoid/fast_skill.json
+/artifacts/block_pusher/*
+/artifacts/pusher/*
+!/artifacts/pusher/distilled_world.json
+!/artifacts/pusher/push_skill.json
+!/artifacts/pusher/fast_skill.json
+/artifacts/pretrain/
 /artifacts/onboard/
 /artifacts/reel/
 /artifacts/scorecard.json
