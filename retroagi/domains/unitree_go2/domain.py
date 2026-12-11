@@ -8,6 +8,7 @@ import numpy as np
 
 from retroagi.framework.chooser import OutcomeChooser
 from retroagi.framework.fast_skill import CompiledSkillPolicy
+from retroagi.framework.language import INSTR_WIDTH
 
 from .choices import Go2Choices, ScriptedGo2Chooser
 from .controller import Controller
@@ -37,7 +38,20 @@ class _TruthSource:
             obs[17:23] += self._rng.normal(0.0, 0.04, 6)
         b_scales = tuple(float(x) for x in getattr(world, "b_scales", np.ones(ACT_DIM)))
         terrain = tuple(float(x) for x in getattr(world, "terrain", (0.0, 0.0, 0.0, 2.0, 0.0)))
-        return Go2State(obs=obs, b_scales=b_scales, terrain=terrain, decidable=True)
+        instruction = tuple(float(x) for x in getattr(world, "instruction", (0.0,) * INSTR_WIDTH))
+        y_pos = float(
+            world.data.qpos[1]
+            if hasattr(world, "data") and hasattr(world.data, "qpos")
+            else getattr(world, "y_pos", 0.0)
+        )
+        return Go2State(
+            obs=obs,
+            b_scales=b_scales,
+            terrain=terrain,
+            instruction=instruction,
+            y_pos=y_pos,
+            decidable=True,
+        )
 
 
 class _DepthVisionSource:
@@ -55,12 +69,25 @@ class _DepthVisionSource:
     def read(self, world) -> Go2State:
         obs = np.asarray(world.obs, dtype=np.float64).copy()
         b_scales = tuple(float(x) for x in getattr(world, "b_scales", np.ones(ACT_DIM)))
+        instruction = tuple(float(x) for x in getattr(world, "instruction", (0.0,) * INSTR_WIDTH))
+        y_pos = float(
+            world.data.qpos[1]
+            if hasattr(world, "data") and hasattr(world.data, "qpos")
+            else getattr(world, "y_pos", 0.0)
+        )
         if hasattr(world, "render_front_depth"):
             depth = world.render_front_depth(self.size)
             terrain = depth_to_terrain(depth, trunk_z=float(obs[0]))
         else:
             terrain = tuple(float(x) for x in getattr(world, "terrain", (0.0, 0.0, 0.0, 2.0, 0.0)))
-        return Go2State(obs=obs, b_scales=b_scales, terrain=terrain, decidable=True)
+        return Go2State(
+            obs=obs,
+            b_scales=b_scales,
+            terrain=terrain,
+            instruction=instruction,
+            y_pos=y_pos,
+            decidable=True,
+        )
 
 
 class UnitreeGo2:
@@ -71,8 +98,8 @@ class UnitreeGo2:
     longest = 24
     pace = 0.25
     sources = ("memory", "noisy", "vision")
-    practices = ("level", "recover", "obstacles")
-    scene_kinds = ("recover", "obstacles")
+    practices = ("level", "recover", "obstacles", "instructed")
+    scene_kinds = ("recover", "obstacles", "instructed")
     parts = {
         "sim": {"clean": lambda: False, "noisy": lambda: True},
         "controller": {"analytic": lambda: "analytic", "distilled": lambda: "distilled"},
@@ -155,6 +182,13 @@ class UnitreeGo2:
         return True
 
     def progress_of(self, state: Go2State) -> float:
+        instr = state.instruction
+        if len(instr) >= 4 and instr[2] > 0.5:
+            return float(state.y_pos * 45.0 + state.vx * 15.0)
+        if len(instr) >= 4 and instr[3] > 0.5:
+            return float(-state.y_pos * 45.0 + state.vx * 15.0)
+        if len(instr) >= 2 and instr[1] > 0.5:
+            return float(state.vx * 14.0 + (state.z - 0.18) * 35.0)
         return float(state.vx * 20.0)
 
     def same_place(self, a: Go2State, b: Go2State) -> bool:

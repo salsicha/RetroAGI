@@ -10,8 +10,21 @@ from typing import Dict, Optional, Tuple
 import numpy as np
 
 from retroagi.framework.interfaces import Step
+from retroagi.framework.language import INSTR_WIDTH, encode_instruction
 from retroagi.framework.online_id import MultiChannelRLS
 from retroagi.framework.world_distill import HybridODEModel
+
+FRANKA_INSTRUCTION_TEMPLATES = (
+    ("route around the left side of the barrier", "left"),
+    ("go left around the obstacle", "left"),
+    ("route around the right side of the barrier", "right"),
+    ("steer right past the wall", "right"),
+    ("grasp and carry the puck carefully", "grasp"),
+    ("pinch and hold the puck with the gripper", "grasp"),
+    ("push the puck gently and precisely", "cautious"),
+    ("push the puck straight to the goal quickly", "fast"),
+    ("deliver the puck to the green pad", "push"),
+)
 
 OBS_DIM = 23  # q[7], qd[7], ee[3], obj[3], goal[3]
 ARM_DIM = 7
@@ -31,6 +44,7 @@ class FrankaState:
     b_scales: Tuple[float, ...] = (1.0,) * ARM_DIM
     obstacle: Tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)  # (ox, oy, radius, active)
     gripper: float = 0.045  # parallel finger half-opening (m)
+    instruction: Tuple[float, ...] = (0.0,) * INSTR_WIDTH
     decidable: bool = True
 
     @property
@@ -60,6 +74,7 @@ class FrankaState:
             np.allclose(self.obs, other.obs, atol=1e-6)
             and self.b_scales == other.b_scales
             and np.allclose(self.obstacle, other.obstacle, atol=1e-4)
+            and np.allclose(self.instruction, other.instruction, atol=1e-4)
         )
 
 
@@ -275,6 +290,9 @@ class BlockFrankaWorld:
         self.obstacle: Tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)
         self.gripper = 0.045
         self._grasped = False
+        self.instruction_text: str = ""
+        self.instruction: Tuple[float, ...] = (0.0,) * INSTR_WIDTH
+        self._instr_intent: str = "default"
         self._delay_steps = 0
         self._act_queue: list = []
         self.steps = 0
@@ -305,8 +323,11 @@ class BlockFrankaWorld:
         self.obs[:7] += self._rng.normal(0.0, 0.03, 7)
         self.obs[:7] = np.clip(self.obs[:7], FRANKA_Q_MIN, FRANKA_Q_MAX)
         self.obs[7:14] = self._rng.normal(0.0, 0.02, 7)
-        # Randomize puck, goal, and optional tabletop barrier obstacle
+        # Randomize puck, goal, and optional tabletop barrier obstacle / language instruction
         self.obstacle = (0.0, 0.0, 0.0, 0.0)
+        self.instruction_text = ""
+        self.instruction = (0.0,) * INSTR_WIDTH
+        self._instr_intent = "default"
         if self.kind == "close_push":
             gx = float(self._rng.uniform(0.56, 0.66))
             gy = float(self._rng.uniform(-0.12, 0.12))
@@ -320,6 +341,25 @@ class BlockFrankaWorld:
             mx = 0.5 * (ox + gx)
             my = 0.5 * (oy + gy) + float(self._rng.uniform(-0.012, 0.012))
             self.obstacle = (mx, my, 0.048, 1.0)
+        elif self.kind == "instructed":
+            idx = int(self._rng.integers(0, len(FRANKA_INSTRUCTION_TEMPLATES)))
+            text, intent = FRANKA_INSTRUCTION_TEMPLATES[idx]
+            self.instruction_text = text
+            self.instruction = tuple(float(v) for v in encode_instruction(text))
+            self._instr_intent = intent
+            if intent in ("left", "right"):
+                ox = float(self._rng.uniform(0.42, 0.45))
+                oy = float(self._rng.uniform(-0.04, 0.04))
+                gx = float(self._rng.uniform(0.66, 0.70))
+                gy = float(self._rng.uniform(-0.04, 0.04))
+                mx = 0.5 * (ox + gx)
+                my = 0.5 * (oy + gy)
+                self.obstacle = (mx, my, 0.048, 1.0)
+            else:
+                ox = float(self._rng.uniform(0.44, 0.54))
+                oy = float(self._rng.uniform(-0.14, 0.14))
+                gx = float(self._rng.uniform(0.58, 0.68))
+                gy = float(self._rng.uniform(-0.14, 0.14))
         else:
             ox = float(self._rng.uniform(0.44, 0.54))
             oy = float(self._rng.uniform(-0.14, 0.14))
@@ -403,7 +443,14 @@ class BlockFrankaWorld:
 
         cur_dist = float(np.linalg.norm(self.obs[17:19] - self.obs[20:22]))
         self.min_dist = min(self.min_dist, cur_dist)
-        self.progress = max(0.0, (self.init_dist - cur_dist) * 100.0)
+        base_prog = max(0.0, (self.init_dist - cur_dist) * 100.0)
+        if self._instr_intent == "left" and self.obstacle[3] > 0.5:
+            base_prog += max(0.0, float(self.obs[18] - self.obstacle[1])) * 160.0
+        elif self._instr_intent == "right" and self.obstacle[3] > 0.5:
+            base_prog += max(0.0, float(self.obstacle[1] - self.obs[18])) * 160.0
+        elif self._instr_intent == "grasp":
+            base_prog += max(0.0, (0.048 - self.gripper) * 350.0)
+        self.progress = max(self.progress, base_prog)
 
         # Out-of-table safety fault
         if self.obs[17] < 0.23 or self.obs[17] > 0.84 or abs(self.obs[18]) > 0.41:
@@ -425,6 +472,9 @@ class BlockFrankaWorld:
             self.obstacle,
             self.gripper,
             self._grasped,
+            self.instruction_text,
+            self.instruction,
+            self._instr_intent,
             self._delay_steps,
             [a.copy() for a in self._act_queue],
             self.steps,
@@ -445,6 +495,9 @@ class BlockFrankaWorld:
             self.obstacle,
             self.gripper,
             self._grasped,
+            self.instruction_text,
+            self.instruction,
+            self._instr_intent,
             delay_steps,
             act_queue,
             self.steps,

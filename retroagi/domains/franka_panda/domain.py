@@ -8,6 +8,7 @@ import numpy as np
 
 from retroagi.framework.chooser import OutcomeChooser
 from retroagi.framework.fast_skill import CompiledSkillPolicy
+from retroagi.framework.language import INSTR_WIDTH
 
 from .choices import FrankaChoices, ScriptedFrankaChooser
 from .controller import Controller
@@ -38,8 +39,14 @@ class _TruthSource:
         b_scales = tuple(float(x) for x in getattr(world, "b_scales", np.ones(ARM_DIM)))
         obstacle = tuple(float(x) for x in getattr(world, "obstacle", (0.0, 0.0, 0.0, 0.0)))
         gripper = float(getattr(world, "gripper", 0.045))
+        instruction = tuple(float(x) for x in getattr(world, "instruction", (0.0,) * INSTR_WIDTH))
         return FrankaState(
-            obs=obs, b_scales=b_scales, obstacle=obstacle, gripper=gripper, decidable=True
+            obs=obs,
+            b_scales=b_scales,
+            obstacle=obstacle,
+            gripper=gripper,
+            instruction=instruction,
+            decidable=True,
         )
 
 
@@ -51,8 +58,8 @@ class FrankaPanda:
     longest = 24
     pace = 0.25
     sources = ("memory", "noisy", "pixels")
-    practices = ("level", "close_push", "obstacle")
-    scene_kinds = ("close_push", "obstacle")
+    practices = ("level", "close_push", "obstacle", "instructed")
+    scene_kinds = ("close_push", "obstacle", "instructed")
     parts = {
         "sim": {"clean": lambda: False, "noisy": lambda: True},
         "controller": {"analytic": lambda: "analytic", "distilled": lambda: "distilled"},
@@ -141,10 +148,18 @@ class FrankaPanda:
 
     def progress_of(self, state: FrankaState) -> float:
         prog = -float(np.linalg.norm(state.obj[:2] - state.goal[:2])) * 100.0
+        instr = state.instruction
         if len(state.obstacle) >= 4 and state.obstacle[3] > 0.5:
             mx, my, hy = state.obstacle[0], state.obstacle[1], state.obstacle[2]
             if float(state.obj[0]) < mx + 0.03:
-                prog += min(abs(float(state.obj[1]) - my), hy + 0.08) * 140.0
+                if len(instr) >= 4 and instr[2] > 0.5:
+                    prog += max(0.0, float(state.obj[1]) - my) * 160.0
+                elif len(instr) >= 4 and instr[3] > 0.5:
+                    prog += max(0.0, my - float(state.obj[1])) * 160.0
+                else:
+                    prog += min(abs(float(state.obj[1]) - my), hy + 0.08) * 140.0
+        if len(instr) >= 6 and instr[5] > 0.5:
+            prog += max(0.0, (0.048 - state.gripper) * 350.0)
         return float(prog)
 
     def same_place(self, a: FrankaState, b: FrankaState) -> bool:

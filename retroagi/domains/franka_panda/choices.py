@@ -6,6 +6,7 @@ from typing import List, Tuple
 import numpy as np
 
 from retroagi.framework.interfaces import Candidate
+from retroagi.framework.language import INSTR_WIDTH
 from retroagi.framework.spec import ChoiceSpec, Kind, TokenGroup
 
 from .controller import CHOICES, Choice
@@ -22,6 +23,13 @@ SPEC = ChoiceSpec(
         ),
         TokenGroup(name="task", slots=2, width=OBJ_WIDTH, heads=1, scale=(1.0,) * OBJ_WIDTH),
         TokenGroup(name="obstacle", slots=0, width=OBS_WIDTH, heads=1, scale=(1.0,) * OBS_WIDTH),
+        TokenGroup(
+            name="instruction",
+            slots=0,
+            width=INSTR_WIDTH,
+            heads=1,
+            scale=(1.0,) * INSTR_WIDTH,
+        ),
     ),
     kinds=(Kind(name="manip", group=0, first=0, modifiers=len(CHOICES)),),
 )
@@ -67,18 +75,25 @@ class FrankaChoices:
             ],
             dtype=np.float32,
         )
-        return [arm, task, obs_tok], {}
+        instr = np.asarray(state.instruction, dtype=np.float32).reshape(INSTR_WIDTH)
+        return [arm, task, obs_tok, instr], {}
 
     def place(self, state: FrankaState) -> Tuple[float, None]:
         dist_og = float(np.linalg.norm(state.obj[:2] - state.goal[:2]))
         dist_eo = float(np.linalg.norm(state.ee - state.obj))
         prog = (0.40 - dist_og) * 100.0 + (0.30 - dist_eo) * 20.0
-        # When an obstacle barrier blocks the straight line, lateral clearance around the wall is progress!
+        instr = state.instruction
         if len(state.obstacle) >= 4 and state.obstacle[3] > 0.5:
             mx, my, hy = state.obstacle[0], state.obstacle[1], state.obstacle[2]
             if float(state.obj[0]) < mx + 0.03:
-                lat_clear = min(abs(float(state.obj[1]) - my), hy + 0.08)
-                prog += lat_clear * 140.0
+                if len(instr) >= 4 and instr[2] > 0.5:
+                    prog += max(0.0, float(state.obj[1]) - my) * 160.0
+                elif len(instr) >= 4 and instr[3] > 0.5:
+                    prog += max(0.0, my - float(state.obj[1])) * 160.0
+                else:
+                    prog += min(abs(float(state.obj[1]) - my), hy + 0.08) * 140.0
+        if len(instr) >= 6 and instr[5] > 0.5:
+            prog += max(0.0, (0.048 - state.gripper) * 350.0)
         return float(prog), None
 
     def signature(self, candidate: Candidate, state: FrankaState) -> Tuple[str, int]:
@@ -109,6 +124,18 @@ class ScriptedFrankaChooser:
         if self._rng.random() < 0.35:
             k, h = CHOICES[int(self._rng.integers(0, len(CHOICES)))]
             return Choice(k, h)
+        instr = state.instruction
+        if len(instr) >= 7:
+            if instr[2] > 0.5:
+                return Choice("route_left", 14)
+            if instr[3] > 0.5:
+                return Choice("route_right", 14)
+            if instr[5] > 0.5:
+                return Choice("grasp_carry", 14)
+            if instr[1] > 0.5:
+                return Choice("fine", 10)
+            if instr[6] > 0.5:
+                return Choice("hold", 8)
         blocked, perp = obstacle_blocks_segment(state.obj, state.goal, state.obstacle)
         if blocked:
             return Choice("route_right" if perp >= 0.0 else "route_left", 14)

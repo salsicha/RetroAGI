@@ -66,6 +66,7 @@ def run_tcp_bridge(
     host: str = "127.0.0.1",
     port: int = 0,
     edge_path: Optional[Path] = None,
+    instruction: Optional[str] = None,
     out_json: Optional[Path] = None,
 ) -> dict:
     """Run a full closed-loop hardware-in-the-loop episode over TCP sockets."""
@@ -80,6 +81,17 @@ def run_tcp_bridge(
 
         model_path = cfg["model"]
         mc = network_choosers(dom, model_path) if Path(model_path).exists() else dom.behaviour
+
+    directive = None
+    if instruction:
+        from retroagi.framework.language import LanguageGuidedChooser
+
+        base_mc = mc
+
+        def _guided_mc(mode):
+            return LanguageGuidedChooser(base_mc(mode), directive)
+
+        mc = _guided_mc
 
     act_dim = int(np.asarray(dom.idle).reshape(-1).shape[0])
     shield = SafetyShield(_default_safety_limits(domain_name, act_dim))
@@ -101,10 +113,22 @@ def run_tcp_bridge(
         ag = Agent(src, mc, dom.controller, dom.idle)
         client.reset()
         src.reset()
+        if instruction:
+            from retroagi.framework.language import InstructionCompiler, _inject_instruction
+
+            st0 = src.read(client)
+            avail = tuple(
+                dict.fromkeys(
+                    str(getattr(c.choice, "kind", c.choice)) for c in dom.space.candidates(st0)
+                )
+            )
+            directive = InstructionCompiler().compile(instruction, available_kinds=avail)
         ag.reset(0, dom.modes[0])
         for _ in range(steps):
             wd.tick_start()
             st = src.read(client)
+            if directive is not None:
+                st = _inject_instruction(st, directive.embedding)
             u = ag.step(st)
             resp = client.step(u)
             wd.tick_end()
@@ -210,6 +234,9 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--edge", type=Path, default=None, help="Zero-PyTorch .npz edge OutcomeNetwork"
     )
+    parser.add_argument(
+        "--instruction", type=str, default=None, help="Natural-language command for Layer 0/2"
+    )
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args(argv)
 
@@ -224,6 +251,7 @@ def main(argv=None) -> int:
         steps=args.steps,
         hz=args.hz,
         edge_path=args.edge,
+        instruction=args.instruction,
         out_json=args.out,
     )
     print(json.dumps(rep, indent=2))

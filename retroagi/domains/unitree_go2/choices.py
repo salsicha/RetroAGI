@@ -5,6 +5,7 @@ from typing import List, Tuple
 import numpy as np
 
 from retroagi.framework.interfaces import Candidate
+from retroagi.framework.language import INSTR_WIDTH
 from retroagi.framework.spec import ChoiceSpec, Kind, TokenGroup
 
 from .controller import CHOICES, Choice
@@ -30,6 +31,13 @@ SPEC = ChoiceSpec(
             width=TERRAIN_WIDTH,
             heads=1,
             scale=(1.0,) * TERRAIN_WIDTH,
+        ),
+        TokenGroup(
+            name="instruction",
+            slots=0,
+            width=INSTR_WIDTH,
+            heads=1,
+            scale=(1.0,) * INSTR_WIDTH,
         ),
     ),
     kinds=(Kind(name="gait", group=0, first=0, modifiers=len(CHOICES)),),
@@ -85,9 +93,15 @@ class Go2Choices:
             ],
             dtype=np.float32,
         )
-        return [trunk, legs, terrain], {}
+        instr = np.asarray(state.instruction, dtype=np.float32).reshape(INSTR_WIDTH)
+        return [trunk, legs, terrain, instr], {}
 
     def place(self, state: Go2State) -> Tuple[float, None]:
+        instr = state.instruction
+        if len(instr) >= 4 and instr[2] > 0.5:
+            return float(state.y_pos * 45.0 + state.vx * 15.0), None
+        if len(instr) >= 4 and instr[3] > 0.5:
+            return float(-state.y_pos * 45.0 + state.vx * 15.0), None
         return float(state.vx * 20.0 + (state.z - 0.20) * 30.0), None
 
     def signature(self, candidate: Candidate, state: Go2State) -> Tuple[str, int]:
@@ -118,6 +132,18 @@ class ScriptedGo2Chooser:
             return Choice(k, h)
         if state.z < 0.23 or abs(float(state.quat[0])) < 0.85:
             return Choice("recover", 10)
+        instr = state.instruction
+        if len(instr) >= 8:
+            if instr[2] > 0.5:
+                return Choice("sidestep_left", 14)
+            if instr[3] > 0.5:
+                return Choice("sidestep_right", 14)
+            if instr[4] > 0.5:
+                return Choice("high_step", 14)
+            if instr[1] > 0.5 or instr[6] > 0.5:
+                return Choice("brace", 12)
+            if instr[0] > 0.5:
+                return Choice("sprint", 14)
         hl, hc, hr, d_obs, y_obs = state.terrain
         if hc >= 0.08 and d_obs < 0.80:
             return Choice("sidestep_right" if y_obs >= 0.05 else "sidestep_left", 14)

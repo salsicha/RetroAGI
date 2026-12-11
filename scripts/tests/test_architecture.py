@@ -111,6 +111,7 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
         "retroagi/framework/robot_bridge.py",
         "retroagi/framework/edge_runtime.py",
         "retroagi/framework/spec.py",
+        "retroagi/framework/language.py",
         "retroagi/domains/pendulum/distilled_world.py",
         "retroagi/domains/pendulum/controller.py",
         "retroagi/domains/reacher/distilled_world.py",

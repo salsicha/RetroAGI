@@ -106,8 +106,9 @@ def test_unitree_go2_terrain_tokens_and_depth_vision():
     assert len(bw.obstacles) == 3
     st = dom.truth_source().read(bw)
     toks, _ = dom.space.tokens(st)
-    assert len(toks) == 3  # trunk, legs, terrain
+    assert len(toks) == 4  # trunk, legs, terrain, instruction
     assert toks[2].shape == (5,)
+    assert toks[3].shape == (16,)
 
     # Snapshot/restore preserves obstacle state cleanly
     snap = bw.snapshot()
@@ -147,8 +148,9 @@ def test_franka_panda_gripper_and_obstacle_avoidance_v2():
     assert bw.obstacle[3] > 0.5
     st = dom.truth_source().read(bw)
     toks, _ = dom.space.tokens(st)
-    assert len(toks) == 3  # arm, task, obstacle
+    assert len(toks) == 4  # arm, task, obstacle, instruction
     assert toks[2].shape == (6,)
+    assert toks[3].shape == (16,)
 
     blocked, _ = obstacle_blocks_segment(st.obj, st.goal, st.obstacle)
     assert blocked is True
