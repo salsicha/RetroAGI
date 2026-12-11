@@ -131,6 +131,11 @@ artifacts/block_smb/full_curve_*
 !/artifacts/franka_panda/distilled_world.json
 !/artifacts/franka_panda/push_skill.json
 !/artifacts/franka_panda/fast_skill.json
+/artifacts/block_unitree_go2/*
+/artifacts/unitree_go2/*
+!/artifacts/unitree_go2/distilled_world.json
+!/artifacts/unitree_go2/trot_skill.json
+!/artifacts/unitree_go2/fast_skill.json
 /artifacts/pretrain/
 /artifacts/onboard/
 /artifacts/reel/
