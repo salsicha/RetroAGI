@@ -1,0 +1,10 @@
+{
+  "base_speed": 0.65,
+  "dt": 0.02,
+  "pillar_clearance": 0.34,
+  "meta": {
+    "online_env_queries": 0,
+    "compiled_fps": 44147.4,
+    "reused_offline_skill": "artifacts/bimanual_franka/pick_skill.json"
+  }
+}
