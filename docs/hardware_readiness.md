@@ -32,10 +32,29 @@ faults (`15%` packet loss, `20–80 ms` variable jitter, `10%` sensor freezes,
 | `Unitree Go2 HardwareReal` — **`severe_hil`** (`15%` drop, `20–80 ms` jitter, `10%` freeze) | **`5/5` (`100%`)** | `x = +0.21 m`, `151.2` | `22.6 / 18.0` | — |
 | Catastrophic link-loss E-stop (`100%` link loss) | **Latched at drop #3** | Franka damping opposes vel (`True`); Go2 `kp=0, kd=3.5` (`True`) | — | — |
 
+## 1000 Hz Zero-GC C99 Header-Only Edge Runtime (`retroagi_edge.h` & `export_c_edge.py`)
+
+For hard real-time embedded targets where Python GC pauses cannot be tolerated
+(Franka FCI `1000 Hz` / `1 ms`, Unitree Go2 `500 Hz` / `2 ms`, RT-PREEMPT Linux,
+Jetson), [retroagi_edge.h](../retroagi/framework/c_edge/retroagi_edge.h) and
+[export_c_edge.py](../retroagi/framework/export_c_edge.py) compile Layer 2
+(`OutcomeNetwork`), Layer 3 (`CompiledSkillPolicy` + `MultiChannelRLS`), and
+`SafetyShield` into a single dependency-free C99/C++17 header (`-O3 -march=native -lm`,
+zero heap allocations in the hot loop).
+
+Verified by [bench_c_edge.py](../scripts/dev/bench_c_edge.py) over 10,000
+standalone zero-Python ticks (`"torch" not in sys.modules`):
+
+| Domain | Layer 3 parity (`max_abs_diff`) | Layer 2 parity (`max_abs_diff`) | `SafetyShield` parity | Standalone C99 Layer 3 (skill+shield+RLS) | 1 kHz misses (`10k` ticks) | Standalone C99 Layer 2 (Transformer) | Closed-loop real MuJoCo |
+|---|---|---|---|---|---:|---|---|
+| **Franka Panda v3** | `1.13e-6` | `4.16e-5` | **`0.0`** | **`4.50 µs` mean** · `8.86 µs` p99.9 · `97.7 µs` max | **`0 / 10,000`** | **`125.0 µs` (`0.125 ms`)** · `143 µs` max | `PickPlace` **`10/10`** (`3.94 cm`) |
+| **Unitree Go2 v2** | `1.06e-6` | `3.21e-5` | **`0.0`** | **`2.27 µs` mean** · `5.38 µs` p99.9 · `22.3 µs` max | **`0 / 10,000`** | **`178.2 µs` (`0.178 ms`)** · `207 µs` max | — |
+
 ## Day-1 Physical Bring-Up Checklist
 
 1. **Run the offline pre-flight suite** before powering motors:
    ```bash
+   PYTHONPATH=$PWD MUJOCO_GL=egl python scripts/dev/bench_c_edge.py
    PYTHONPATH=$PWD MUJOCO_GL=egl python scripts/dev/bench_hil_stress.py
    PYTHONPATH=$PWD MUJOCO_GL=egl python scripts/dev/bench_robotics_lifelong.py
    ```

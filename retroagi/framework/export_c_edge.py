@@ -1,0 +1,449 @@
+"""1000 Hz C99 Edge Runtime Exporter & ctypes Wrapper (zero PyTorch, zero domain imports).
+
+Packs RetroAGI Layer 3 ``CompiledSkillPolicy`` (``.json``) and Layer 2
+``OutcomeNetwork`` edge bundles (``.npz``) into flat little-endian binary blobs
+consumed by ``retroagi/framework/c_edge/retroagi_edge.h``, compiles the shared
+library with ``gcc -O3 -march=native -lm``, and exposes drop-in ``ctypes``
+wrappers (``CSkillRunner``, ``COutcomePredictor``, ``CSafetyShield``) for
+bit-exact parity verification and hard real-time 1 kHz benchmarking.
+"""
+
+import argparse
+import ctypes
+import json
+import struct
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Optional, Sequence, Union
+
+import numpy as np
+
+from .fast_skill import CompiledSkillPolicy
+from .robot_bridge import SafetyLimits
+
+HEADER_PATH = Path(__file__).resolve().parent / "c_edge" / "retroagi_edge.h"
+DEFAULT_LIB_PATH = Path(tempfile.gettempdir()) / "libretroagi_edge.so"
+
+
+def pack_skill_binary(skill_or_path: Union[CompiledSkillPolicy, str, Path]) -> bytes:
+    """Pack a ``CompiledSkillPolicy`` into the flat ``RAGISKL1`` C99 binary format."""
+    sk = (
+        skill_or_path
+        if isinstance(skill_or_path, CompiledSkillPolicy)
+        else CompiledSkillPolicy.load(skill_or_path)
+    )
+    in_dim, h1_dim = sk.w1.shape
+    h2_dim = sk.w2.shape[1] if sk.w2.size else 0
+    out_dim = sk.w3.shape[1]
+    mode = 0 if sk.mode == "continuous" else 1
+    act = 1 if sk.activation == "tanh" else 0
+
+    parts = [
+        b"RAGISKL1",
+        struct.pack(
+            "<iiiiiiif",
+            int(in_dim),
+            int(h1_dim),
+            int(h2_dim),
+            int(out_dim),
+            int(mode),
+            int(act),
+            int(sk.chunk_len),
+            float(sk.out_scale),
+        ),
+        np.ascontiguousarray(sk.x_mean, dtype="<f4").tobytes(),
+        np.ascontiguousarray(sk.x_std, dtype="<f4").tobytes(),
+        np.ascontiguousarray(sk.w1, dtype="<f4").tobytes(),
+        np.ascontiguousarray(sk.b1, dtype="<f4").tobytes(),
+    ]
+    if h2_dim > 0:
+        parts.append(np.ascontiguousarray(sk.w2, dtype="<f4").tobytes())
+        parts.append(np.ascontiguousarray(sk.b2, dtype="<f4").tobytes())
+    parts.append(np.ascontiguousarray(sk.w3, dtype="<f4").tobytes())
+    parts.append(np.ascontiguousarray(sk.b3, dtype="<f4").tobytes())
+    return b"".join(parts)
+
+
+def pack_outcome_binary(edge_npz_path: Union[str, Path], risk_std: Optional[float] = None) -> bytes:
+    """Pack an ``outcome_edge.npz`` bundle into the flat ``RAGIOUT1`` C99 binary format."""
+    raw = np.load(edge_npz_path, allow_pickle=False)
+    manifest = json.loads(str(raw["manifest_json"].item()))
+    n_members = int(manifest["n_members"])
+    eff_risk = float(manifest.get("risk_std", 0.0)) if risk_std is None else float(risk_std)
+
+    parts = [b"RAGIOUT1", struct.pack("<if", n_members, eff_risk)]
+    for mi in range(n_members):
+        prefix = f"m{mi}_"
+        meta = manifest["members"][mi]
+        w = {k[len(prefix) :]: raw[k] for k in raw.files if k.startswith(prefix)}
+        groups = meta["spec"]["groups"]
+        kinds = meta["spec"]["kinds"]
+        cfg = meta["config"]
+        width = int(cfg["width"])
+        layers = int(cfg["layers"])
+        heads = int(cfg["heads"])
+        norm_first = 1 if cfg.get("norm_first", False) else 0
+        n_outputs = int(meta["n_outputs"])
+        reads = [int(r) for r in meta["reads"]]
+        has_shared = 1 if ("shared_w" in w and "shared_b" in w) else 0
+
+        parts.append(
+            struct.pack(
+                "<iiiiiiii",
+                width,
+                layers,
+                heads,
+                norm_first,
+                n_outputs,
+                len(groups),
+                len(kinds),
+                has_shared,
+            )
+        )
+        for kd in kinds:
+            parts.append(
+                struct.pack("<iii", int(kd["group"]), int(kd["first"]), int(kd["modifiers"]) - 1)
+            )
+        for g_idx, gr in enumerate(groups):
+            r = reads[g_idx]
+            pres = gr.get("present")
+            has_p = 1 if pres is not None else 0
+            p0 = int(pres[0]) if pres is not None else 0
+            p1 = int(pres[1]) if pres is not None else 0
+            parts.append(
+                struct.pack("<iiiiii", int(gr["slots"]), r, int(gr["heads"]), has_p, p0, p1)
+            )
+            scale = np.ascontiguousarray(gr["scale"][:r], dtype="<f4")
+            in_w = np.ascontiguousarray(w[f"in_w_{g_idx}"].T, dtype="<f4")
+            in_b = np.ascontiguousarray(w[f"in_b_{g_idx}"], dtype="<f4")
+            out_w = np.ascontiguousarray(w[f"out_w_{g_idx}"].T, dtype="<f4")
+            out_b = np.ascontiguousarray(w[f"out_b_{g_idx}"], dtype="<f4")
+            parts.extend(
+                [scale.tobytes(), in_w.tobytes(), in_b.tobytes(), out_w.tobytes(), out_b.tobytes()]
+            )
+
+        parts.append(np.ascontiguousarray(w["kind_emb"], dtype="<f4").tobytes())
+        if has_shared:
+            parts.append(np.ascontiguousarray(w["shared_w"].reshape(-1), dtype="<f4").tobytes())
+            parts.append(np.ascontiguousarray(w["shared_b"].reshape(1), dtype="<f4").tobytes())
+
+        for li in range(layers):
+            lp = f"l{li}_"
+            lin1_w = np.ascontiguousarray(w[lp + "lin1_w"].T, dtype="<f4")  # [W, F]
+            ffn_dim = int(lin1_w.shape[1])
+            parts.append(struct.pack("<i", ffn_dim))
+            for key, transpose in (
+                ("in_proj_w", True),
+                ("in_proj_b", False),
+                ("out_proj_w", True),
+                ("out_proj_b", False),
+                ("lin1_w", True),
+                ("lin1_b", False),
+                ("lin2_w", True),
+                ("lin2_b", False),
+                ("n1_w", False),
+                ("n1_b", False),
+                ("n2_w", False),
+                ("n2_b", False),
+            ):
+                arr = w[lp + key].T if transpose else w[lp + key]
+                parts.append(np.ascontiguousarray(arr, dtype="<f4").tobytes())
+    return b"".join(parts)
+
+
+def compile_c_edge_library(
+    out_path: Union[str, Path] = DEFAULT_LIB_PATH, force: bool = False
+) -> Path:
+    """Compile ``retroagi_edge.h`` into a native shared library with ``gcc -O3``."""
+    out = Path(out_path)
+    if out.exists() and not force and out.stat().st_mtime >= HEADER_PATH.stat().st_mtime:
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    src = '#define RETROAGI_EDGE_IMPLEMENTATION\n#include "retroagi_edge.h"\n'
+    with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as tf:
+        tf.write(src)
+        c_file = Path(tf.name)
+    try:
+        subprocess.run(
+            [
+                "gcc",
+                "-std=c99",
+                "-O3",
+                "-march=native",
+                "-fPIC",
+                "-shared",
+                "-I",
+                str(HEADER_PATH.parent),
+                str(c_file),
+                "-o",
+                str(out),
+                "-lm",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    finally:
+        c_file.unlink(missing_ok=True)
+    return out
+
+
+def _load_lib(lib_path: Optional[Union[str, Path]] = None) -> ctypes.CDLL:
+    so = compile_c_edge_library(lib_path or DEFAULT_LIB_PATH)
+    lib = ctypes.CDLL(str(so))
+
+    lib.ragi_skill_create.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    lib.ragi_skill_create.restype = ctypes.c_void_p
+    lib.ragi_skill_destroy.argtypes = [ctypes.c_void_p]
+    lib.ragi_skill_eval.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_float),
+    ]
+
+    lib.ragi_outcome_create.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    lib.ragi_outcome_create.restype = ctypes.c_void_p
+    lib.ragi_outcome_destroy.argtypes = [ctypes.c_void_p]
+    lib.ragi_outcome_predict.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_float),
+    ]
+    lib.ragi_outcome_predict.restype = ctypes.c_int
+
+    lib.ragi_shield_create.argtypes = [
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_int32,
+        ctypes.c_double,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.ragi_shield_create.restype = ctypes.c_void_p
+    lib.ragi_shield_destroy.argtypes = [ctypes.c_void_p]
+    lib.ragi_shield_reset.argtypes = [ctypes.c_void_p]
+    lib.ragi_shield_trigger_estop.argtypes = [ctypes.c_void_p]
+    lib.ragi_shield_estop_status.argtypes = [ctypes.c_void_p]
+    lib.ragi_shield_estop_status.restype = ctypes.c_int32
+    lib.ragi_shield_filter.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_float),
+    ]
+    return lib
+
+
+class CSkillRunner:
+    """Zero-PyTorch native C99 ``CompiledSkillPolicy`` runner via ``ctypes``."""
+
+    def __init__(self, skill_or_path: Union[CompiledSkillPolicy, str, Path], lib=None):
+        sk = (
+            skill_or_path
+            if isinstance(skill_or_path, CompiledSkillPolicy)
+            else CompiledSkillPolicy.load(skill_or_path)
+        )
+        self.in_dim = int(sk.w1.shape[0])
+        self.out_dim = int(sk.w3.shape[1])
+        self.mode = sk.mode
+        self._lib = lib or _load_lib()
+        blob = pack_skill_binary(sk)
+        self._handle = self._lib.ragi_skill_create(blob, len(blob))
+        if not self._handle:
+            raise RuntimeError("Failed to initialize C99 ragi_skill_t")
+
+    def reset(self) -> None:
+        pass
+
+    def act(self, x: Sequence[float]) -> np.ndarray:
+        xa = np.ascontiguousarray(x, dtype=np.float32).reshape(self.in_dim)
+        out = np.empty(self.out_dim, dtype=np.float32)
+        self._lib.ragi_skill_eval(
+            self._handle,
+            xa.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        )
+        return out
+
+    def close(self) -> None:
+        if getattr(self, "_handle", None):
+            self._lib.ragi_skill_destroy(self._handle)
+            self._handle = None
+
+    def __del__(self) -> None:
+        self.close()
+
+
+class COutcomePredictor:
+    """Zero-PyTorch native C99 ``OutcomeNetwork`` predictor drop-in replacement."""
+
+    def __init__(
+        self,
+        edge_npz_path: Union[str, Path],
+        space,
+        *,
+        risk_std: Optional[float] = None,
+        lib=None,
+    ):
+        self.space = space
+        self._lib = lib or _load_lib()
+        raw = np.load(edge_npz_path, allow_pickle=False)
+        manifest = json.loads(str(raw["manifest_json"].item()))
+        self._reads = tuple(int(r) for r in manifest["members"][0]["reads"])
+        blob = pack_outcome_binary(edge_npz_path, risk_std=risk_std)
+        self._handle = self._lib.ragi_outcome_create(blob, len(blob))
+        if not self._handle:
+            raise RuntimeError("Failed to initialize C99 ragi_outcome_t")
+
+    def predict(self, state, candidates) -> np.ndarray:
+        tokens, slots = self.space.tokens(state)
+        flat_parts = []
+        for k, tok in enumerate(tokens):
+            arr = np.asarray(tok, dtype=np.float32)
+            if arr.ndim == 1:
+                arr = arr[None, :]
+            flat_parts.append(
+                np.ascontiguousarray(arr[:, : self._reads[k]], dtype=np.float32).ravel()
+            )
+        flat = np.ascontiguousarray(np.concatenate(flat_parts), dtype=np.float32)
+
+        n_c = len(candidates)
+        rows = np.ascontiguousarray(
+            [
+                (c.kind, slots.get(c.ref, -1) if c.ref is not None else -1, c.modifier)
+                for c in candidates
+            ],
+            dtype=np.int32,
+        )
+        out = np.empty((n_c, 9), dtype=np.float32)
+        rc = self._lib.ragi_outcome_predict(
+            self._handle,
+            flat.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            n_c,
+            rows.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        )
+        if rc != 0:
+            raise RuntimeError(f"ragi_outcome_predict failed with rc={rc}")
+        return out
+
+    def close(self) -> None:
+        if getattr(self, "_handle", None):
+            self._lib.ragi_outcome_destroy(self._handle)
+            self._handle = None
+
+    def __del__(self) -> None:
+        self.close()
+
+
+class CSafetyShield:
+    """Zero-PyTorch native C99 ``SafetyShield`` wrapper."""
+
+    def __init__(self, limits: SafetyLimits, lib=None):
+        self._lib = lib or _load_lib()
+        self.dof = len(limits.u_max)
+        qmin = np.ascontiguousarray(limits.q_min, dtype=np.float64)
+        qmax = np.ascontiguousarray(limits.q_max, dtype=np.float64)
+        qdmax = np.ascontiguousarray(limits.qd_max, dtype=np.float64)
+        umax = np.ascontiguousarray(limits.u_max, dtype=np.float64)
+        dumax = np.ascontiguousarray(limits.du_max, dtype=np.float64)
+        has_box = 1 if (limits.xyz_min is not None and limits.xyz_max is not None) else 0
+        xmin = np.ascontiguousarray(limits.xyz_min if has_box else np.zeros(3), dtype=np.float64)
+        xmax = np.ascontiguousarray(limits.xyz_max if has_box else np.zeros(3), dtype=np.float64)
+        self._handle = self._lib.ragi_shield_create(
+            self.dof,
+            qmin.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            qmax.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            qdmax.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            umax.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            dumax.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            float(limits.q_margin),
+            float(limits.boundary_kd),
+            1 if limits.z_min is not None else 0,
+            float(limits.z_min) if limits.z_min is not None else 0.0,
+            has_box,
+            xmin.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            xmax.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+
+    @property
+    def estop_latched(self) -> bool:
+        return bool(self._lib.ragi_shield_estop_status(self._handle))
+
+    def reset(self) -> None:
+        self._lib.ragi_shield_reset(self._handle)
+
+    def trigger_estop(self) -> None:
+        self._lib.ragi_shield_trigger_estop(self._handle)
+
+    def filter(
+        self,
+        u_cmd: np.ndarray,
+        q: np.ndarray,
+        qd: np.ndarray,
+        ee_pos: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
+        ua = np.ascontiguousarray(u_cmd, dtype=np.float32).reshape(self.dof)
+        qa = np.ascontiguousarray(q, dtype=np.float64).reshape(self.dof)
+        qda = np.ascontiguousarray(qd, dtype=np.float64).reshape(self.dof)
+        eea = (
+            np.ascontiguousarray(ee_pos, dtype=np.float64).reshape(3)
+            if ee_pos is not None
+            else None
+        )
+        out = np.empty(self.dof, dtype=np.float32)
+        self._lib.ragi_shield_filter(
+            self._handle,
+            ua.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            qa.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            qda.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            eea.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if eea is not None else None,
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+        )
+        return out
+
+    def close(self) -> None:
+        if getattr(self, "_handle", None):
+            self._lib.ragi_shield_destroy(self._handle)
+            self._handle = None
+
+    def __del__(self) -> None:
+        self.close()
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Export RetroAGI models to C99 1 kHz binary blobs")
+    parser.add_argument("--outcome-npz", type=Path, required=True)
+    parser.add_argument("--skill-json", type=Path, required=True)
+    parser.add_argument("--out-dir", type=Path, required=True)
+    args = parser.parse_args(argv)
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    out_bin = args.out_dir / "outcome_c99.bin"
+    sk_bin = args.out_dir / "skill_c99.bin"
+    out_bin.write_bytes(pack_outcome_binary(args.outcome_npz))
+    sk_bin.write_bytes(pack_skill_binary(args.skill_json))
+    t0 = time.perf_counter()
+    so = compile_c_edge_library(args.out_dir / "libretroagi_edge.so", force=True)
+    print(
+        f"Exported C99 edge bundle -> {args.out_dir} ({time.perf_counter()-t0:.2f}s) | "
+        f"outcome={out_bin.stat().st_size/1024:.1f}KB | skill={sk_bin.stat().st_size/1024:.1f}KB | so={so.name}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
