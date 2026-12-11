@@ -16,40 +16,79 @@ from retroagi.framework.fast_skill import ActionChunkExecutor, CompiledSkillPoli
 
 from .distilled_world import (
     ACT_DIM,
+    ARM_DIM,
     DistilledFrankaModel,
     FrankaState,
     OnlineFrankaDynamics,
     franka_push_features,
+    obstacle_blocks_segment,
 )
 
-KINDS = ("push", "approach", "fine", "hold")
+KINDS = ("push", "route_left", "route_right", "grasp_carry", "approach", "fine", "hold")
 
 CHOICES = (
-    ("push", 10),
-    ("push", 18),
+    ("push", 12),
+    ("route_left", 14),
+    ("route_right", 14),
+    ("grasp_carry", 14),
     ("approach", 12),
     ("fine", 10),
     ("hold", 8),
 )
 
 
+def _detour_obs(state: FrankaState, side: float) -> np.ndarray:
+    """Build an observation with a 2-stage virtual detour waypoint on the left (+1)
+    or right (-1) of the tabletop barrier wall so the 100%-offline push skill
+    slides the puck laterally clear of the wall, then past it, then into the goal."""
+    obs = state.obs.copy()
+    if len(state.obstacle) >= 4 and state.obstacle[3] > 0.5:
+        mx, my, hy = float(state.obstacle[0]), float(state.obstacle[1]), float(state.obstacle[2])
+        obj_xy = obs[17:19]
+        if obj_xy[0] < mx + 0.035:
+            y_clear = float(np.clip(my + side * (hy + 0.070), -0.24, 0.24))
+            if side * (obj_xy[1] - my) < (hy + 0.045):
+                # Phase A: slide puck sideways clear of the wall before advancing
+                wp = np.array(
+                    [min(float(obj_xy[0]) + 0.025, mx - 0.055), y_clear], dtype=np.float64
+                )
+            else:
+                # Phase B: advance past the end of the wall
+                wp = np.array([min(mx + 0.072, 0.76), y_clear], dtype=np.float64)
+            obs[20:22] = wp
+    return obs
+
+
 def franka_skill_features(state: FrankaState, kind: str) -> np.ndarray:
-    """Compact 43-D pure-NumPy feature vector for Franka Panda's unified 7-DOF
-    compiled fast skill (32-D push geometry + 7-D RLS + 4-D macro mode)."""
-    pf = franka_push_features(state.obs)
+    """Compact 51-D pure-NumPy feature vector for Franka Panda's unified 8-DOF
+    compiled fast skill (32-D push geometry + 7-D RLS + 4-D obstacle + 1-D grip + 7-D mode)."""
+    obs_eff = state.obs
+    if kind == "route_left":
+        obs_eff = _detour_obs(state, +1.0)
+    elif kind == "route_right":
+        obs_eff = _detour_obs(state, -1.0)
+    elif kind == "grasp_carry" and len(state.obstacle) >= 4 and state.obstacle[3] > 0.5:
+        blocked, perp = obstacle_blocks_segment(state.obj, state.goal, state.obstacle)
+        if blocked:
+            obs_eff = _detour_obs(state, -1.0 if perp >= 0.0 else +1.0)
+    pf = franka_push_features(obs_eff)
+    blocked, perp = obstacle_blocks_segment(state.obj, state.goal, state.obstacle)
+    obs_feat = np.array(
+        [
+            (state.obstacle[0] - float(state.obj[0])) * 4.0 if state.obstacle[3] > 0.5 else 0.0,
+            (state.obstacle[1] - float(state.obj[1])) * 4.0 if state.obstacle[3] > 0.5 else 0.0,
+            1.0 if blocked else 0.0,
+            float(np.clip(perp * 6.0, -2.0, 2.0)),
+            float(state.gripper * 20.0),
+        ],
+        dtype=np.float32,
+    )
     return np.concatenate(
         [
             pf,
-            np.asarray(state.b_scales, dtype=np.float32),
-            np.array(
-                [
-                    1.0 if kind == "push" else 0.0,
-                    1.0 if kind == "approach" else 0.0,
-                    1.0 if kind == "fine" else 0.0,
-                    1.0 if kind == "hold" else 0.0,
-                ],
-                dtype=np.float32,
-            ),
+            np.asarray(state.b_scales, dtype=np.float32)[:ARM_DIM],
+            obs_feat,
+            np.array([1.0 if kind == k else 0.0 for k in KINDS], dtype=np.float32),
         ]
     ).astype(np.float32)
 
@@ -57,11 +96,11 @@ def franka_skill_features(state: FrankaState, kind: str) -> np.ndarray:
 @dataclass(frozen=True)
 class Choice:
     kind: str
-    hold: int = 10
+    hold: int = 12
 
 
 class Controller:
-    """7-DOF Franka Panda continuous-torque controller returning ``np.ndarray([u0..u6], float32)``."""
+    """8-DOF Franka Panda controller returning ``np.ndarray([u0..u6, u_grip], float32)``."""
 
     def __init__(
         self,
@@ -108,7 +147,9 @@ class Controller:
 
     def press(self, state: FrankaState) -> np.ndarray:
         if self.choice is None or self.event is not None:
-            return np.zeros(ACT_DIM, dtype=np.float32)
+            out = np.zeros(ACT_DIM, dtype=np.float32)
+            out[ARM_DIM] = -1.0
+            return out
 
         self.frame += 1
         kind, hold = self.choice.kind, self.choice.hold
@@ -116,29 +157,53 @@ class Controller:
 
         scales_tup = self.online.b_scales if self.online is not None else state.b_scales
         if self._fast_exec is not None:
-            st_eff = FrankaState(obs=state.obs, b_scales=scales_tup, decidable=state.decidable)
+            st_eff = FrankaState(
+                obs=state.obs,
+                b_scales=scales_tup,
+                obstacle=state.obstacle,
+                gripper=state.gripper,
+                decidable=state.decidable,
+            )
             u = np.asarray(
                 self._fast_exec.act(franka_skill_features(st_eff, kind)), dtype=np.float64
             ).reshape(ACT_DIM)
         else:
             obs = state.obs
-            scales = np.array([max(0.65, s) for s in scales_tup], dtype=np.float64)
+            scales = np.array([max(0.65, s) for s in scales_tup[:ARM_DIM]], dtype=np.float64)
+            obs_query = obs
+            u_grip = -1.0  # fingers open by default for clean pushing
+            if kind == "route_left":
+                obs_query = _detour_obs(state, +1.0)
+            elif kind == "route_right":
+                obs_query = _detour_obs(state, -1.0)
+            elif kind == "grasp_carry":
+                blocked, perp = obstacle_blocks_segment(state.obj, state.goal, state.obstacle)
+                if blocked:
+                    obs_query = _detour_obs(state, -1.0 if perp >= 0.0 else +1.0)
+                d_eo = float(np.linalg.norm(state.ee[:2] - state.obj[:2]))
+                u_grip = 1.0 if d_eo < 0.068 else -1.0
+
             u_base = (
                 np.asarray(
-                    self._push_exec.act(franka_push_features(obs)), dtype=np.float64
-                ).reshape(ACT_DIM)
+                    self._push_exec.act(franka_push_features(obs_query)), dtype=np.float64
+                ).reshape(ARM_DIM)
                 if self._push_exec is not None
-                else np.zeros(ACT_DIM, dtype=np.float64)
+                else np.zeros(ARM_DIM, dtype=np.float64)
             )
             qd = obs[7:14]
-            if kind == "push":
-                u = (1.06 * u_base) / scales
+            if kind in ("push", "route_left", "route_right"):
+                u_arm = (1.06 * u_base) / scales
+            elif kind == "grasp_carry":
+                u_arm = (1.02 * u_base - 0.02 * qd) / scales
             elif kind == "approach":
-                u = u_base / scales
+                u_arm = u_base / scales
             elif kind == "fine":
-                u = (0.92 * u_base - 0.04 * qd) / scales
+                u_arm = (0.92 * u_base - 0.04 * qd) / scales
+                u_grip = 0.35
             else:  # hold
-                u = (0.75 * u_base - 0.10 * qd) / scales
+                u_arm = (0.75 * u_base - 0.10 * qd) / scales
+                u_grip = 1.0
+            u = np.append(u_arm, u_grip)
 
         u = np.clip(u, -u_max, u_max).astype(np.float32)
 
@@ -149,5 +214,5 @@ class Controller:
             self.event = "done"
 
         if self.online is not None:
-            self.online.record_action(state, u)
+            self.online.record_action(state, u[:ARM_DIM])
         return u

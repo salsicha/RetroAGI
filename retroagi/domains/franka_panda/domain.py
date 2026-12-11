@@ -11,7 +11,7 @@ from retroagi.framework.fast_skill import CompiledSkillPolicy
 
 from .choices import FrankaChoices, ScriptedFrankaChooser
 from .controller import Controller
-from .distilled_world import ACT_DIM, BlockFrankaWorld, DistilledFrankaModel, FrankaState
+from .distilled_world import ARM_DIM, BlockFrankaWorld, DistilledFrankaModel, FrankaState
 
 DEFAULT_WORLD = Path("artifacts/franka_panda/distilled_world.json")
 DEFAULT_PUSH_SKILL = Path("artifacts/franka_panda/push_skill.json")
@@ -35,20 +35,24 @@ class _TruthSource:
             obs[:7] += self._rng.normal(0.0, 0.012, 7)
             obs[7:14] += self._rng.normal(0.0, 0.035, 7)
             obs[14:20] += self._rng.normal(0.0, 0.008, 6)
-        b_scales = tuple(float(x) for x in getattr(world, "b_scales", np.ones(ACT_DIM)))
-        return FrankaState(obs=obs, b_scales=b_scales, decidable=True)
+        b_scales = tuple(float(x) for x in getattr(world, "b_scales", np.ones(ARM_DIM)))
+        obstacle = tuple(float(x) for x in getattr(world, "obstacle", (0.0, 0.0, 0.0, 0.0)))
+        gripper = float(getattr(world, "gripper", 0.045))
+        return FrankaState(
+            obs=obs, b_scales=b_scales, obstacle=obstacle, gripper=gripper, decidable=True
+        )
 
 
 class FrankaPanda:
     name = "franka_panda"
     modes = ("push",)
-    idle = np.zeros(ACT_DIM, dtype=np.float32)
+    idle = np.array([0.0] * ARM_DIM + [-1.0], dtype=np.float32)
     ends = ("done", "reached", "infeasible", "timeout", "died", "finished")
     longest = 24
     pace = 0.25
     sources = ("memory", "noisy", "pixels")
-    practices = ("level", "close_push")
-    scene_kinds = ("close_push",)
+    practices = ("level", "close_push", "obstacle")
+    scene_kinds = ("close_push", "obstacle")
     parts = {
         "sim": {"clean": lambda: False, "noisy": lambda: True},
         "controller": {"analytic": lambda: "analytic", "distilled": lambda: "distilled"},
@@ -136,7 +140,12 @@ class FrankaPanda:
         return True
 
     def progress_of(self, state: FrankaState) -> float:
-        return -float(np.linalg.norm(state.obj[:2] - state.goal[:2])) * 100.0
+        prog = -float(np.linalg.norm(state.obj[:2] - state.goal[:2])) * 100.0
+        if len(state.obstacle) >= 4 and state.obstacle[3] > 0.5:
+            mx, my, hy = state.obstacle[0], state.obstacle[1], state.obstacle[2]
+            if float(state.obj[0]) < mx + 0.03:
+                prog += min(abs(float(state.obj[1]) - my), hy + 0.08) * 140.0
+        return float(prog)
 
     def same_place(self, a: FrankaState, b: FrankaState) -> bool:
         return float(np.linalg.norm(a.obj[:2] - b.obj[:2])) < 0.02

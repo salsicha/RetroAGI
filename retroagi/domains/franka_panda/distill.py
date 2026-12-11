@@ -33,6 +33,7 @@ from retroagi.framework.world_distill import distill_hybrid_ode
 from .controller import CHOICES, Controller, franka_skill_features
 from .distilled_world import (
     ACT_DIM,
+    ARM_DIM,
     DT,
     BlockFrankaWorld,
     DistilledFrankaModel,
@@ -68,34 +69,53 @@ def collect_offline_franka_dataset(
     try:
         for ep in range(n_episodes):
             obs = w.reset(seed=seed + ep)
+            # Mix 55% Standard forward pushes + 45% omnidirectional lateral/diagonal pushes
+            # (same 100-step horizon & return scale so IQL-Chunk learns ±90 deg obstacle detours!)
+            if ep % 5 in (1, 3):
+                ox = float(rng.uniform(0.43, 0.56))
+                oy = float(rng.uniform(-0.14, 0.14))
+                ang = float(rng.uniform(-0.85 * np.pi, 0.85 * np.pi))
+                dist = float(rng.uniform(0.11, 0.19))
+                gx = float(np.clip(ox + dist * np.cos(ang), 0.36, 0.72))
+                gy = float(np.clip(oy + dist * np.sin(ang), -0.22, 0.22))
+                w.data.qpos[:3] = [ox, oy, 0.032]
+                w.goal_xyz = np.array([gx, gy, 0.032], dtype=np.float64)
+                w.model.body_pos[w.goal_body_id] = [gx, gy, 0.003]
+                import mujoco
+
+                mujoco.mj_forward(w.model, w.data)
+                w.obs = w._read_obs()
+                obs = w.obs.copy()
+                w.init_dist = float(np.linalg.norm(obs[17:19] - obs[20:22]))
+                w.min_dist = w.init_dist
+
             init_obs.append(obs.copy())
-            # 3-tier realistic offline log mix:
-            #   55% low-noise teleop, 25% noisy exploration, 20% random safe motions
             p = ep / max(1, n_episodes)
-            if p < 0.55:
-                mode, noise = "teleop", 0.08
-            elif p < 0.80:
-                mode, noise = "teleop", 0.35
+            if p < 0.60:
+                mode, noise = "teleop", 0.07
+            elif p < 0.85:
+                mode, noise = "teleop", 0.30
             else:
                 mode, noise = "random", 0.0
 
             for _ in range(max_steps):
                 if mode == "teleop":
-                    u = franka_teleop_push_action(
+                    u_arm = franka_teleop_push_action(
                         w.model, w.data, w.ee_id, w.goal_xyz, rng=rng, noise_std=noise
                     )
                 else:
-                    u = rng.uniform(-0.7, 0.7, ACT_DIM).astype(np.float32)
+                    u_arm = rng.uniform(-0.7, 0.7, ARM_DIM).astype(np.float32)
 
+                u_full = np.append(u_arm, np.float32(-1.0))
                 prev_obs = obs.copy()
-                step = w.step(u)
+                step = w.step(u_full)
                 nobs = w.obs.copy()
-                r = franka_step_reward(prev_obs, nobs, u.astype(np.float64))
+                r = franka_step_reward(prev_obs, nobs, u_arm.astype(np.float64))
                 if step.finished and float(np.linalg.norm(nobs[17:19] - nobs[20:22])) < 0.065:
                     r += 10.0
 
                 S.append(prev_obs)
-                A.append(u)
+                A.append(u_arm)
                 R.append(float(r))
                 NS.append(nobs)
                 D.append(1.0 if step.died else 0.0)
@@ -196,14 +216,18 @@ def distill_franka_fast_skill_offline(
 
     per_kind = max(1000, n_samples // len(CHOICES))
     for kind, hold in CHOICES:
-        bw = BlockFrankaWorld(model, seed=int(rng.integers(0, 10_000)), noisy=True)
+        bw_kind = "obstacle" if kind in ("route_left", "route_right", "grasp_carry") else "level"
+        bw = BlockFrankaWorld(model, seed=int(rng.integers(0, 10_000)), kind=bw_kind, noisy=True)
         got = 0
         while got < per_kind:
             if bw.over or rng.random() < 0.04:
                 bw.seed = int(rng.integers(0, 100_000))
+                bw.kind = "obstacle" if rng.random() < 0.55 else "level"
                 bw.reset()
-            scales = tuple(float(v) for v in rng.uniform(0.70, 1.35, ACT_DIM))
-            st_clean = FrankaState(obs=bw.obs.copy(), b_scales=scales)
+            scales = tuple(float(v) for v in rng.uniform(0.70, 1.35, ARM_DIM))
+            st_clean = FrankaState(
+                obs=bw.obs.copy(), b_scales=scales, obstacle=bw.obstacle, gripper=bw.gripper
+            )
             ctrl.start(type("C", (), {"kind": kind, "hold": hold})(), st_clean)
             u_target = ctrl.press(st_clean)
 
@@ -212,7 +236,9 @@ def distill_franka_fast_skill_offline(
             obs_noisy[:7] += rng.normal(0.0, 0.015, 7)
             obs_noisy[7:14] += rng.normal(0.0, 0.04, 7)
             obs_noisy[14:20] += rng.normal(0.0, 0.008, 6)  # ~8 mm 3D camera jitter
-            st_noisy = FrankaState(obs=obs_noisy, b_scales=scales)
+            st_noisy = FrankaState(
+                obs=obs_noisy, b_scales=scales, obstacle=bw.obstacle, gripper=bw.gripper
+            )
 
             X.append(franka_skill_features(st_noisy, kind))
             Y.append(u_target)

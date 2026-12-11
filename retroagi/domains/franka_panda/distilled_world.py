@@ -14,7 +14,8 @@ from retroagi.framework.online_id import MultiChannelRLS
 from retroagi.framework.world_distill import HybridODEModel
 
 OBS_DIM = 23  # q[7], qd[7], ee[3], obj[3], goal[3]
-ACT_DIM = 7
+ARM_DIM = 7
+ACT_DIM = 8  # 7 arm joint torques + 1 parallel 2-finger gripper command [-1=open, +1=close]
 DT = 0.02  # 50 Hz realistic Franka FCI torque control loop
 
 FRANKA_Q_MIN = np.array(
@@ -27,7 +28,9 @@ FRANKA_Q_HOME = np.array([0.0, 0.72, 0.0, -1.58, 0.0, 2.30, 0.785], dtype=np.flo
 @dataclass(frozen=True)
 class FrankaState:
     obs: np.ndarray  # shape (23,)
-    b_scales: Tuple[float, ...] = (1.0,) * ACT_DIM
+    b_scales: Tuple[float, ...] = (1.0,) * ARM_DIM
+    obstacle: Tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)  # (ox, oy, radius, active)
+    gripper: float = 0.045  # parallel finger half-opening (m)
     decidable: bool = True
 
     @property
@@ -53,7 +56,34 @@ class FrankaState:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, FrankaState):
             return False
-        return np.allclose(self.obs, other.obs, atol=1e-6) and self.b_scales == other.b_scales
+        return (
+            np.allclose(self.obs, other.obs, atol=1e-6)
+            and self.b_scales == other.b_scales
+            and np.allclose(self.obstacle, other.obstacle, atol=1e-4)
+        )
+
+
+def obstacle_blocks_segment(
+    p0: np.ndarray, p1: np.ndarray, obstacle: Tuple[float, ...], margin: float = 0.042
+) -> Tuple[bool, float]:
+    """Check whether cylinder ``(ox, oy, r, active)`` blocks the 2D path ``p0 -> p1``.
+    Returns ``(is_blocked, signed_lateral_offset)`` where offset > 0 means obstacle
+    sits to the left of ``p0 -> p1``."""
+    if len(obstacle) < 4 or obstacle[3] < 0.5:
+        return False, 0.0
+    ox, oy, r = float(obstacle[0]), float(obstacle[1]), float(obstacle[2])
+    v = np.asarray(p1[:2], dtype=np.float64) - np.asarray(p0[:2], dtype=np.float64)
+    L = float(np.linalg.norm(v))
+    if L < 1e-4:
+        return False, 0.0
+    d = v / L
+    rel = np.array([ox, oy], dtype=np.float64) - np.asarray(p0[:2], dtype=np.float64)
+    proj = float(np.dot(rel, d))
+    if proj <= -0.02 or proj >= L + 0.02:
+        return False, 0.0
+    # Signed perpendicular distance (+ = left of p0->p1)
+    perp = float(-d[1] * rel[0] + d[0] * rel[1])
+    return (abs(perp) < r + margin), perp
 
 
 def franka_push_features(obs: np.ndarray) -> np.ndarray:
@@ -78,10 +108,10 @@ def franka_mode(obs: np.ndarray, contact_dist: float = 0.095) -> int:
 
 
 def _phi(obs: np.ndarray, u: np.ndarray) -> np.ndarray:
-    """Feature vector ``[obs(23), u(7), 1]`` for contact-switched linear ODE."""
-    out = np.empty(OBS_DIM + ACT_DIM + 1, dtype=np.float64)
+    """Feature vector ``[obs(23), u_arm(7), 1]`` for contact-switched linear ODE."""
+    out = np.empty(OBS_DIM + ARM_DIM + 1, dtype=np.float64)
     out[:OBS_DIM] = obs
-    out[OBS_DIM : OBS_DIM + ACT_DIM] = u
+    out[OBS_DIM : OBS_DIM + ARM_DIM] = u[:ARM_DIM]
     out[-1] = 1.0
     return out
 
@@ -96,7 +126,7 @@ class DistilledFrankaModel:
     init_obs_std: np.ndarray = field(
         default_factory=lambda: np.full(OBS_DIM, 0.04, dtype=np.float64)
     )
-    b_eff_norm: np.ndarray = field(default_factory=lambda: np.ones(ACT_DIM, dtype=np.float64))
+    b_eff_norm: np.ndarray = field(default_factory=lambda: np.ones(ARM_DIM, dtype=np.float64))
     meta: Dict = field(default_factory=dict)
 
     def mode(self, obs: np.ndarray) -> int:
@@ -108,9 +138,10 @@ class DistilledFrankaModel:
         u: np.ndarray,
         b_scales: Optional[np.ndarray] = None,
     ) -> np.ndarray:
-        u_vec = np.clip(np.asarray(u, dtype=np.float64).reshape(ACT_DIM), -self.u_max, self.u_max)
+        u_arr = np.asarray(u, dtype=np.float64).ravel()
+        u_vec = np.clip(u_arr[:ARM_DIM], -self.u_max, self.u_max)
         if b_scales is not None:
-            u_vec = u_vec * np.asarray(b_scales, dtype=np.float64).reshape(ACT_DIM)
+            u_vec = u_vec * np.asarray(b_scales, dtype=np.float64).ravel()[:ARM_DIM]
         m = self.mode(obs)
         if m not in self.hybrid._W:
             m = next(iter(self.hybrid._W))
@@ -150,7 +181,7 @@ class DistilledFrankaModel:
             dt=float(raw.get("dt", DT)),
             init_obs_mean=np.asarray(raw["init_obs_mean"], dtype=np.float64),
             init_obs_std=np.asarray(raw["init_obs_std"], dtype=np.float64),
-            b_eff_norm=np.asarray(raw.get("b_eff_norm", [1.0] * ACT_DIM), dtype=np.float64),
+            b_eff_norm=np.asarray(raw.get("b_eff_norm", [1.0] * ARM_DIM), dtype=np.float64),
             meta=dict(raw.get("meta", {})),
         )
 
@@ -162,7 +193,7 @@ class OnlineFrankaDynamics:
     def __init__(self, model: DistilledFrankaModel):
         self.model = model
         self.rls = MultiChannelRLS.create(
-            priors=[[1.0] for _ in range(ACT_DIM)],
+            priors=[[1.0] for _ in range(ARM_DIM)],
             init_cov=0.04,
             lam=0.985,
             bounds=([0.78], [1.25]),
@@ -182,10 +213,10 @@ class OnlineFrankaDynamics:
             u0 = self.prev_u
             # Expected velocity delta with nominal torque scale = 1.0 vs zero torque
             pred_nom = self.model.step(obs0, u0)
-            pred_zero = self.model.step(obs0, np.zeros(ACT_DIM, dtype=np.float64))
+            pred_zero = self.model.step(obs0, np.zeros(ARM_DIM, dtype=np.float64))
             dqd_true = state.obs[7:14] - pred_zero[7:14]
             dqd_u = pred_nom[7:14] - pred_zero[7:14]
-            for j in range(ACT_DIM):
+            for j in range(ARM_DIM):
                 if abs(float(dqd_u[j])) > 2e-3:
                     self.rls.channels[j].update(
                         np.array([float(dqd_u[j])], dtype=np.float64),
@@ -196,7 +227,7 @@ class OnlineFrankaDynamics:
 
     def record_action(self, state: FrankaState, u: np.ndarray) -> None:
         self.prev_obs = state.obs.copy()
-        self.prev_u = np.asarray(u, dtype=np.float64).reshape(ACT_DIM).copy()
+        self.prev_u = np.asarray(u, dtype=np.float64).ravel()[:ARM_DIM].copy()
 
 
 def franka_step_reward(prev_obs: np.ndarray, obs: np.ndarray, u: np.ndarray) -> float:
@@ -240,7 +271,10 @@ class BlockFrankaWorld:
         self.settled = True
         self._rng = np.random.default_rng(self.seed)
         self.obs = np.zeros(OBS_DIM, dtype=np.float64)
-        self.b_scales = np.ones(ACT_DIM, dtype=np.float64)
+        self.b_scales = np.ones(ARM_DIM, dtype=np.float64)
+        self.obstacle: Tuple[float, ...] = (0.0, 0.0, 0.0, 0.0)
+        self.gripper = 0.045
+        self._grasped = False
         self._delay_steps = 0
         self._act_queue: list = []
         self.steps = 0
@@ -271,12 +305,21 @@ class BlockFrankaWorld:
         self.obs[:7] += self._rng.normal(0.0, 0.03, 7)
         self.obs[:7] = np.clip(self.obs[:7], FRANKA_Q_MIN, FRANKA_Q_MAX)
         self.obs[7:14] = self._rng.normal(0.0, 0.02, 7)
-        # Randomize puck & goal positions across the tabletop workspace
+        # Randomize puck, goal, and optional tabletop barrier obstacle
+        self.obstacle = (0.0, 0.0, 0.0, 0.0)
         if self.kind == "close_push":
             gx = float(self._rng.uniform(0.56, 0.66))
             gy = float(self._rng.uniform(-0.12, 0.12))
             ox = gx - float(self._rng.uniform(0.08, 0.14))
             oy = gy + float(self._rng.uniform(-0.06, 0.06))
+        elif self.kind == "obstacle":
+            ox = float(self._rng.uniform(0.42, 0.45))
+            oy = float(self._rng.uniform(-0.04, 0.04))
+            gx = float(self._rng.uniform(0.66, 0.70))
+            gy = float(self._rng.uniform(-0.04, 0.04))
+            mx = 0.5 * (ox + gx)
+            my = 0.5 * (oy + gy) + float(self._rng.uniform(-0.012, 0.012))
+            self.obstacle = (mx, my, 0.048, 1.0)
         else:
             ox = float(self._rng.uniform(0.44, 0.54))
             oy = float(self._rng.uniform(-0.14, 0.14))
@@ -284,12 +327,14 @@ class BlockFrankaWorld:
             gy = float(self._rng.uniform(-0.14, 0.14))
         self.obs[17:20] = [ox, oy, 0.032]
         self.obs[20:23] = [gx, gy, 0.032]
+        self.gripper = 0.045
+        self._grasped = False
 
         if self.noisy:
-            self.b_scales = self._rng.uniform(0.72, 1.25, ACT_DIM)
+            self.b_scales = self._rng.uniform(0.72, 1.25, ARM_DIM)
             self._delay_steps = int(self._rng.integers(0, 3))  # 0–40 ms latency DR
         else:
-            self.b_scales = np.ones(ACT_DIM, dtype=np.float64)
+            self.b_scales = np.ones(ARM_DIM, dtype=np.float64)
             self._delay_steps = 0
         self._act_queue = [np.zeros(ACT_DIM, dtype=np.float64) for _ in range(self._delay_steps)]
 
@@ -305,7 +350,10 @@ class BlockFrankaWorld:
     def step(self, action) -> Step:
         if self.over:
             return Step(True, self.died, self.finished)
-        u_cmd = np.clip(np.asarray(action, dtype=np.float64).reshape(ACT_DIM), -1.0, 1.0)
+        u_arr = np.asarray(action, dtype=np.float64).ravel()
+        if len(u_arr) == ARM_DIM:
+            u_arr = np.append(u_arr, -1.0)
+        u_cmd = np.clip(u_arr[:ACT_DIM], -1.0, 1.0)
         if self._delay_steps > 0:
             self._act_queue.append(u_cmd)
             u_eff = self._act_queue.pop(0)
@@ -313,11 +361,43 @@ class BlockFrankaWorld:
             u_eff = u_cmd
 
         prev_obs = self.obs.copy()
-        self.obs = self.model.step(self.obs, u_eff, b_scales=self.b_scales)
+        self.obs = self.model.step(self.obs, u_eff[:ARM_DIM], b_scales=self.b_scales)
         if self.noisy:
             self.obs[7:14] += self._rng.normal(0.0, 0.015, 7)
 
-        r = franka_step_reward(prev_obs, self.obs, u_eff)
+        # Actuated 2-finger parallel gripper kinematics + grasp coupling
+        u_grip = float(u_eff[ARM_DIM])
+        target_ap = 0.048 - 0.036 * (0.5 * (u_grip + 1.0))  # -1 -> 0.048 open, +1 -> 0.012 closed
+        self.gripper = float(
+            np.clip(self.gripper + 0.35 * (target_ap - self.gripper), 0.008, 0.050)
+        )
+        d_ee_obj = float(np.linalg.norm(self.obs[14:16] - self.obs[17:19]))
+        if u_grip > 0.25 and d_ee_obj < 0.068:
+            self._grasped = True
+        elif u_grip < -0.15 or d_ee_obj > 0.11:
+            self._grasped = False
+        if self._grasped:
+            # Puck tracks pinched TCP smoothly in XY while held by the parallel fingers
+            self.obs[17:19] = 0.55 * self.obs[17:19] + 0.45 * self.obs[14:16]
+
+        # Tabletop box barrier wall collision (blocks puck passing through wall [mx+-0.016, my+-hy])
+        if self.obstacle[3] > 0.5:
+            ox_c, oy_c, hy_c = self.obstacle[0], self.obstacle[1], self.obstacle[2]
+            hx_c = 0.016 + 0.038
+            hy_eff = hy_c + 0.038
+            dx = float(self.obs[17] - ox_c)
+            dy = float(self.obs[18] - oy_c)
+            if abs(dx) < hx_c and abs(dy) < hy_eff:
+                # Push puck cleanly out along shortest penetration axis (realistic flat wall block!)
+                px = hx_c - abs(dx)
+                py = hy_eff - abs(dy)
+                if px <= py:
+                    self.obs[17] = ox_c + (hx_c if dx >= 0.0 else -hx_c)
+                else:
+                    self.obs[18] = oy_c + (hy_eff if dy >= 0.0 else -hy_eff)
+                self.score -= 0.45  # collision drag penalty
+
+        r = franka_step_reward(prev_obs, self.obs, u_eff[:ARM_DIM])
         self.score += r
         self.steps += 1
 
@@ -342,6 +422,9 @@ class BlockFrankaWorld:
         return (
             self.obs.copy(),
             self.b_scales.copy(),
+            self.obstacle,
+            self.gripper,
+            self._grasped,
             self._delay_steps,
             [a.copy() for a in self._act_queue],
             self.steps,
@@ -359,6 +442,9 @@ class BlockFrankaWorld:
         (
             obs,
             b_scales,
+            self.obstacle,
+            self.gripper,
+            self._grasped,
             delay_steps,
             act_queue,
             self.steps,
