@@ -314,6 +314,43 @@ def _load_lib(lib_path: Optional[Union[str, Path]] = None) -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_double),
     ]
     lib.ragi_triangulate_two_views.restype = ctypes.c_int
+
+    lib.ragi_lifelong_create.argtypes = [
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.ragi_lifelong_create.restype = ctypes.c_void_p
+    lib.ragi_lifelong_destroy.argtypes = [ctypes.c_void_p]
+    lib.ragi_lifelong_reset.argtypes = [ctypes.c_void_p]
+    lib.ragi_lifelong_predict_dy.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.ragi_lifelong_observe.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.ragi_lifelong_observe.restype = ctypes.c_int32
+    lib.ragi_lifelong_refit.argtypes = [ctypes.c_void_p]
+    lib.ragi_lifelong_refit.restype = ctypes.c_int32
+    lib.ragi_lifelong_get_refinements.argtypes = [ctypes.c_void_p]
+    lib.ragi_lifelong_get_refinements.restype = ctypes.c_int32
+    lib.ragi_lifelong_get_weights.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_double)]
     return lib
 
 
@@ -591,6 +628,107 @@ def c_triangulate_two_views(
     if rc != 0:
         raise RuntimeError(f"ragi_triangulate_two_views failed with rc={rc}")
     return out
+
+
+class CLifelongAdapter:
+    """Zero-PyTorch native C99 online surprise-triggered ridge-ODE refiner
+    wrapping ``ragi_lifelong_t`` (zero malloc in hot observe/refit/predict loops)."""
+
+    def __init__(
+        self,
+        obs_dim: int,
+        act_dim: int,
+        *,
+        cap: int = 96,
+        window: int = 12,
+        min_buffer: int = 20,
+        baseline_err: float = 0.02,
+        threshold_ratio: float = 1.6,
+        ridge: float = 1e-3,
+        prior_weight: float = 0.05,
+        cooldown: int = 25,
+        w_prior: Optional[np.ndarray] = None,
+        lib=None,
+    ):
+        self.obs_dim = int(obs_dim)
+        self.act_dim = int(act_dim)
+        self.feat_dim = self.obs_dim + self.act_dim + 1
+        self._lib = lib or _load_lib()
+        wp = (
+            np.ascontiguousarray(w_prior, dtype=np.float64).reshape(self.feat_dim, self.obs_dim)
+            if w_prior is not None
+            else None
+        )
+        self._handle = self._lib.ragi_lifelong_create(
+            self.obs_dim,
+            self.act_dim,
+            int(cap),
+            int(window),
+            int(min_buffer),
+            float(baseline_err),
+            float(threshold_ratio),
+            float(ridge),
+            float(prior_weight),
+            int(cooldown),
+            wp.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if wp is not None else None,
+        )
+        if not self._handle:
+            raise RuntimeError("Failed to initialize C99 ragi_lifelong_t")
+
+    @property
+    def refinements(self) -> int:
+        return int(self._lib.ragi_lifelong_get_refinements(self._handle))
+
+    def reset(self) -> None:
+        self._lib.ragi_lifelong_reset(self._handle)
+
+    def predict_dy(self, obs: np.ndarray, u: np.ndarray) -> np.ndarray:
+        oa = np.ascontiguousarray(obs, dtype=np.float64).reshape(self.obs_dim)
+        ua = np.ascontiguousarray(u, dtype=np.float64).reshape(self.act_dim)
+        out = np.empty(self.obs_dim, dtype=np.float64)
+        self._lib.ragi_lifelong_predict_dy(
+            self._handle,
+            oa.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ua.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+        return out
+
+    def observe(
+        self, obs: np.ndarray, u: np.ndarray, next_obs: np.ndarray
+    ) -> tuple[bool, float, float]:
+        oa = np.ascontiguousarray(obs, dtype=np.float64).reshape(self.obs_dim)
+        ua = np.ascontiguousarray(u, dtype=np.float64).reshape(self.act_dim)
+        na = np.ascontiguousarray(next_obs, dtype=np.float64).reshape(self.obs_dim)
+        se = ctypes.c_double(0.0)
+        we = ctypes.c_double(0.0)
+        refined = self._lib.ragi_lifelong_observe(
+            self._handle,
+            oa.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ua.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            na.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(se),
+            ctypes.byref(we),
+        )
+        return bool(refined), float(se.value), float(we.value)
+
+    def refit(self) -> bool:
+        return int(self._lib.ragi_lifelong_refit(self._handle)) == 0
+
+    def weights(self) -> np.ndarray:
+        out = np.empty((self.feat_dim, self.obs_dim), dtype=np.float64)
+        self._lib.ragi_lifelong_get_weights(
+            self._handle, out.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        )
+        return out
+
+    def close(self) -> None:
+        if getattr(self, "_handle", None):
+            self._lib.ragi_lifelong_destroy(self._handle)
+            self._handle = None
+
+    def __del__(self) -> None:
+        self.close()
 
 
 def main(argv=None) -> int:

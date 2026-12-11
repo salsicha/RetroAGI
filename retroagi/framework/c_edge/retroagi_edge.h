@@ -127,6 +127,32 @@ typedef struct {
     int32_t triggers;
 } ragi_surprise_t;
 
+/* ======================== Layer 3: Online C99 Lifelong Ridge-ODE Refiner ======================== */
+
+typedef struct {
+    int32_t obs_dim;
+    int32_t act_dim;
+    int32_t feat_dim; /* obs_dim + act_dim + 1 */
+    int32_t cap;
+    int32_t count;
+    int32_t head;
+    int32_t min_buffer;
+    int32_t cooldown;
+    int32_t total_steps;
+    int32_t last_refit_step;
+    int32_t refinements;
+    double ridge;
+    double prior_weight;
+    ragi_surprise_t surprise;
+    double *W;       /* [feat_dim * obs_dim] */
+    double *W_prior; /* [feat_dim * obs_dim] */
+    double *ring_x;  /* [cap * feat_dim] */
+    double *ring_dy; /* [cap * obs_dim] */
+    double *scratch_A; /* [feat_dim * feat_dim] */
+    double *scratch_B; /* [feat_dim * obs_dim] */
+    double *scratch_L; /* [feat_dim * feat_dim] */
+} ragi_lifelong_t;
+
 /* ======================== Layer 2: OutcomeNetwork Transformer ======================== */
 
 typedef struct {
@@ -267,6 +293,51 @@ int32_t ragi_surprise_push(ragi_surprise_t *sup, double residual, double *mean_o
 
 ragi_vision_t *ragi_vision_create(const uint8_t *buf, size_t len);
 void ragi_vision_destroy(ragi_vision_t *vis);
+
+int ragi_lifelong_init(
+    ragi_lifelong_t *ll,
+    int32_t obs_dim,
+    int32_t act_dim,
+    int32_t cap,
+    int32_t window,
+    int32_t min_buffer,
+    double baseline_err,
+    double threshold_ratio,
+    double ridge,
+    double prior_weight,
+    int32_t cooldown,
+    const double *w_prior_opt
+);
+void ragi_lifelong_free(ragi_lifelong_t *ll);
+void ragi_lifelong_reset(ragi_lifelong_t *ll);
+void ragi_lifelong_predict_dy(
+    const ragi_lifelong_t *ll, const double *obs, const double *u, double *dy_out
+);
+int32_t ragi_lifelong_refit(ragi_lifelong_t *ll);
+int32_t ragi_lifelong_observe(
+    ragi_lifelong_t *ll,
+    const double *obs,
+    const double *u,
+    const double *next_obs,
+    double *step_err_out,
+    double *win_err_out
+);
+ragi_lifelong_t *ragi_lifelong_create(
+    int32_t obs_dim,
+    int32_t act_dim,
+    int32_t cap,
+    int32_t window,
+    int32_t min_buffer,
+    double baseline_err,
+    double threshold_ratio,
+    double ridge,
+    double prior_weight,
+    int32_t cooldown,
+    const double *w_prior_opt
+);
+void ragi_lifelong_destroy(ragi_lifelong_t *ll);
+int32_t ragi_lifelong_get_refinements(const ragi_lifelong_t *ll);
+void ragi_lifelong_get_weights(const ragi_lifelong_t *ll, double *w_out);
 
 int ragi_outcome_init_from_buf(ragi_outcome_t *net, const uint8_t *buf, size_t len);
 void ragi_outcome_free(ragi_outcome_t *net);
@@ -1619,6 +1690,269 @@ void ragi_vision_destroy(ragi_vision_t *vis) {
     if (!vis) return;
     ragi_vision_free(vis);
     free(vis);
+}
+
+/* ======================== Online C99 Lifelong Ridge-ODE Refiner Impl ======================== */
+
+int ragi_lifelong_init(
+    ragi_lifelong_t *ll,
+    int32_t obs_dim,
+    int32_t act_dim,
+    int32_t cap,
+    int32_t window,
+    int32_t min_buffer,
+    double baseline_err,
+    double threshold_ratio,
+    double ridge,
+    double prior_weight,
+    int32_t cooldown,
+    const double *w_prior_opt
+) {
+    if (!ll || obs_dim <= 0 || act_dim <= 0 || obs_dim > 64 || act_dim > 32) return -1;
+    memset(ll, 0, sizeof(*ll));
+    ll->obs_dim = obs_dim;
+    ll->act_dim = act_dim;
+    ll->feat_dim = obs_dim + act_dim + 1;
+    ll->cap = cap < 16 ? 16 : (cap > 256 ? 256 : cap);
+    ll->min_buffer = min_buffer < 4 ? 4 : (min_buffer > ll->cap ? ll->cap : min_buffer);
+    ll->cooldown = cooldown < 1 ? 1 : cooldown;
+    ll->last_refit_step = -100000;
+    ll->ridge = ridge > 1e-9 ? ridge : 1e-4;
+    ll->prior_weight = prior_weight >= 0.0 ? prior_weight : 0.0;
+    ragi_surprise_init(&ll->surprise, window, baseline_err * threshold_ratio);
+
+    size_t F = (size_t)ll->feat_dim;
+    size_t O = (size_t)ll->obs_dim;
+    size_t C = (size_t)ll->cap;
+    ll->W = (double *)calloc(F * O, sizeof(double));
+    ll->W_prior = (double *)calloc(F * O, sizeof(double));
+    ll->ring_x = (double *)calloc(C * F, sizeof(double));
+    ll->ring_dy = (double *)calloc(C * O, sizeof(double));
+    ll->scratch_A = (double *)calloc(F * F, sizeof(double));
+    ll->scratch_B = (double *)calloc(F * O, sizeof(double));
+    ll->scratch_L = (double *)calloc(F * F, sizeof(double));
+    if (!ll->W || !ll->W_prior || !ll->ring_x || !ll->ring_dy ||
+        !ll->scratch_A || !ll->scratch_B || !ll->scratch_L) {
+        ragi_lifelong_free(ll);
+        return -2;
+    }
+    if (w_prior_opt != NULL) {
+        memcpy(ll->W, w_prior_opt, F * O * sizeof(double));
+        memcpy(ll->W_prior, w_prior_opt, F * O * sizeof(double));
+    }
+    return 0;
+}
+
+void ragi_lifelong_free(ragi_lifelong_t *ll) {
+    if (!ll) return;
+    free(ll->W);
+    free(ll->W_prior);
+    free(ll->ring_x);
+    free(ll->ring_dy);
+    free(ll->scratch_A);
+    free(ll->scratch_B);
+    free(ll->scratch_L);
+    memset(ll, 0, sizeof(*ll));
+}
+
+void ragi_lifelong_reset(ragi_lifelong_t *ll) {
+    if (!ll) return;
+    size_t F = (size_t)ll->feat_dim;
+    size_t O = (size_t)ll->obs_dim;
+    memcpy(ll->W, ll->W_prior, F * O * sizeof(double));
+    ll->count = 0;
+    ll->head = 0;
+    ll->total_steps = 0;
+    ll->last_refit_step = -100000;
+    ll->refinements = 0;
+    ragi_surprise_reset(&ll->surprise);
+}
+
+void ragi_lifelong_predict_dy(
+    const ragi_lifelong_t *ll, const double *obs, const double *u, double *dy_out
+) {
+    const int32_t O = ll->obs_dim;
+    const int32_t A = ll->act_dim;
+    const int32_t F = ll->feat_dim;
+    for (int32_t o = 0; o < O; ++o) dy_out[o] = ll->W[(size_t)(F - 1) * (size_t)O + (size_t)o];
+    for (int32_t i = 0; i < O; ++i) {
+        double xi = obs[i];
+        const double *wi = ll->W + (size_t)i * (size_t)O;
+        for (int32_t o = 0; o < O; ++o) dy_out[o] += xi * wi[o];
+    }
+    for (int32_t j = 0; j < A; ++j) {
+        double uj = u[j];
+        const double *wj = ll->W + (size_t)(O + j) * (size_t)O;
+        for (int32_t o = 0; o < O; ++o) dy_out[o] += uj * wj[o];
+    }
+}
+
+int32_t ragi_lifelong_refit(ragi_lifelong_t *ll) {
+    if (!ll || ll->count < ll->min_buffer) return -1;
+    const int32_t F = ll->feat_dim;
+    const int32_t O = ll->obs_dim;
+    const int32_t N = ll->count;
+    const double pw = ll->prior_weight * (double)N;
+    const double reg = ll->ridge + pw;
+    double *A = ll->scratch_A;
+    double *B = ll->scratch_B;
+    double *L = ll->scratch_L;
+
+    memset(A, 0, (size_t)F * (size_t)F * sizeof(double));
+    for (int32_t i = 0; i < F; ++i) A[(size_t)i * (size_t)F + (size_t)i] = reg;
+    for (size_t idx = 0; idx < (size_t)F * (size_t)O; ++idx) {
+        B[idx] = pw * ll->W_prior[idx];
+    }
+
+    /* Accumulate normal equations: A = X^T X + reg*I, B = X^T Y + pw*W_prior */
+    for (int32_t n = 0; n < N; ++n) {
+        const double *xn = ll->ring_x + (size_t)n * (size_t)F;
+        const double *yn = ll->ring_dy + (size_t)n * (size_t)O;
+        for (int32_t i = 0; i < F; ++i) {
+            const double xi = xn[i];
+            double *ai = A + (size_t)i * (size_t)F;
+            for (int32_t j = i; j < F; ++j) {
+                ai[j] += xi * xn[j];
+            }
+            double *bi = B + (size_t)i * (size_t)O;
+            for (int32_t o = 0; o < O; ++o) {
+                bi[o] += xi * yn[o];
+            }
+        }
+    }
+    for (int32_t i = 0; i < F; ++i) {
+        for (int32_t j = 0; j < i; ++j) {
+            A[(size_t)i * (size_t)F + (size_t)j] = A[(size_t)j * (size_t)F + (size_t)i];
+        }
+    }
+
+    /* Cholesky factorization A = L * L^T (SPD guaranteed by ridge > 0) */
+    memset(L, 0, (size_t)F * (size_t)F * sizeof(double));
+    for (int32_t i = 0; i < F; ++i) {
+        for (int32_t j = 0; j <= i; ++j) {
+            double s = A[(size_t)i * (size_t)F + (size_t)j];
+            for (int32_t k = 0; k < j; ++k) {
+                s -= L[(size_t)i * (size_t)F + (size_t)k] * L[(size_t)j * (size_t)F + (size_t)k];
+            }
+            if (i == j) {
+                if (s <= 1e-12) s = 1e-12;
+                L[(size_t)i * (size_t)F + (size_t)j] = sqrt(s);
+            } else {
+                L[(size_t)i * (size_t)F + (size_t)j] = s / L[(size_t)j * (size_t)F + (size_t)j];
+            }
+        }
+    }
+
+    /* Solve L * Z = B and L^T * W = Z in-place into ll->W */
+    for (int32_t o = 0; o < O; ++o) {
+        /* Forward solve */
+        for (int32_t i = 0; i < F; ++i) {
+            double s = B[(size_t)i * (size_t)O + (size_t)o];
+            for (int32_t k = 0; k < i; ++k) {
+                s -= L[(size_t)i * (size_t)F + (size_t)k] * ll->W[(size_t)k * (size_t)O + (size_t)o];
+            }
+            ll->W[(size_t)i * (size_t)O + (size_t)o] = s / L[(size_t)i * (size_t)F + (size_t)i];
+        }
+        /* Backward solve */
+        for (int32_t i = F - 1; i >= 0; --i) {
+            double s = ll->W[(size_t)i * (size_t)O + (size_t)o];
+            for (int32_t k = i + 1; k < F; ++k) {
+                s -= L[(size_t)k * (size_t)F + (size_t)i] * ll->W[(size_t)k * (size_t)O + (size_t)o];
+            }
+            ll->W[(size_t)i * (size_t)O + (size_t)o] = s / L[(size_t)i * (size_t)F + (size_t)i];
+        }
+    }
+
+    ll->refinements += 1;
+    ll->last_refit_step = ll->total_steps;
+    return 0;
+}
+
+int32_t ragi_lifelong_observe(
+    ragi_lifelong_t *ll,
+    const double *obs,
+    const double *u,
+    const double *next_obs,
+    double *step_err_out,
+    double *win_err_out
+) {
+    if (!ll || !obs || !u || !next_obs) return 0;
+    const int32_t O = ll->obs_dim;
+    const int32_t A = ll->act_dim;
+    const int32_t F = ll->feat_dim;
+
+    double dy_pred[64];
+    ragi_lifelong_predict_dy(ll, obs, u, dy_pred);
+
+    double *dst_x = ll->ring_x + (size_t)ll->head * (size_t)F;
+    double *dst_dy = ll->ring_dy + (size_t)ll->head * (size_t)O;
+    double err_sum = 0.0;
+    for (int32_t i = 0; i < O; ++i) {
+        double dyt = next_obs[i] - obs[i];
+        dst_x[i] = obs[i];
+        dst_dy[i] = dyt;
+        err_sum += fabs(dyt - dy_pred[i]);
+    }
+    for (int32_t j = 0; j < A; ++j) dst_x[O + j] = u[j];
+    dst_x[F - 1] = 1.0;
+
+    ll->head = (ll->head + 1) % ll->cap;
+    if (ll->count < ll->cap) ll->count += 1;
+    ll->total_steps += 1;
+
+    double step_err = err_sum / (double)O;
+    double win_err = step_err;
+    int32_t surprised = ragi_surprise_push(&ll->surprise, step_err, &win_err);
+    if (step_err_out) *step_err_out = step_err;
+    if (win_err_out) *win_err_out = win_err;
+
+    if (surprised && ll->count >= ll->min_buffer &&
+        (ll->total_steps - ll->last_refit_step) >= ll->cooldown) {
+        if (ragi_lifelong_refit(ll) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+ragi_lifelong_t *ragi_lifelong_create(
+    int32_t obs_dim,
+    int32_t act_dim,
+    int32_t cap,
+    int32_t window,
+    int32_t min_buffer,
+    double baseline_err,
+    double threshold_ratio,
+    double ridge,
+    double prior_weight,
+    int32_t cooldown,
+    const double *w_prior_opt
+) {
+    ragi_lifelong_t *ll = (ragi_lifelong_t *)calloc(1, sizeof(ragi_lifelong_t));
+    if (!ll) return NULL;
+    if (ragi_lifelong_init(
+            ll, obs_dim, act_dim, cap, window, min_buffer,
+            baseline_err, threshold_ratio, ridge, prior_weight, cooldown, w_prior_opt
+        ) != 0) {
+        free(ll);
+        return NULL;
+    }
+    return ll;
+}
+
+void ragi_lifelong_destroy(ragi_lifelong_t *ll) {
+    if (!ll) return;
+    ragi_lifelong_free(ll);
+    free(ll);
+}
+
+int32_t ragi_lifelong_get_refinements(const ragi_lifelong_t *ll) {
+    return ll ? ll->refinements : 0;
+}
+
+void ragi_lifelong_get_weights(const ragi_lifelong_t *ll, double *w_out) {
+    if (!ll || !w_out) return;
+    memcpy(w_out, ll->W, (size_t)ll->feat_dim * (size_t)ll->obs_dim * sizeof(double));
 }
 
 #endif /* RETROAGI_EDGE_IMPLEMENTATION */

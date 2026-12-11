@@ -21,9 +21,11 @@ import numpy as np
 
 from retroagi.domains.franka_panda.real import make_franka_safety_limits
 from retroagi.framework import registry
+from retroagi.framework.agent import Agent
 from retroagi.framework.edge_runtime import NumPyOutcomePredictor
 from retroagi.framework.export_c_edge import (
     HEADER_PATH,
+    CLifelongAdapter,
     COutcomePredictor,
     CSafetyShield,
     CSkillRunner,
@@ -33,6 +35,7 @@ from retroagi.framework.export_c_edge import (
 )
 from retroagi.framework.fast_skill import CompiledSkillPolicy
 from retroagi.framework.language import MissionExecutor
+from retroagi.framework.play import play
 from retroagi.framework.robot_bridge import SafetyShield
 
 C_BENCH_SRC = r"""
@@ -187,23 +190,34 @@ def main() -> int:
     compile_c_edge_library(force=True)
     report = {}
 
-    # 1. Bit-exact parity checks on Franka Panda & Unitree Go2
-    for dname, sk_path, edge_path, dof in (
+    # 1. Bit-exact parity checks on Franka Panda, Unitree Go2 & Bimanual Dual-Franka
+    for dname, sk_path, edge_path, dof, p_kind in (
         (
             "franka_panda",
             "artifacts/franka_panda/pick_skill.json",
             "artifacts/franka_panda/outcome_edge.npz",
             7,
+            "level",
         ),
         (
             "unitree_go2",
             "artifacts/unitree_go2/fast_skill.json",
             "artifacts/unitree_go2/outcome_edge.npz",
             12,
+            "level",
+        ),
+        (
+            "bimanual_franka",
+            "artifacts/bimanual_franka/pick_skill.json",
+            "artifacts/bimanual_franka/outcome_edge.npz",
+            14,
+            "handover",
         ),
     ):
+        if not Path(edge_path).exists():
+            continue
         dom = registry.load(dname)
-        bw = dom.practice(1, "level")
+        bw = dom.practice(1, p_kind)
         st = dom.truth_source().read(bw)
         cands = dom.space.candidates(st)
 
@@ -282,6 +296,120 @@ def main() -> int:
     report["c99_closed_loop_franka_pickplace"] = {
         "finished": f"{ok}/10",
         "mean_min_d_cm": round(float(np.mean(mds)), 2),
+    }
+
+    # 4. Closed-loop real MuJoCo Unitree Go2 (HardwareReal & SlipperyPush, 5 seeds each, C99 L2 + L3!)
+    dom_g = registry.load("unitree_go2").using(controller="distilled")
+    c_pred_g = COutcomePredictor("artifacts/unitree_go2/outcome_edge.npz", dom_g.space)
+    c_fast_g = CSkillRunner("artifacts/unitree_go2/fast_skill.json")
+    orig_g_ctrl = dom_g.controller
+
+    def _c_go2_ctrl():
+        ctrl = orig_g_ctrl()
+        ctrl.fast_skill = c_fast_g
+        return ctrl
+
+    for lvl in ("HardwareReal", "SlipperyPush"):
+        surv = 0
+        xs = []
+        scores = []
+        for s in range(5):
+            w = dom_g.real_world(lvl)
+            w.reset(seed=s)
+            src = dom_g.source("memory", lvl)
+            agent = Agent(src, lambda m: dom_g.chooser(c_pred_g, m), _c_go2_ctrl, dom_g.idle)
+            agent.reset(s, "run")
+            play(w, agent, 250)
+            surv += int(not w.died)
+            xs.append(float(w.obs[0]))
+            scores.append(float(w.score))
+            w.close()
+        report[f"c99_closed_loop_go2_{lvl.lower()}"] = {
+            "survived": f"{surv}/5",
+            "mean_x_m": round(float(np.mean(xs)), 2),
+            "mean_score": round(float(np.mean(scores)), 1),
+        }
+    c_pred_g.close()
+    c_fast_g.close()
+
+    # 5. Closed-loop real 16-DOF MuJoCo Bimanual Dual-Franka Handover (5 seeds, C99 L2 + dual L3!)
+    if Path("artifacts/bimanual_franka/outcome_edge.npz").exists():
+        dom_b = registry.load("bimanual_franka")
+        c_pred_b = COutcomePredictor("artifacts/bimanual_franka/outcome_edge.npz", dom_b.space)
+        c_pick_b = CSkillRunner("artifacts/bimanual_franka/pick_skill.json")
+        orig_b_ctrl = dom_b.controller
+
+        def _c_bi_ctrl():
+            ctrl = orig_b_ctrl()
+            ctrl._pick_a = c_pick_b
+            ctrl._pick_b = c_pick_b
+            return ctrl
+
+        ho = fin = died = 0
+        for s in range(5):
+            w = dom_b.real_world("Handover")
+            w.reset(seed=s)
+            src = dom_b.source("memory", "Handover")
+            agent = Agent(src, lambda m: dom_b.chooser(c_pred_b, m), _c_bi_ctrl, dom_b.idle)
+            agent.reset(s, "handover")
+            play(w, agent, 400)
+            ho += int(w.handover_reached or w.finished or float(w.obs[34]) > 0.56)
+            fin += int(w.finished)
+            died += int(w.died)
+            w.close()
+        c_pred_b.close()
+        c_pick_b.close()
+        report["c99_closed_loop_bimanual_handover"] = {
+            "handovers": f"{ho}/5",
+            "finished": f"{fin}/5",
+            "died": f"{died}/5",
+        }
+
+    # 6. C99 online lifelong ridge-ODE refiner (ragi_lifelong_t) parity & microsecond timing
+    import time
+
+    rng_ll = np.random.default_rng(19)
+    obs_d, act_d = 14, 7
+    f_d = obs_d + act_d + 1
+    w_true = rng_ll.normal(0.0, 0.08, (f_d, obs_d))
+    w_prior = np.zeros((f_d, obs_d), dtype=np.float64)
+    c_ll = CLifelongAdapter(
+        obs_d,
+        act_d,
+        cap=64,
+        window=8,
+        min_buffer=24,
+        baseline_err=0.005,
+        threshold_ratio=1.5,
+        ridge=1e-3,
+        prior_weight=0.05,
+        cooldown=20,
+        w_prior=w_prior,
+    )
+    Xs_ll, Ys_ll = [], []
+    for _ in range(36):
+        o = rng_ll.normal(0.0, 0.5, obs_d)
+        u = rng_ll.normal(0.0, 0.5, act_d)
+        xf = np.concatenate([o, u, [1.0]])
+        dy = xf @ w_true
+        Xs_ll.append(xf)
+        Ys_ll.append(dy)
+        c_ll.observe(o, u, o + dy)
+    t_rf0 = time.perf_counter()
+    for _ in range(100):
+        c_ll.refit()
+    refit_us = (time.perf_counter() - t_rf0) * 1e6 / 100.0
+    X_m = np.stack(Xs_ll)
+    Y_m = np.stack(Ys_ll)
+    pw = 0.05 * len(X_m)
+    w_np = np.linalg.solve(X_m.T @ X_m + (1e-3 + pw) * np.eye(f_d), X_m.T @ Y_m + pw * w_prior)
+    ll_diff = float(np.max(np.abs(c_ll.weights() - w_np)))
+    ll_refs = c_ll.refinements
+    c_ll.close()
+    report["c99_lifelong_ode_refiner"] = {
+        "max_abs_diff_vs_numpy": float(f"{ll_diff:.2e}"),
+        "refit_mean_us": round(refit_us, 1),
+        "auto_refinements": ll_refs,
     }
     report["torch_in_sys_modules"] = "torch" in sys.modules
     print(json.dumps(report, indent=2))
