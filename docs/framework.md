@@ -2,13 +2,13 @@
 
 RetroAGI is a domain-neutral framework (`retroagi/framework`) plus one package
 per game or robot (`retroagi/domains/<name>`). It currently runs across
-**seventeen registered domains** ([scorecard.md](scorecard.md),
+**eighteen registered domains** ([scorecard.md](scorecard.md),
 [results.md](results.md), [paper.md](paper.md)) — Super Mario Bros (`smb`), seven Atari 2600 games
 (`pong`, `breakout`, `freeway`, `space_invaders`, `ms_pacman`, `asterix`,
 `riverraid`), two nonlinear Gymnasium ODEs (`mountain_car`, `pendulum`), and
-seven MuJoCo continuous-torque robots (`reacher`, `hopper`, `half_cheetah`,
-`walker2d`, 3D 8-DOF `ant`, 3D 17-DOF `humanoid`, and 3D 7-DOF tabletop
-manipulation `pusher`) — plus zero-code
+eight MuJoCo continuous-torque robots (`reacher`, `hopper`, `half_cheetah`,
+`walker2d`, 3D 8-DOF `ant`, 3D 17-DOF `humanoid`, 3D 7-DOF `pusher`, and
+**100%-offline hardware-grade 7-DOF `franka_panda`**) — plus zero-code
 in-memory `AutoContinuousDomain`, `AutoPixelDomain`, and `AutoCameraDomain` onboarding
 (`framework/onboard.py --train [--camera]`) for unseen continuous, raw-RGB, and camera-only environments,
 camera-only continuous kinematics (`--source pixels` on `pendulum` and
@@ -95,6 +95,8 @@ by frames ahead. [How general is it?](generalization.md) has the results.
 | `lifelong.py` | Closed-loop lifelong Stage 1 refinement: `SurpriseMonitor` + `refine_sparse_ode()` / `refine_hybrid_ode()` for continuous ODE shifts, plus `VisualSurpriseMonitor` + `refine_interaction_world()` for raw-RGB visual rule flips and novel hazards. |
 | `pretrain.py` | Multi-world shared Transformer trunk pretraining (`pretrain_shared_trunk`), cross-`ChoiceSpec` trunk loading (`load_pretrained_trunk`), and seed-matched few-shot transfer benchmarking. |
 | `skill_distill.py` | Reusable GPU/CPU probabilistic Gaussian dynamics ensemble (7 models, top-5 elites) + SAC MBPO distiller exporting bit-for-bit to pure-NumPy `CompiledSkillPolicy`. |
+| `offline_distill.py` | 100% offline world & return-weighted AWAC-MOPO skill distiller (`online_env_queries = 0`) learning strictly from fixed `.npz` robot logs. |
+| `robot_bridge.py` | Hardware-ready pure-NumPy `SafetyShield` (joint stops, velocity/torque/slew-rate clamping, workspace barrier, NaN/E-stop latch), `LatencyActionBuffer`, `RealTimeWatchdog`, and TCP `RobotBridgeServer`/`RobotBridgeClient`. |
 | `fast_skill.py` | Pure-NumPy compiled goal-conditioned fast skill MLPs (`< 0.03 ms/step`, zero PyTorch at runtime). |
 | `online_id.py` | Pure-NumPy `RecursiveLeastSquares` and `MultiChannelRLS` passive online system identification. |
 | `observed_dynamics.py` | A dynamics model identified from what is seen, for worlds of boxes moving among solid boxes, with uncertainty-padded margins: any domain of that shape can use it. |
@@ -102,7 +104,7 @@ by frames ahead. [How general is it?](generalization.md) has the results.
 | `registry.py` | Domains by name, and their parts' alternatives (`--use`). |
 | `outcome_network.py` | A transformer over the state's tokens with a head per thing (plus heterogeneous uncertainty ensembles): every candidate's outcome in one pass. Its shape comes from the domain's `ChoiceSpec`; a saved network carries that spec and is checked against the domain when loaded. |
 | `pipeline.py` | Unified end-to-end Stage 1 (distill) + Stage 2 (sample, train, exam, zero-shot real play) CLI for any registered domain. |
-| `scorecard.py` | Unified 17-domain multi-seed (`mean ± std`) benchmark scorecard (Stage 1 FPS, fast-skill latency, zero-shot real play with non-aliased Atari starts) with zero domain imports. |
+| `scorecard.py` | Unified 18-domain multi-seed (`mean ± std`) benchmark scorecard (Stage 1 FPS, fast-skill latency, zero-shot real play with non-aliased Atari starts) with zero domain imports. |
 | `sampling.py` | Training data, measured: in practice worlds every candidate is played from a saved state by the domain's controller, then play goes on for 8 more choices (`--then`; none with 0, for a network that does not learn how the task ends) by the chooser whose play is sampled (what they come to recorded), and the state they reach kept, small: only the things present in it, and its candidates as one bit for each of the network's outputs (a few such states for every decision point; about 85 bytes for each choice sampled). |
 | `training.py` | Trains the outcome network on sampled outcomes, the task's end from the choices played on after each and, bootstrapped, from the kept states they reach (not with `--no-ends`: the network is then chosen by the priorities), and measures it on fresh ones. |
 | `practice.py` | Plays a domain's practice worlds and counts how they end. |

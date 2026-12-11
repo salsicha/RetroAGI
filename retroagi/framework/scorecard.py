@@ -94,6 +94,14 @@ DOMAIN_DEFAULTS: Dict[str, dict] = {
         "model": "artifacts/block_pusher/outcome_push_1_1/outcome.pt",
         "fast_skill": "artifacts/pusher/fast_skill.json",
     },
+    "franka_panda": {
+        "hz": 50.0,
+        "level": "Standard",
+        "source": "memory",
+        "frames": 100,
+        "model": "artifacts/block_franka_panda/outcome_franka_1_1/outcome.pt",
+        "fast_skill": "artifacts/franka_panda/fast_skill.json",
+    },
     "breakout": {
         "hz": 30.0,
         "level": "Start",

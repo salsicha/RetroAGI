@@ -1,8 +1,8 @@
 # Cross-Domain Empirical Synthesis & Ablations
 
 RetroAGI validates a single **two-stage distillation and three-layer error
-rejection funnel** across **17 registered domains** plus **7 unseen zero-code
-auto-onboarded environments** (2 continuous MuJoCo: `InvertedDoublePendulum-v5`,
+rejection funnel** across **18 registered domains** plus **7 unseen zero-code
+auto-onboarded environments** (25 total — 2 continuous MuJoCo: `InvertedDoublePendulum-v5`,
 `Swimmer-v5`; 3 raw-RGB Atari: `ALE/DemonAttack-v5`, `ALE/Phoenix-v5`,
 `ALE/Galaxian-v5`; 2 camera-only physics: `CartPole-v1 --camera`, `Pendulum-v1 --camera`
 — trained end-to-end with zero files under `retroagi/domains/`, see [paper.md](paper.md))
@@ -169,6 +169,13 @@ RGB frame transport (`5–9s` on GPU) and feeds directly into `distill_hybrid_od
 |---|---:|---|---:|---|
 | `Hopper-v5` (12 keypoints) | `9.3s` | **`mean R² = 0.8568`** (`torso_z = 0.9643`, `thigh = 0.9438`, `leg = 0.8530`, `foot = 0.8456`, `pitch = 0.7826`) | **`374k–432k fps`** (`0.00091` MAE) | **`51.4 ± 35.7`** mean · max **`150.0`** (8 kp) / **`111.3`** (12 kp), zero `qpos`/`qvel` |
 | `HalfCheetah-v5` (10 keypoints) | `6.5s` | `torso_z R² = 0.818` | **`412k–426k fps`** | — |
+| **Franka Emika Panda (2-view 3D, 10 kp/view)** | `14.1s` | **`mean R² = 0.8533`** (`ee_x=7.1 mm / R²=0.922`, **`ee_y=3.9 mm / R²=0.996`**, **`ee_z=4.1 mm / R²=0.936`**) | **`488,839 fps`** (`0.00118` MAE) | Dual-camera `--source pixels` zero-shot: `-36.2` (`12.3 cm`), `0` E-stops |
 
-See [scorecard.md](scorecard.md) for the live 17-domain multi-seed (`mean ± std`)
+### 10. 100% Offline Robotics Distillation & Hardware-Ready Deployment (`offline_distill.py`, `robot_bridge.py`, `franka_panda`)
+
+On the realistic 7-DOF **Franka Emika Panda** manipulator ([franka_panda.md](franka_panda.md)), Stage 1 distills both the pure-NumPy `24,550 fps` (`491×`) contact-switched `BlockFrankaWorld` and the conservative return-weighted AWAC-MOPO motor skill strictly from a fixed offline dataset (`26,357` logged transitions, **`online_env_queries = 0`**). Deployed zero-shot with `SafetyShield` (`0` E-stops across 80 runs), 7-ch RLS, `40 ms` actuator transport delay, and live TCP `RobotBridgeServer`:
+- **Unified pure-NumPy 7-DOF fast skill (`0.0145 ms/step`):** `Standard` **`-35.2 ± 15.3`** (`3/10` fin, `11.7 cm` vs `-62.0` random), `HardwareReal` (`40 ms` delay, `+50%` friction, `-10%` droop) **`-37.6`** (`-30.2` standalone), `HeavyPayload` (`+50%` mass, `+45%` damping, `40 ms` delay) **`-31.8 ± 11.5`** (**+30%** over standalone `-45.7`), and dual-camera **`--source pixels`** **`-36.2 ± 16.2`** (`12.3 cm`, zero ground-truth object/TCP reads).
+- **Live TCP `RobotBridge` (`HardwareReal` + `SafetyShield`, 50 Hz = 20 ms budget):** **`0.50 ms` mean**, **`2.01 ms` p99**, **`0` deadline misses**, `0` E-stops.
+
+See [scorecard.md](scorecard.md) for the live 18-domain multi-seed (`mean ± std`)
 reproducible benchmark table and [paper.md](paper.md) for the full technical report.

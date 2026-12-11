@@ -108,6 +108,7 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
         "retroagi/framework/world_distill.py",
         "retroagi/framework/fast_skill.py",
         "retroagi/framework/online_id.py",
+        "retroagi/framework/robot_bridge.py",
         "retroagi/domains/pendulum/distilled_world.py",
         "retroagi/domains/pendulum/controller.py",
         "retroagi/domains/reacher/distilled_world.py",
@@ -136,6 +137,8 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
         "retroagi/domains/humanoid/controller.py",
         "retroagi/domains/pusher/distilled_world.py",
         "retroagi/domains/pusher/controller.py",
+        "retroagi/domains/franka_panda/distilled_world.py",
+        "retroagi/domains/franka_panda/controller.py",
     )
     assert not [
         m
@@ -163,6 +166,7 @@ def test_pendulum_and_framework_distillers_stay_pure_arithmetic():
                 "retroagi.domains.riverraid.real",
                 "retroagi.domains.humanoid.real",
                 "retroagi.domains.pusher.real",
+                "retroagi.domains.franka_panda.real",
             )
         )
     ]
